@@ -23,19 +23,13 @@
    yarn install
    ```
 
-3. Copy the runtime config template and adjust values for your machine:
-
-   ```bash
-   cp src/config/runtime.example.ts src/config/runtime.ts
-   ```
-
-4. Apply the committed Prisma migrations to your local database:
+3. Apply the committed Prisma migrations to your local database:
 
    ```bash
    yarn prisma:migrate:deploy
    ```
 
-5. Generate the Prisma 7 client into `src/generated/prisma`:
+4. Generate the Prisma 7 client into `src/generated/prisma`:
 
    ```bash
    yarn prisma:generate
@@ -97,10 +91,11 @@ For React Native:
 
 The repository includes `User` and `Session` models plus the committed auth migrations. Add new models or fields in `prisma/schema.prisma`, then create a new migration for your changes.
 
-Runtime configuration lives in your local [`src/config/runtime.ts`](/Users/raokrishnavirinchi/dev/vedika/src/config/runtime.ts:1), which should be created from [`src/config/runtime.example.ts`](/Users/raokrishnavirinchi/dev/vedika/src/config/runtime.example.ts:1). It reads from environment variables first and otherwise defaults to:
+Runtime configuration is resolved directly from environment variables at process startup. In non-production environments, the app falls back to these local development defaults when `DATABASE_URL` is unset:
 
 - host `localhost`
 - port `4444`
+- user `vedika`
 - database `vedika`
 - schema `public`
 
@@ -109,6 +104,8 @@ When `NODE_ENV=test`, the app intentionally switches to a separate test database
 - database `vedika_test`
 - override with `TEST_DATABASE_URL` or `TEST_DATABASE_*`
 - the integration test suite refuses to run destructive cleanup unless the connected database or schema name contains `test`
+
+In production, both `DATABASE_URL` and `JWT_SECRET` are required.
 
 `User.passwordHash` stores a versioned scrypt hash. Do not store plaintext passwords in the database.
 

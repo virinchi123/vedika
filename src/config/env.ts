@@ -12,12 +12,13 @@ const parseNumber = (value: string | undefined, fallback: number): number => {
 
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const isTestEnvironment = nodeEnv === "test";
+const isProductionEnvironment = nodeEnv === "production";
 
 const defaultDatabase = {
   host: "localhost",
-  port: 5432,
-  user: "admin",
-  password: "password",
+  port: 4444,
+  user: "vedika",
+  password: "event_manager",
   database: "vedika",
   schema: "public",
 } as const;
@@ -40,6 +41,10 @@ const resolveDatabaseConnectionUrl = (): string => {
 
   if (process.env.DATABASE_URL) {
     return process.env.DATABASE_URL;
+  }
+
+  if (isProductionEnvironment) {
+    throw new Error("DATABASE_URL must be set when NODE_ENV=production.");
   }
 
   const host = process.env.DATABASE_HOST ?? defaultDatabase.host;
@@ -70,7 +75,13 @@ export const runtimeConfig = {
     connectionUrl: databaseConnectionUrl,
   },
   auth: {
-    jwtSecret: process.env.JWT_SECRET ?? "change-this-secret",
+    jwtSecret: process.env.JWT_SECRET ?? (() => {
+      if (isProductionEnvironment) {
+        throw new Error("JWT_SECRET must be set when NODE_ENV=production.");
+      }
+
+      return "c25ae50d0f57bf804ffcfd2de7a15226658f91a4e10d6baa897b18cd2bf48085";
+    })(),
     accessTokenTtlMinutes: parseNumber(process.env.ACCESS_TOKEN_TTL_MINUTES, 15),
     refreshTokenTtlDays: parseNumber(process.env.REFRESH_TOKEN_TTL_DAYS, 30),
     rateLimitWindowMs: parseNumber(process.env.AUTH_RATE_LIMIT_WINDOW_MS, 60_000),

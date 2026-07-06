@@ -1,4 +1,4 @@
-import { runtimeConfig } from "./runtime.js";
+import { runtimeConfig } from "./env.js";
 
 export const appConfig = {
   nodeEnv: runtimeConfig.nodeEnv as string,

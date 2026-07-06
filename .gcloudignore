@@ -1,0 +1,7 @@
+.git
+.idea
+.env
+.env.*
+dist
+node_modules
+coverage

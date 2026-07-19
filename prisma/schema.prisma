@@ -72,9 +72,10 @@ model File {
 }
 
 model CallRecord {
-  id                    String               @id @default(uuid())
+  id                    String               @id
   createdAt             DateTime             @default(now())
   updatedAt             DateTime             @updatedAt
+  occurredAt            DateTime
   callerNumber          String
   receiverNumber        String
   fileId                String?
@@ -84,6 +85,7 @@ model CallRecord {
 
   @@index([fileId])
   @@index([customerInteractionId])
+  @@index([occurredAt])
 }
 
 model ServiceProvider {

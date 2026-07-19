@@ -711,7 +711,7 @@ Creates a file directly linked to an event booking. This is the only file-create
 
 ### GET /call-records
 
-Lists call records using cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches.
+Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches.
 
 - Auth: bearer access token required
 - Query params:
@@ -727,6 +727,7 @@ Lists call records using cursor pagination. If `phoneNumber` is supplied, the AP
       "id": "uuid",
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z",
+      "occurredAt": "2026-04-12T10:00:00.000Z",
       "callerNumber": "9876543210",
       "receiverNumber": "9123456780",
       "fileId": "uuid"
@@ -759,6 +760,7 @@ Returns a call record by id.
     "id": "uuid",
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z",
+    "occurredAt": "2026-04-12T10:00:00.000Z",
     "callerNumber": "9876543210",
     "receiverNumber": "9123456780",
     "fileId": "uuid"
@@ -770,40 +772,35 @@ Returns a call record by id.
   - `401` missing or invalid bearer token
   - `404` call record not found
 
-### POST /call-records
+### POST /call-records/sync
 
-Creates a call record. `callerNumber` and `receiverNumber` are normalized to a canonical Indian 10-digit form. `fileId` is optional and must reference an existing file when provided.
+Synchronously imports Firebase call-recording metadata from the configured bucket. The backend lists object metadata only; it does not download audio. `fromDate` is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged.
 
 - Auth: bearer access token required
 - Request body:
 
 ```json
 {
-  "callerNumber": "+91 98765 43210",
-  "receiverNumber": "09123456780",
-  "fileId": "uuid"
+  "fromDate": "2026-07-01"
 }
 ```
 
-- Success `201`:
+- Success `200`:
 
 ```json
 {
-  "callRecord": {
-    "id": "uuid",
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:00:00.000Z",
-    "callerNumber": "9876543210",
-    "receiverNumber": "9123456780",
-    "fileId": "uuid"
-  }
+  "scanned": 42,
+  "created": 12,
+  "alreadyImported": 28,
+  "skipped": 2
 }
 ```
 
 - Common errors:
-  - `400` invalid `callerNumber`, `receiverNumber`, or `fileId`
+  - `400` invalid, future, or over-one-year-old `fromDate`
   - `401` missing or invalid bearer token
-  - `404` referenced file not found
+  - `502` Firebase Storage listing or metadata failure
+  - `500` unexpected persistence failure
 
 ## Calendar Events
 

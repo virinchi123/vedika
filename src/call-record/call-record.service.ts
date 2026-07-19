@@ -5,20 +5,23 @@ import type {
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
+  buildOccurredAtDescCursorOrderBy,
+  buildOccurredAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
-  type CreatedAtCursor,
+  getOccurredAtCursor,
+  type OccurredAtCursor,
   type CursorListResult,
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
+import { GoogleCloudCallRecordStorage, type CallRecordStorage } from "./call-record-storage.js";
+import { syncCallRecords, type CallRecordSyncInput, type CallRecordSyncResult } from "./call-record-sync.js";
 
 const callRecordSelect = {
   id: true,
   createdAt: true,
   updatedAt: true,
+  occurredAt: true,
   callerNumber: true,
   receiverNumber: true,
   fileId: true,
@@ -28,63 +31,26 @@ type CallRecordRecord = CallRecordGetPayload<{
   select: typeof callRecordSelect;
 }>;
 
-export type CallRecordPayload = {
-  callerNumber: string;
-  receiverNumber: string;
-  fileId: string | null;
-};
-
 export type CallRecordResponse = CallRecordRecord;
-export type CallRecordListCursor = CreatedAtCursor;
+export type CallRecordListCursor = OccurredAtCursor;
 export type ListCallRecordsInput = CursorPageParams<CallRecordListCursor> & {
   phoneNumber: string | null;
 };
 export type ListCallRecordsResponse = CursorListResult<CallRecordResponse>;
 
 const callRecordNotFoundError = () => new HttpError(404, "Call record not found.");
-const fileNotFoundError = () => new HttpError(404, "File not found.");
+let callRecordStorage: CallRecordStorage = new GoogleCloudCallRecordStorage();
 
-const isForeignKeyError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
+export const setCallRecordStorageForTesting = (storage: CallRecordStorage): void => {
+  callRecordStorage = storage;
 };
 
-const assertFileExists = async (fileId: string | null): Promise<void> => {
-  if (fileId === null) {
-    return;
-  }
-
-  const file = await prisma.file.findUnique({
-    where: {
-      id: fileId,
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (file === null) {
-    throw fileNotFoundError();
-  }
+export const resetCallRecordStorageForTesting = (): void => {
+  callRecordStorage = new GoogleCloudCallRecordStorage();
 };
 
-export const createCallRecord = async (
-  data: CallRecordPayload,
-): Promise<CallRecordResponse> => {
-  await assertFileExists(data.fileId);
-
-  try {
-    return await prisma.callRecord.create({
-      data,
-      select: callRecordSelect,
-    });
-  } catch (error) {
-    if (isForeignKeyError(error) && data.fileId !== null) {
-      throw fileNotFoundError();
-    }
-
-    throw error;
-  }
-};
+export const syncImportedCallRecords = (input: CallRecordSyncInput): Promise<CallRecordSyncResult> =>
+  syncCallRecords(input, callRecordStorage);
 
 export const getCallRecordById = async (id: string): Promise<CallRecordResponse> => {
   const callRecord = await prisma.callRecord.findUnique({
@@ -107,7 +73,7 @@ export const listCallRecords = async ({
   phoneNumber,
 }: ListCallRecordsInput): Promise<ListCallRecordsResponse> => {
   const whereConditions: Prisma.CallRecordWhereInput[] = [];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = buildOccurredAtDescCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -135,7 +101,7 @@ export const listCallRecords = async ({
           : {
               AND: whereConditions,
             },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: buildOccurredAtDescCursorOrderBy(),
     take: limit + 1,
     select: callRecordSelect,
   });
@@ -143,6 +109,6 @@ export const listCallRecords = async ({
   return buildCursorPage({
     items: callRecords,
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: getOccurredAtCursor,
   });
 };

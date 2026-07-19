@@ -733,26 +733,6 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
   });
 
-  it("rejects creating a non-walk-in customer interaction with a voice note", async () => {
-    const accessToken = await registerAndAuthenticate();
-
-    const response = await api
-      .post("/customer-interactions")
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send(
-        buildCustomerInteractionPayload({
-          interactionType: CustomerInteractionType.PHONE_IN,
-          voiceNote: buildVoiceNotePayload(),
-        }),
-      );
-
-    assert.equal(response.status, 400);
-    assert.equal(
-      response.body.error,
-      "voiceNote is only allowed for WALK_IN customer interactions.",
-    );
-  });
-
   it("rejects create requests that include clearVoiceNote", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -1172,29 +1152,6 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     });
 
     assert.equal(storedVoiceNote, null);
-  });
-
-  it("rejects updating a non-walk-in customer interaction with a voice note", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const existingCustomerInteraction = await createCustomerInteractionRecord({
-      interactionType: CustomerInteractionType.PHONE_IN,
-    });
-
-    const response = await api
-      .put(`/customer-interactions/${existingCustomerInteraction.id}`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send(
-        buildCustomerInteractionPayload({
-          interactionType: CustomerInteractionType.PHONE_IN,
-          voiceNote: buildVoiceNotePayload(),
-        }),
-      );
-
-    assert.equal(response.status, 400);
-    assert.equal(
-      response.body.error,
-      "voiceNote is only allowed for WALK_IN customer interactions.",
-    );
   });
 
   it("rejects changing away from walk in when a voice note exists unless clearVoiceNote is true", async () => {

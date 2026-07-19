@@ -19,6 +19,11 @@ export type CreatedAtCursor = {
   id: string;
 };
 
+export type OccurredAtCursor = {
+  occurredAt: Date;
+  id: string;
+};
+
 export type PageInfo = {
   limit: number;
   hasNextPage: boolean;
@@ -156,6 +161,46 @@ export const getCreatedAtCursor = <TItem extends CreatedAtCursor>(item: TItem): 
     id: item.id,
   };
 };
+
+export const parseOccurredAtCursor = (value: string, fieldName = "cursor"): OccurredAtCursor => {
+  const decodedCursor = decodeCursor<Record<string, unknown>>(value, fieldName);
+  const id = parseOptionalQueryString(decodedCursor.id, `${fieldName}.id`);
+
+  if (id === null || !id.trim() || typeof decodedCursor.occurredAt !== "string") {
+    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
+  }
+
+  const occurredAt = new Date(decodedCursor.occurredAt);
+
+  if (Number.isNaN(occurredAt.getTime())) {
+    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
+  }
+
+  return { occurredAt, id: id.trim() };
+};
+
+export const buildOccurredAtDescCursorWhere = (cursor: OccurredAtCursor | null) => {
+  if (cursor === null) {
+    return undefined;
+  }
+
+  return {
+    OR: [
+      { occurredAt: { lt: cursor.occurredAt } },
+      { occurredAt: cursor.occurredAt, id: { lt: cursor.id } },
+    ],
+  };
+};
+
+export const buildOccurredAtDescCursorOrderBy = () => [
+  { occurredAt: "desc" as const },
+  { id: "desc" as const },
+];
+
+export const getOccurredAtCursor = <TItem extends OccurredAtCursor>(item: TItem): OccurredAtCursor => ({
+  occurredAt: item.occurredAt,
+  id: item.id,
+});
 
 export const buildCursorPage = <TItem, TCursor>({
   items,

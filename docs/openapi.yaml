@@ -524,7 +524,7 @@ paths:
       tags: [Call Records]
       operationId: listCallRecords
       summary: List call records
-      description: Returns call records in descending created-at order using cursor pagination. When `phoneNumber` is supplied, it is normalized to a canonical Indian 10-digit form and matched against both `callerNumber` and `receiverNumber`.
+      description: Returns imported call records in descending occurrence-time order using a stable `occurredAt` plus id cursor. When `phoneNumber` is supplied, it is normalized to a canonical Indian 10-digit form and matched against both `callerNumber` and `receiverNumber`.
       security:
         - bearerAuth: []
       parameters:
@@ -547,11 +547,12 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+  /call-records/sync:
     post:
       tags: [Call Records]
-      operationId: createCallRecord
-      summary: Create call record
-      description: Creates a call record. Caller and receiver numbers are normalized to a canonical Indian 10-digit form. `fileId` is optional and must reference an existing file when provided.
+      operationId: syncCallRecords
+      summary: Import call recordings from Firebase Storage
+      description: Synchronously scans the configured Firebase Storage bucket from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only and returns aggregate import counts.
       security:
         - bearerAuth: []
       requestBody:
@@ -559,20 +560,26 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CallRecordRequest'
+              $ref: '#/components/schemas/CallRecordSyncRequest'
       responses:
-        '201':
-          description: Call record created
+        '200':
+          description: Firebase recording scan completed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CallRecordEnvelope'
+                $ref: '#/components/schemas/CallRecordSyncResult'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
-        '404':
-          $ref: '#/components/responses/NotFoundResponse'
+        '502':
+          description: Firebase Storage could not be reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
 
   /files:
     post:
@@ -1423,6 +1430,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: Unexpected server-side persistence failure
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     TooManyRequestsResponse:
       description: Authentication rate limit exceeded
       content:
@@ -1781,24 +1794,36 @@ components:
         file:
           $ref: '#/components/schemas/File'
 
-    CallRecordRequest:
+    CallRecordSyncRequest:
       type: object
       additionalProperties: false
-      required: [callerNumber, receiverNumber]
+      required: [fromDate]
       properties:
-        callerNumber:
+        fromDate:
           type: string
-          description: Phone number normalized to a canonical Indian 10-digit form before storage.
-        receiverNumber:
-          type: string
-          description: Phone number normalized to a canonical Indian 10-digit form before storage.
-        fileId:
-          type: string
-          nullable: true
+          format: date
+          description: Inclusive date in Asia/Kolkata. It cannot be in the future or more than one calendar year ago.
+
+    CallRecordSyncResult:
+      type: object
+      required: [scanned, created, alreadyImported, skipped]
+      properties:
+        scanned:
+          type: integer
+          minimum: 0
+        created:
+          type: integer
+          minimum: 0
+        alreadyImported:
+          type: integer
+          minimum: 0
+        skipped:
+          type: integer
+          minimum: 0
 
     CallRecord:
       type: object
-      required: [id, createdAt, updatedAt, callerNumber, receiverNumber, fileId]
+      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId]
       properties:
         id:
           type: string
@@ -1806,6 +1831,9 @@ components:
           type: string
           format: date-time
         updatedAt:
+          type: string
+          format: date-time
+        occurredAt:
           type: string
           format: date-time
         callerNumber:

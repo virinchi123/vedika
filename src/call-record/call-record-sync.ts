@@ -1,12 +1,18 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import { prisma } from "../lib/prisma.js";
+import {
+  callRecordSelect,
+  type CallRecordResponse,
+} from "./call-record.response.js";
 import type { CallRecordStorage, CallRecordingObject } from "./call-record-storage.js";
 
 export const callRecordTimeZone = "Asia/Kolkata";
 export const callRecordUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1000;
-const callRecordingPathPattern = /^call-recordings\/incoming\/(\d{4})\/(\d{2})\/(\d{2})\/([^/]+)__([0-9]{10})__([0-9]{10})\.([^.\/]+)$/;
+const callRecordingPathPattern = /^call-recordings\/(incoming|outgoing)\/(\d{4})\/(\d{2})\/(\d{2})\/([^/]+)__([0-9]{10})__([0-9]{10})\.([^.\/]+)$/;
 const allowedExtensions = new Set(["mp3", "m4a", "ogg", "wav"]);
+export const callRecordingDirections = ["incoming", "outgoing"] as const;
+export type CallRecordingDirection = (typeof callRecordingDirections)[number];
 
 export type CalendarDate = {
   year: number;
@@ -23,9 +29,13 @@ export type CallRecordSyncResult = {
   created: number;
   alreadyImported: number;
   skipped: number;
+  callRecords: CallRecordResponse[];
 };
 
+type CallRecordSyncCounts = Omit<CallRecordSyncResult, "callRecords">;
+
 type ParsedCallRecording = {
+  direction: CallRecordingDirection;
   callId: string;
   callerNumber: string;
   receiverNumber: string;
@@ -34,6 +44,23 @@ type ParsedCallRecording = {
 };
 
 type Classification = "alreadyImported" | "skipped" | "create";
+
+type BeforeCallRecordImportCreateHook = (input: {
+  callId: string;
+  path: string;
+}) => Promise<void>;
+
+let beforeCallRecordImportCreateHook: BeforeCallRecordImportCreateHook | null = null;
+
+export const setBeforeCallRecordImportCreateHookForTesting = (
+  hook: BeforeCallRecordImportCreateHook,
+): void => {
+  beforeCallRecordImportCreateHook = hook;
+};
+
+export const resetBeforeCallRecordImportCreateHookForTesting = (): void => {
+  beforeCallRecordImportCreateHook = null;
+};
 
 const formatPart = (value: number) => String(value).padStart(2, "0");
 
@@ -83,6 +110,70 @@ const logSkippedObject = (path: string, reason: string): void => {
   console.warn(`Call recording sync skipped ${path}: ${reason}`);
 };
 
+const parseCallRecordingPath = (path: string): ParsedCallRecording & {
+  pathDate: string;
+} => {
+  const match = callRecordingPathPattern.exec(path);
+
+  if (match === null || match[0] !== path) {
+    throw new Error("path does not match the call recording convention");
+  }
+
+  const [
+    ,
+    direction,
+    year,
+    month,
+    day,
+    callId,
+    callerNumber,
+    receiverNumber,
+    rawExtension,
+  ] = match;
+  const extension = rawExtension!.toLowerCase();
+
+  if (!callId || callId.includes("__")) {
+    throw new Error("callId must be non-empty and cannot contain __");
+  }
+
+  if (callId.trim() !== callId) {
+    throw new Error("callId cannot be blank or have leading or trailing whitespace");
+  }
+
+  if (callId === "." || callId === "..") {
+    throw new Error("callId cannot be a URL dot segment");
+  }
+
+  if (!allowedExtensions.has(extension)) {
+    throw new Error(`unsupported extension ${rawExtension}`);
+  }
+
+  return {
+    direction: direction as CallRecordingDirection,
+    callId,
+    callerNumber: callerNumber!,
+    receiverNumber: receiverNumber!,
+    extension,
+    originalName: path.slice(path.lastIndexOf("/") + 1),
+    pathDate: `${year}-${month}-${day}`,
+  };
+};
+
+/**
+ * Returns a direction only for a complete, canonical call-recording path.
+ * This lets post-sync operations derive PHONE_IN/PHONE_OUT without trusting a
+ * direction supplied by the client.
+ */
+export const getCallRecordingDirectionFromPath = (
+  path: string,
+): CallRecordingDirection | null => {
+  try {
+    return parseCallRecordingPath(path).direction;
+  } catch {
+    return null;
+  }
+};
+
 const parseCallRecording = (object: CallRecordingObject): ParsedCallRecording => {
   if (object.path === null) {
     throw new Error("object metadata is missing a valid name");
@@ -92,39 +183,21 @@ const parseCallRecording = (object: CallRecordingObject): ParsedCallRecording =>
     throw new Error("object metadata is missing a valid timeCreated");
   }
 
-  const match = callRecordingPathPattern.exec(object.path);
-
-  if (match === null) {
-    throw new Error("path does not match the call recording convention");
-  }
-
-  if (match[0] !== object.path) {
-    throw new Error("path does not match the call recording convention");
-  }
-
-  const [, year, month, day, callId, callerNumber, receiverNumber, rawExtension] = match;
-  const extension = rawExtension!.toLowerCase();
-
-  if (!callId || callId.includes("__")) {
-    throw new Error("callId must be non-empty and cannot contain __");
-  }
-
-  if (!allowedExtensions.has(extension)) {
-    throw new Error(`unsupported extension ${rawExtension}`);
-  }
+  const parsedPath = parseCallRecordingPath(object.path);
 
   const objectDate = getCallRecordCalendarDate(object.timeCreated);
 
-  if (`${year}-${month}-${day}` !== formatCalendarDate(objectDate)) {
+  if (parsedPath.pathDate !== formatCalendarDate(objectDate)) {
     throw new Error("path date does not match Firebase timeCreated in Asia/Kolkata");
   }
 
   return {
-    callId,
-    callerNumber: callerNumber!,
-    receiverNumber: receiverNumber!,
-    extension,
-    originalName: object.path.slice(object.path.lastIndexOf("/") + 1),
+    direction: parsedPath.direction,
+    callId: parsedPath.callId,
+    callerNumber: parsedPath.callerNumber,
+    receiverNumber: parsedPath.receiverNumber,
+    extension: parsedPath.extension,
+    originalName: parsedPath.originalName,
   };
 };
 
@@ -156,7 +229,7 @@ const classifyObject = async (callId: string, path: string): Promise<Classificat
 const isUniqueConstraintError = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 
-const recordClassification = (result: CallRecordSyncResult, classification: Exclude<Classification, "create">): void => {
+const recordClassification = (result: CallRecordSyncCounts, classification: Exclude<Classification, "create">): void => {
   result[classification] += 1;
 };
 
@@ -177,6 +250,11 @@ const importObject = async (object: CallRecordingObject, parsed: ParsedCallRecor
   if (initialClassification !== "create") {
     return initialClassification;
   }
+
+  await beforeCallRecordImportCreateHook?.({
+    callId: parsed.callId,
+    path,
+  });
 
   try {
     await prisma.$transaction(async (transaction) => {
@@ -242,40 +320,60 @@ export const syncCallRecords = async (
     fromDate,
     callRecordUtcOffsetMilliseconds,
   );
-  const result: CallRecordSyncResult = { scanned: 0, created: 0, alreadyImported: 0, skipped: 0 };
+  const throughDate = getCalendarDateInTimeZone(callRecordTimeZone);
+  const before = getStartOfCalendarDateAtUtcOffset(
+    addCalendarDays(throughDate, 1),
+    callRecordUtcOffsetMilliseconds,
+  );
+  const result: CallRecordSyncCounts = {
+    scanned: 0,
+    created: 0,
+    alreadyImported: 0,
+    skipped: 0,
+  };
 
-  for (const date of listCalendarDates(
-    fromDate,
-    getCalendarDateInTimeZone(callRecordTimeZone),
-  )) {
-      const prefix = `call-recordings/incoming/${String(date.year).padStart(4, "0")}/${formatPart(date.month)}/${formatPart(date.day)}/`;
+  for (const date of listCalendarDates(fromDate, throughDate)) {
+    for (const direction of callRecordingDirections) {
+      const prefix = `call-recordings/${direction}/${String(date.year).padStart(4, "0")}/${formatPart(date.month)}/${formatPart(date.day)}/`;
 
       for await (const object of getStorageObjects(storage, prefix)) {
-          if (object.timeCreated !== null && object.timeCreated < threshold) {
-            continue;
-          }
-
-          result.scanned += 1;
-
-          let parsed: ParsedCallRecording;
-          try {
-            parsed = parseCallRecording(object);
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : "invalid call recording object";
-            logSkippedObject(object.path ?? "<missing object name>", reason);
-            result.skipped += 1;
-            continue;
-          }
-
-          const classification = await importObject(object, parsed);
-
-          if (classification === "created") {
-            result.created += 1;
-          } else {
-            recordClassification(result, classification);
-          }
+        if (object.timeCreated !== null && object.timeCreated < threshold) {
+          continue;
         }
+
+        result.scanned += 1;
+
+        let parsed: ParsedCallRecording;
+        try {
+          parsed = parseCallRecording(object);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "invalid call recording object";
+          logSkippedObject(object.path ?? "<missing object name>", reason);
+          result.skipped += 1;
+          continue;
+        }
+
+        const classification = await importObject(object, parsed);
+
+        if (classification === "created") {
+          result.created += 1;
+        } else {
+          recordClassification(result, classification);
+        }
+      }
+    }
   }
 
-  return result;
+  const callRecords = await prisma.callRecord.findMany({
+    where: {
+      occurredAt: {
+        gte: threshold,
+        lt: before,
+      },
+    },
+    orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+    select: callRecordSelect,
+  });
+
+  return { ...result, callRecords };
 };

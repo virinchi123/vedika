@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { Prisma } from "../src/generated/prisma/client.js";
 import {
   CustomerInteractionType,
   EventBookingMode,
@@ -10,6 +11,7 @@ import {
   api,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
+  waitForBlockedByBackendPid,
 } from "./integration-test-utils.js";
 
 const customerInteractionTableExists = await (async () => {
@@ -76,6 +78,10 @@ type CustomerInteractionPayloadOverrides = Partial<{
   interactionType: CustomerInteractionType | string;
   occurredAt: string;
   eventBookingIds: string[];
+  expectedEventBookingIds: string[];
+  expectedUpdatedAt: string;
+  expectedRecordingFileId: string | null;
+  expectedRecordingGcsPath: string | null;
   voiceNote: VoiceNotePayload | null;
   clearVoiceNote: boolean;
 }>;
@@ -97,25 +103,43 @@ const buildVoiceNotePayload = (
 
 const buildIgnoreCustomerInteractionPayload = (
   ignored: boolean | unknown = true,
+  expectedEventBookingIds: string[] = [],
+  expectedUpdatedAt = "2026-04-19T11:15:00.000Z",
 ) => ({
   ignored,
+  expectedEventBookingIds,
+  expectedUpdatedAt,
 });
 
 const buildAssociateEventBookingsPayload = (
   eventBookingIds: string[] | unknown = [],
+  expectedEventBookingIds: string[] | unknown = [],
+  expectedUpdatedAt = "2026-04-19T11:15:00.000Z",
 ) => ({
   eventBookingIds,
+  expectedEventBookingIds,
+  expectedUpdatedAt,
 });
 
 const buildCustomerInteractionPayload = (
   overrides: CustomerInteractionPayloadOverrides = {},
 ) => {
-  return {
+  const payload = {
     interactionType: CustomerInteractionType.PHONE_IN,
     occurredAt: "2026-04-19T11:15:00.000Z",
     eventBookingIds: undefined,
+    expectedEventBookingIds: [],
+    expectedUpdatedAt: "2026-04-19T11:15:00.000Z",
     ...overrides,
   };
+  if (overrides.voiceNote !== undefined && overrides.voiceNote !== null) {
+    return {
+      ...payload,
+      expectedRecordingFileId: overrides.expectedRecordingFileId ?? null,
+      expectedRecordingGcsPath: overrides.expectedRecordingGcsPath ?? null,
+    };
+  }
+  return payload;
 };
 
 const createFileRecord = async ({
@@ -182,6 +206,7 @@ const createCustomerInteractionRecord = async ({
       interactionType,
       occurredAt: new Date(occurredAt),
       createdAt: new Date(createdAt),
+      updatedAt: new Date(createdAt),
       ignored,
       eventBookings: {
         connect: eventBookingIds.map((id) => ({ id })),
@@ -199,6 +224,27 @@ const createCustomerInteractionRecord = async ({
 setupIntegrationTestLifecycle();
 
 describe("customer interaction routes", { skip: !customerInteractionTableExists }, () => {
+  it("includes linked call-record ids in interaction responses", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const interaction = await createCustomerInteractionRecord();
+    const callRecord = await prisma.callRecord.create({
+      data: {
+        id: crypto.randomUUID(),
+        occurredAt: new Date(),
+        callerNumber: "9876543210",
+        receiverNumber: "9123456780",
+        customerInteractionId: interaction.id,
+      },
+    });
+
+    const response = await api
+      .get(`/customer-interactions/${interaction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.customerInteraction.callRecordIds, [callRecord.id]);
+  });
+
   it("gets a customer interaction by id", async () => {
     const accessToken = await registerAndAuthenticate();
     const firstReferences = await createEventBookingReferences();
@@ -574,6 +620,125 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.error, "Event booking not found.");
   });
 
+  it("filters phone interactions by occurred-at bounds across cursor pages and includes linked booking summaries", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createEventBookingReferences();
+    const linkedBooking = await createEventBookingRecord(references);
+    const inclusiveStart = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.PHONE_IN,
+      occurredAt: "2026-03-08T05:00:00.000Z",
+      createdAt: "2026-07-19T10:00:00.000Z",
+      ignored: true,
+      eventBookingIds: [linkedBooking.id],
+    });
+    const backfilled = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.PHONE_OUT,
+      occurredAt: "2026-03-08T12:00:00.000Z",
+      createdAt: "2026-07-20T10:00:00.000Z",
+    });
+    await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+      occurredAt: "2026-03-08T13:00:00.000Z",
+      createdAt: "2026-07-21T10:00:00.000Z",
+    });
+    await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.MISSED_CALL,
+      occurredAt: "2026-03-09T04:00:00.000Z",
+      createdAt: "2026-07-22T10:00:00.000Z",
+    });
+
+    const query = {
+      limit: "1",
+      occurredAtFrom: "2026-03-08T05:00:00.000Z",
+      occurredAtBefore: "2026-03-09T04:00:00.000Z",
+      phoneOnly: "true",
+    };
+    const first = await api
+      .get("/customer-interactions")
+      .query(query)
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(first.status, 200);
+    assert.deepEqual(
+      first.body.customerInteractions.map((row: { id: string }) => row.id),
+      [backfilled.id],
+    );
+    assert.equal(first.body.pageInfo.hasNextPage, true);
+
+    const second = await api
+      .get("/customer-interactions")
+      .query({ ...query, cursor: first.body.pageInfo.nextCursor })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(second.status, 200);
+    assert.deepEqual(
+      second.body.customerInteractions.map((row: { id: string }) => row.id),
+      [inclusiveStart.id],
+    );
+    assert.equal(second.body.pageInfo.hasNextPage, false);
+    assert.equal(second.body.customerInteractions[0].ignored, true);
+    assert.deepEqual(second.body.customerInteractions[0].linkedEventBookings, [
+      {
+        id: linkedBooking.id,
+        customerName: linkedBooking.customerName,
+        bookingStart: linkedBooking.bookingStart.toISOString(),
+      },
+    ]);
+  });
+
+  it("matches recordingGcsPath exactly and case-sensitively", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const exactPath = `call-recordings/incoming/${crypto.randomUUID()}/Call.M4A`;
+    const interaction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.PHONE_IN,
+      voiceNote: { gcsPath: exactPath, extension: "m4a", originalName: "Call.M4A" },
+    });
+
+    const exact = await api
+      .get("/customer-interactions")
+      .query({ recordingGcsPath: exactPath, phoneOnly: "true" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(exact.status, 200);
+    assert.deepEqual(exact.body.customerInteractions.map((row: { id: string }) => row.id), [
+      interaction.id,
+    ]);
+
+    const wrongCase = await api
+      .get("/customer-interactions")
+      .query({ recordingGcsPath: exactPath.toLowerCase(), phoneOnly: "true" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(wrongCase.status, 200);
+    assert.deepEqual(wrongCase.body.customerInteractions, []);
+  });
+
+  it("rejects invalid or reversed occurred-at filters and invalid phoneOnly", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const cases = [
+      { occurredAtFrom: "not-an-instant" },
+      { occurredAtBefore: "2026-03-08" },
+      { occurredAtFrom: "2026-02-31T00:00:00.000Z" },
+      { occurredAtBefore: "2026-03-08T00:00:00+14:30" },
+      {
+        occurredAtFrom: "2026-03-09T00:00:00.000Z",
+        occurredAtBefore: "2026-03-08T00:00:00.000Z",
+      },
+      {
+        occurredAtFrom: "2026-03-08T00:00:00.000Z",
+        occurredAtBefore: "2026-03-08T00:00:00.000Z",
+      },
+      { phoneOnly: "yes" },
+      { recordingGcsPath: "" },
+    ];
+
+    for (const query of cases) {
+      const response = await api
+        .get("/customer-interactions")
+        .query(query)
+        .set("Authorization", `Bearer ${accessToken}`);
+      assert.equal(response.status, 400, JSON.stringify(query));
+    }
+  });
+
   it("rejects unauthenticated get by id and list requests", async () => {
     const unauthenticatedGetResponse = await api.get(
       `/customer-interactions/${crypto.randomUUID()}`,
@@ -733,6 +898,26 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
   });
 
+  it("creates a phone interaction with a voice note and recording identity", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const voiceNote = buildVoiceNotePayload();
+
+    const response = await api
+      .post("/customer-interactions")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(
+        buildCustomerInteractionPayload({
+          interactionType: CustomerInteractionType.PHONE_IN,
+          voiceNote,
+        }),
+      );
+
+    assert.equal(response.status, 201);
+    assert.ok(response.body.customerInteraction.voiceNoteId);
+    assert.ok(response.body.customerInteraction.recordingFileId);
+    assert.equal(response.body.customerInteraction.recordingGcsPath, voiceNote.gcsPath);
+  });
+
   it("rejects create requests that include clearVoiceNote", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -768,7 +953,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.status, 400);
     assert.equal(
       response.body.error,
-      "interactionType must be one of WALK_IN, PHONE_IN, MISSED_CALL.",
+      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
     );
   });
 
@@ -877,6 +1062,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       data: {
         interactionType: CustomerInteractionType.PHONE_IN,
         occurredAt: new Date("2026-04-19T11:15:00.000Z"),
+        updatedAt: new Date("2026-04-19T11:15:00.000Z"),
         eventBookings: {
           connect: [{ id: originalEventBooking.id }],
         },
@@ -891,6 +1077,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
           interactionType: CustomerInteractionType.MISSED_CALL,
           occurredAt: "2026-04-21T09:00:00.000Z",
           eventBookingIds: [replacementEventBooking.id],
+          expectedEventBookingIds: [originalEventBooking.id],
         }),
       );
 
@@ -909,6 +1096,41 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.customerInteraction.ignored, false);
   });
 
+  it("reports a booking deleted during full interaction-link replacement", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createEventBookingReferences();
+    const eventBooking = await createEventBookingRecord(references);
+    const interaction = await createCustomerInteractionRecord();
+    const responses: Array<Promise<{ status: number; body: { error?: string } }>> = [];
+
+    await prisma.$transaction(async (tx) => {
+      const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`
+        SELECT pg_backend_pid()::int AS "pid"
+      `;
+      assert.notEqual(pid, undefined);
+      await tx.$queryRaw`
+        SELECT "id" FROM "EventBooking" WHERE "id" = ${eventBooking.id} FOR UPDATE
+      `;
+      responses.push(
+        api.put(`/customer-interactions/${interaction.id}`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send(buildCustomerInteractionPayload({ eventBookingIds: [eventBooking.id] }))
+          .then((response) => response),
+      );
+      await waitForBlockedByBackendPid(pid!);
+      await tx.eventBooking.delete({ where: { id: eventBooking.id } });
+    });
+
+    const response = await responses[0];
+    assert.notEqual(response, undefined);
+    assert.equal(response!.status, 404);
+    assert.equal(response!.body.error, "Event booking not found.");
+    assert.notEqual(
+      await prisma.customerInteraction.findUnique({ where: { id: interaction.id } }),
+      null,
+    );
+  });
+
   it("clears event booking ids on update when an empty array is provided", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createEventBookingReferences();
@@ -917,6 +1139,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       data: {
         interactionType: CustomerInteractionType.WALK_IN,
         occurredAt: new Date("2026-04-19T11:15:00.000Z"),
+        updatedAt: new Date("2026-04-19T11:15:00.000Z"),
         eventBookings: {
           connect: [{ id: eventBooking.id }],
         },
@@ -931,6 +1154,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
           interactionType: CustomerInteractionType.WALK_IN,
           occurredAt: "2026-04-20T08:45:00.000Z",
           eventBookingIds: [],
+          expectedEventBookingIds: [eventBooking.id],
         }),
       );
 
@@ -1006,6 +1230,8 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
         buildCustomerInteractionPayload({
           interactionType: CustomerInteractionType.WALK_IN,
           voiceNote: updatedVoiceNotePayload,
+          expectedRecordingFileId: file.id,
+          expectedRecordingGcsPath: file.gcsPath,
         }),
       );
 
@@ -1038,6 +1264,86 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
         originalName: updatedVoiceNotePayload.originalName,
       },
     });
+  });
+
+  it("allows only one concurrent recording replacement from the same observed identity", async () => {
+    const firstAccessToken = await registerAndAuthenticate();
+    const secondAccessToken = await registerAndAuthenticate({
+      emailAddress: `manager-${crypto.randomUUID()}@example.com`,
+      password: "password123",
+      deviceName: "Manager Pixel",
+    });
+    const interaction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+    });
+    const { file } = await createVoiceNoteRecord(interaction.id);
+    const replacements = [buildVoiceNotePayload(), buildVoiceNotePayload()];
+
+    const responses = await Promise.all(
+      [firstAccessToken, secondAccessToken].map((accessToken, index) =>
+        api
+          .put(`/customer-interactions/${interaction.id}`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send(
+            buildCustomerInteractionPayload({
+              interactionType: CustomerInteractionType.WALK_IN,
+              voiceNote: replacements[index]!,
+              expectedRecordingFileId: file.id,
+              expectedRecordingGcsPath: file.gcsPath,
+            }),
+          ),
+      ),
+    );
+
+    assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
+    assert.equal(
+      responses.find(response => response.status === 409)?.body.error,
+      "Customer interaction changed. Reload and retry.",
+    );
+    const winner = responses.find(response => response.status === 200)!;
+    const authoritativeFile = await prisma.file.findUniqueOrThrow({
+      where: { id: file.id },
+      select: { gcsPath: true },
+    });
+    assert.equal(
+      authoritativeFile.gcsPath,
+      winner.body.customerInteraction.recordingGcsPath,
+    );
+  });
+
+  it("allows only one concurrent first voice note from an observed empty recording", async () => {
+    const firstAccessToken = await registerAndAuthenticate();
+    const secondAccessToken = await registerAndAuthenticate({
+      emailAddress: `manager-${crypto.randomUUID()}@example.com`,
+      password: "password123",
+      deviceName: "Manager Pixel",
+    });
+    const interaction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+    });
+    const additions = [buildVoiceNotePayload(), buildVoiceNotePayload()];
+
+    const responses = await Promise.all(
+      [firstAccessToken, secondAccessToken].map((accessToken, index) =>
+        api
+          .put(`/customer-interactions/${interaction.id}`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send(
+            buildCustomerInteractionPayload({
+              interactionType: CustomerInteractionType.WALK_IN,
+              voiceNote: additions[index]!,
+              expectedRecordingFileId: null,
+              expectedRecordingGcsPath: null,
+            }),
+          ),
+      ),
+    );
+
+    assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
+    assert.equal(
+      await prisma.voiceNote.count({ where: { customerInteractionId: interaction.id } }),
+      1,
+    );
   });
 
   it("preserves an existing voice note when voiceNote is omitted on update", async () => {
@@ -1097,6 +1403,8 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
           interactionType: CustomerInteractionType.WALK_IN,
           voiceNote: null,
         }),
+        expectedRecordingFileId: file.id,
+        expectedRecordingGcsPath: file.gcsPath,
         clearVoiceNote: true,
       });
 
@@ -1117,15 +1425,21 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ]);
 
     assert.equal(storedVoiceNote, null);
-    assert.equal(storedFile, null);
+    assert.notEqual(storedFile, null);
+
+    const deleteFileResponse = await api
+      .delete(`/files/${file.id}`)
+      .set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(deleteFileResponse.status, 204);
+    assert.equal(await prisma.file.findUnique({ where: { id: file.id } }), null);
   });
 
-  it("allows changing away from walk in when clearVoiceNote is true", async () => {
+  it("rejects clearing a voice note when the observed recording file is stale", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.WALK_IN,
     });
-    const { voiceNote } = await createVoiceNoteRecord(existingCustomerInteraction.id);
+    const { voiceNote, file } = await createVoiceNoteRecord(existingCustomerInteraction.id);
 
     const response = await api
       .put(`/customer-interactions/${existingCustomerInteraction.id}`)
@@ -1135,6 +1449,150 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
           interactionType: CustomerInteractionType.PHONE_IN,
           voiceNote: null,
         }),
+        expectedRecordingFileId: crypto.randomUUID(),
+        expectedRecordingGcsPath: file.gcsPath,
+        clearVoiceNote: true,
+      });
+
+    assert.equal(response.status, 409);
+    assert.equal(
+      response.body.error,
+      "Customer interaction recording changed. Reload and retry.",
+    );
+    assert.notEqual(await prisma.voiceNote.findUnique({ where: { id: voiceNote.id } }), null);
+    assert.notEqual(await prisma.file.findUnique({ where: { id: file.id } }), null);
+  });
+
+  it("does not deadlock when clearing a voice note while a call record links its interaction and file", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const interaction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.PHONE_IN,
+    });
+    const { file } = await createVoiceNoteRecord(interaction.id);
+    const callRecord = await prisma.callRecord.create({
+      data: {
+        id: crypto.randomUUID(),
+        occurredAt: new Date(),
+        callerNumber: "9876543210",
+        receiverNumber: "9123456780",
+        fileId: file.id,
+      },
+    });
+
+    const [clearResponse, tagResponse] = await Promise.all([
+      api
+        .put(`/customer-interactions/${interaction.id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({
+          ...buildCustomerInteractionPayload({
+            interactionType: CustomerInteractionType.PHONE_IN,
+            voiceNote: null,
+          }),
+          expectedRecordingFileId: file.id,
+          expectedRecordingGcsPath: file.gcsPath,
+          clearVoiceNote: true,
+        }),
+      api
+        .patch(`/call-records/${callRecord.id}/customer-interaction`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({
+          customerInteractionId: interaction.id,
+          expectedCustomerInteractionId: null,
+        }),
+    ]);
+
+    assert.equal(clearResponse.status, 200);
+    assert.equal(tagResponse.status, 200);
+    assert.equal(await prisma.voiceNote.count({ where: { customerInteractionId: interaction.id } }), 0);
+    assert.ok(await prisma.file.findUnique({ where: { id: file.id } }));
+    assert.equal(tagResponse.body.callRecord.customerInteractionId, interaction.id);
+  });
+
+  it("preserves the voice-note file when a payment proof still references it", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+    });
+    const { voiceNote, file } = await createVoiceNoteRecord(existingCustomerInteraction.id);
+    const references = await createEventBookingReferences();
+    const eventBooking = await createEventBookingRecord(references);
+    const provider = await prisma.serviceProvider.create({
+      data: {
+        name: `Service Provider ${crypto.randomUUID()}`,
+        email: `${crypto.randomUUID()}@example.com`,
+        commissionRate: 13,
+      },
+    });
+    const service = await prisma.service.create({
+      data: {
+        serviceProviderId: provider.id,
+        eventBookingId: eventBooking.id,
+      },
+    });
+    await prisma.file.update({
+      where: { id: file.id },
+      data: { eventBookingId: eventBooking.id },
+    });
+    const payment = await prisma.payment.create({
+      data: {
+        mode: "CASH",
+        purpose: "LEGACY_UNCLASSIFIED",
+        amount: new Prisma.Decimal("100.00"),
+        date: new Date("2026-04-20T00:00:00.000Z"),
+        serviceId: service.id,
+        paymentProofFileId: file.id,
+      },
+    });
+
+    const response = await api
+      .put(`/customer-interactions/${existingCustomerInteraction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        ...buildCustomerInteractionPayload({
+          interactionType: CustomerInteractionType.WALK_IN,
+          voiceNote: null,
+        }),
+        expectedRecordingFileId: file.id,
+        expectedRecordingGcsPath: file.gcsPath,
+        clearVoiceNote: true,
+      });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.customerInteraction.voiceNoteId, null);
+    assert.equal(await prisma.voiceNote.findUnique({ where: { id: voiceNote.id } }), null);
+    assert.ok(await prisma.file.findUnique({ where: { id: file.id } }));
+    assert.equal(
+      (await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).paymentProofFileId,
+      file.id,
+    );
+    const deleteFileResponse = await api
+      .delete(`/files/${file.id}`)
+      .set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(deleteFileResponse.status, 409);
+    assert.equal(
+      deleteFileResponse.body.error,
+      "Cannot delete a file while it is used by a voice note, call record, payment proof, or service invoice.",
+    );
+    assert.notEqual(await prisma.file.findUnique({ where: { id: file.id } }), null);
+  });
+
+  it("allows changing away from walk in when clearVoiceNote is true", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+    });
+    const { voiceNote, file } = await createVoiceNoteRecord(existingCustomerInteraction.id);
+
+    const response = await api
+      .put(`/customer-interactions/${existingCustomerInteraction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        ...buildCustomerInteractionPayload({
+          interactionType: CustomerInteractionType.PHONE_IN,
+          voiceNote: null,
+        }),
+        expectedRecordingFileId: file.id,
+        expectedRecordingGcsPath: file.gcsPath,
         clearVoiceNote: true,
       });
 
@@ -1154,7 +1612,27 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(storedVoiceNote, null);
   });
 
-  it("rejects changing away from walk in when a voice note exists unless clearVoiceNote is true", async () => {
+  it("updates a phone interaction with a voice note", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.PHONE_IN,
+    });
+
+    const response = await api
+      .put(`/customer-interactions/${existingCustomerInteraction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(
+        buildCustomerInteractionPayload({
+          interactionType: CustomerInteractionType.PHONE_IN,
+          voiceNote: buildVoiceNotePayload(),
+        }),
+      );
+
+    assert.equal(response.status, 200);
+    assert.ok(response.body.customerInteraction.voiceNoteId);
+  });
+
+  it("preserves a voice note when changing away from walk in", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.WALK_IN,
@@ -1170,11 +1648,8 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
         }),
       );
 
-    assert.equal(response.status, 400);
-    assert.equal(
-      response.body.error,
-      "clearVoiceNote must be true when changing a walk-in with a voice note away from WALK_IN.",
-    );
+    assert.equal(response.status, 200);
+    assert.ok(response.body.customerInteraction.voiceNoteId);
   });
 
   it("rejects update requests that combine clearVoiceNote with a voiceNote payload", async () => {
@@ -1218,6 +1693,262 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.customerInteraction.ignored, false);
   });
 
+  for (const method of ["patch", "put"] as const) {
+    it(`rejects ${method === "patch" ? "additive" : "exact"} linking while an interaction is ignored`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const eventBooking = await createEventBookingRecord(
+        await createEventBookingReferences(),
+      );
+      const interaction = await createCustomerInteractionRecord({ ignored: true });
+
+      const response = await api[method](
+        `/customer-interactions/${interaction.id}/event-bookings`,
+      )
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({
+          eventBookingIds: [eventBooking.id],
+          expectedEventBookingIds: [],
+          expectedUpdatedAt: interaction.updatedAt.toISOString(),
+        });
+
+      assert.equal(response.status, 409);
+      assert.equal(
+        response.body.error,
+        "Cannot link an ignored customer interaction. Undo ignore and retry.",
+      );
+      const stored = await prisma.customerInteraction.findUniqueOrThrow({
+        where: { id: interaction.id },
+        select: { ignored: true, eventBookings: { select: { id: true } } },
+      });
+      assert.equal(stored.ignored, true);
+      assert.deepEqual(stored.eventBookings, []);
+    });
+  }
+
+  it("rejects full interaction updates that link an ignored interaction", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord(
+      await createEventBookingReferences(),
+    );
+    const interaction = await createCustomerInteractionRecord({ ignored: true });
+
+    const response = await api
+      .put(`/customer-interactions/${interaction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(buildCustomerInteractionPayload({
+        eventBookingIds: [eventBooking.id],
+        expectedUpdatedAt: interaction.updatedAt.toISOString(),
+      }));
+
+    assert.equal(response.status, 409);
+    assert.equal(
+      response.body.error,
+      "Cannot link an ignored customer interaction. Undo ignore and retry.",
+    );
+  });
+
+  for (const method of ["patch", "put"] as const) {
+    it(`reports a booking deleted during ${method === "put" ? "exact" : "additive"} link mutation`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const references = await createEventBookingReferences();
+      const eventBooking = await createEventBookingRecord(references);
+      const interaction = await createCustomerInteractionRecord();
+      const responses: Array<Promise<{ status: number; body: { error?: string } }>> = [];
+
+      await prisma.$transaction(async (tx) => {
+        const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`
+          SELECT pg_backend_pid()::int AS "pid"
+        `;
+        assert.notEqual(pid, undefined);
+        await tx.$queryRaw`
+          SELECT "id" FROM "EventBooking" WHERE "id" = ${eventBooking.id} FOR UPDATE
+        `;
+        responses.push(
+          api[method](`/customer-interactions/${interaction.id}/event-bookings`)
+            .set("Authorization", `Bearer ${accessToken}`)
+            .send({
+              eventBookingIds: [eventBooking.id],
+              expectedEventBookingIds: [],
+              expectedUpdatedAt: interaction.updatedAt.toISOString(),
+            })
+            .then((response) => response),
+        );
+        await waitForBlockedByBackendPid(pid!);
+        await tx.eventBooking.delete({ where: { id: eventBooking.id } });
+      });
+
+      const response = await responses[0];
+      assert.notEqual(response, undefined);
+      assert.equal(response!.status, 404);
+      assert.equal(response!.body.error, "Event booking not found.");
+      assert.notEqual(
+        await prisma.customerInteraction.findUnique({ where: { id: interaction.id } }),
+        null,
+      );
+    });
+  }
+
+  it("replaces event tags without deleting the interaction recording", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const firstReferences = await createEventBookingReferences();
+    const secondReferences = await createEventBookingReferences();
+    const first = await createEventBookingRecord(firstReferences);
+    const second = await createEventBookingRecord(secondReferences);
+    const interaction = await createCustomerInteractionRecord({
+      eventBookingIds: [first.id], voiceNote: buildVoiceNotePayload(),
+    });
+    const before = await prisma.voiceNote.findUniqueOrThrow({ where: { customerInteractionId: interaction.id } });
+    const response = await api.put(`/customer-interactions/${interaction.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`).send({
+        eventBookingIds: [second.id],
+        expectedEventBookingIds: [first.id],
+        expectedUpdatedAt: interaction.updatedAt.toISOString(),
+      });
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [second.id]);
+    assert.equal(response.body.customerInteraction.recordingFileId, before.fileId);
+    const untag = await api.put(`/customer-interactions/${interaction.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`).send({
+        eventBookingIds: [],
+        expectedEventBookingIds: [second.id],
+        expectedUpdatedAt: response.body.customerInteraction.updatedAt,
+      });
+    assert.equal(untag.status, 200);
+    assert.deepEqual(untag.body.customerInteraction.eventBookingIds, []);
+    assert.equal(untag.body.customerInteraction.recordingFileId, before.fileId);
+  });
+
+  it("rejects stale linking after the observed recording is replaced", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord(
+      await createEventBookingReferences(),
+    );
+    const interaction = await createCustomerInteractionRecord({
+      voiceNote: buildVoiceNotePayload({
+        gcsPath: `call-recordings/incoming/${crypto.randomUUID()}-old.m4a`,
+      }),
+    });
+    const originalFile = await prisma.file.findFirstOrThrow({
+      where: { voiceNotes: { some: { customerInteractionId: interaction.id } } },
+    });
+    const replacement = buildVoiceNotePayload({
+      gcsPath: `call-recordings/incoming/${crypto.randomUUID()}-replacement.m4a`,
+      originalName: "replacement.m4a",
+    });
+
+    const replaceResponse = await api
+      .put(`/customer-interactions/${interaction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(
+        buildCustomerInteractionPayload({
+          expectedUpdatedAt: interaction.updatedAt.toISOString(),
+          voiceNote: replacement,
+          expectedRecordingFileId: originalFile.id,
+          expectedRecordingGcsPath: originalFile.gcsPath,
+        }),
+      );
+    assert.equal(replaceResponse.status, 200);
+
+    const staleLinkResponse = await api
+      .put(`/customer-interactions/${interaction.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        eventBookingIds: [eventBooking.id],
+        expectedEventBookingIds: [],
+        expectedUpdatedAt: interaction.updatedAt.toISOString(),
+      });
+
+    assert.equal(staleLinkResponse.status, 409);
+    assert.equal(
+      staleLinkResponse.body.error,
+      "Customer interaction changed. Reload and retry.",
+    );
+    const stored = await prisma.customerInteraction.findUniqueOrThrow({
+      where: { id: interaction.id },
+      select: {
+        eventBookings: { select: { id: true } },
+        voiceNote: { select: { file: { select: { gcsPath: true } } } },
+      },
+    });
+    assert.deepEqual(stored.eventBookings, []);
+    assert.equal(stored.voiceNote?.file.gcsPath, replacement.gcsPath);
+  });
+
+  it("allows only one concurrent exact-link mutation from the same observed link set", async () => {
+    const firstAccessToken = await registerAndAuthenticate();
+    const secondAccessToken = await registerAndAuthenticate({
+      emailAddress: `manager-${crypto.randomUUID()}@example.com`,
+      password: "password123",
+      deviceName: "Manager Pixel",
+    });
+    const first = await createEventBookingRecord(await createEventBookingReferences());
+    const second = await createEventBookingRecord(await createEventBookingReferences());
+    const interaction = await createCustomerInteractionRecord();
+
+    const responses = await Promise.all([
+      api
+        .put(`/customer-interactions/${interaction.id}/event-bookings`)
+        .set("Authorization", `Bearer ${firstAccessToken}`)
+        .send({
+          eventBookingIds: [first.id],
+          expectedEventBookingIds: [],
+          expectedUpdatedAt: interaction.updatedAt.toISOString(),
+        }),
+      api
+        .put(`/customer-interactions/${interaction.id}/event-bookings`)
+        .set("Authorization", `Bearer ${secondAccessToken}`)
+        .send({
+          eventBookingIds: [second.id],
+          expectedEventBookingIds: [],
+          expectedUpdatedAt: interaction.updatedAt.toISOString(),
+        }),
+    ]);
+
+    assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
+    const conflict = responses.find(response => response.status === 409);
+    assert.equal(
+      conflict?.body.error,
+      "Customer interaction event-booking links changed. Reload and retry.",
+    );
+    const winner = responses.find(response => response.status === 200);
+    const authoritative = await prisma.customerInteraction.findUniqueOrThrow({
+      where: { id: interaction.id },
+      select: { eventBookings: { select: { id: true } } },
+    });
+    assert.deepEqual(
+      authoritative.eventBookings.map(eventBooking => eventBooking.id).sort(),
+      [...winner!.body.customerInteraction.eventBookingIds].sort(),
+    );
+  });
+
+  it("rejects a stale full interaction update without changing fields or links", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const linked = await createEventBookingRecord(await createEventBookingReferences());
+    const interaction = await createCustomerInteractionRecord({
+      eventBookingIds: [linked.id],
+    });
+
+    const response = await api
+      .put(`/customer-interactions/${interaction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        ...buildCustomerInteractionPayload({ eventBookingIds: [] }),
+        expectedEventBookingIds: [],
+      });
+
+    assert.equal(response.status, 409);
+    assert.equal(
+      response.body.error,
+      "Customer interaction event-booking links changed. Reload and retry.",
+    );
+    const authoritative = await prisma.customerInteraction.findUniqueOrThrow({
+      where: { id: interaction.id },
+      select: { interactionType: true, eventBookings: { select: { id: true } } },
+    });
+    assert.equal(authoritative.interactionType, interaction.interactionType);
+    assert.deepEqual(authoritative.eventBookings.map(eventBooking => eventBooking.id), [linked.id]);
+  });
+
   it("associates multiple event bookings with a customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
     const firstReferences = await createEventBookingReferences();
@@ -1251,7 +1982,12 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([additionalEventBooking.id]));
+      .send(
+        buildAssociateEventBookingsPayload(
+          [additionalEventBooking.id],
+          [originalEventBooking.id],
+        ),
+      );
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
@@ -1299,7 +2035,12 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([firstEventBooking.id, secondEventBooking.id]));
+      .send(
+        buildAssociateEventBookingsPayload(
+          [firstEventBooking.id, secondEventBooking.id],
+          [firstEventBooking.id],
+        ),
+      );
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
@@ -1357,6 +2098,63 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     });
 
     assert.deepEqual(storedCustomerInteraction, { ignored: false });
+  });
+
+  it("refuses to ignore an interaction once it is linked to an event booking", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createEventBookingReferences();
+    const eventBooking = await createEventBookingRecord(references);
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      eventBookingIds: [eventBooking.id],
+    });
+
+    const response = await api
+      .patch(`/customer-interactions/${existingCustomerInteraction.id}/ignore`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(
+        buildIgnoreCustomerInteractionPayload(
+          true,
+          [eventBooking.id],
+          existingCustomerInteraction.updatedAt.toISOString(),
+        ),
+      );
+
+    assert.equal(response.status, 409);
+    assert.equal(
+      response.body.error,
+      "Cannot ignore a customer interaction linked to an event booking.",
+    );
+    const stored = await prisma.customerInteraction.findUniqueOrThrow({
+      where: { id: existingCustomerInteraction.id },
+    });
+    assert.equal(stored.ignored, false);
+  });
+
+  it("rejects a stale ignore mutation without changing the interaction", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord();
+    await prisma.customerInteraction.update({
+      where: { id: existingCustomerInteraction.id },
+      data: { occurredAt: new Date("2026-04-20T12:00:00.000Z") },
+    });
+
+    const response = await api
+      .patch(`/customer-interactions/${existingCustomerInteraction.id}/ignore`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(
+        buildIgnoreCustomerInteractionPayload(
+          true,
+          [],
+          existingCustomerInteraction.updatedAt.toISOString(),
+        ),
+      );
+
+    assert.equal(response.status, 409);
+    assert.equal(response.body.error, "Customer interaction changed. Reload and retry.");
+    const stored = await prisma.customerInteraction.findUniqueOrThrow({
+      where: { id: existingCustomerInteraction.id },
+    });
+    assert.equal(stored.ignored, false);
   });
 
   it("returns not found when ignoring an unknown customer interaction", async () => {
@@ -1422,6 +2220,82 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(response.status, 400);
     assert.equal(response.body.error, "eventBookingIds must be an array.");
+  });
+
+  it("rejects association requests without expectedEventBookingIds", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord();
+
+    const response = await api
+      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ eventBookingIds: [] });
+
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error, "expectedEventBookingIds must be an array.");
+  });
+
+  it("requires expectedUpdatedAt on link and ignore mutations", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord();
+
+    const linkResponse = await api
+      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ eventBookingIds: [], expectedEventBookingIds: [] });
+    const ignoreResponse = await api
+      .patch(`/customer-interactions/${existingCustomerInteraction.id}/ignore`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ ignored: true, expectedEventBookingIds: [] });
+
+    assert.equal(linkResponse.status, 400);
+    assert.equal(
+      linkResponse.body.error,
+      "expectedUpdatedAt must be a valid ISO-8601 datetime string.",
+    );
+    assert.equal(ignoreResponse.status, 400);
+    assert.equal(
+      ignoreResponse.body.error,
+      "expectedUpdatedAt must be a valid ISO-8601 datetime string.",
+    );
+  });
+
+  it("rejects full interaction updates without expectedEventBookingIds", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord();
+
+    const response = await api
+      .put(`/customer-interactions/${existingCustomerInteraction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        interactionType: CustomerInteractionType.PHONE_IN,
+        occurredAt: "2026-04-19T11:15:00.000Z",
+        eventBookingIds: [],
+      });
+
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error, "expectedEventBookingIds must be an array.");
+  });
+
+  it("requires expectedUpdatedAt on full interaction updates", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existingCustomerInteraction = await createCustomerInteractionRecord();
+
+    const response = await api
+      .put(`/customer-interactions/${existingCustomerInteraction.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({
+        interactionType: CustomerInteractionType.PHONE_IN,
+        occurredAt: "2026-04-19T11:15:00.000Z",
+        eventBookingIds: [],
+        expectedEventBookingIds: [],
+      });
+
+    assert.equal(response.status, 400);
+    assert.equal(
+      response.body.error,
+      "expectedUpdatedAt must be a valid ISO-8601 datetime string.",
+    );
   });
 
   it("rejects association requests with a non-array eventBookingIds value", async () => {
@@ -1575,6 +2449,8 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const { voiceNote, file } = await createVoiceNoteRecord(existingCustomerInteraction.id);
     await prisma.callRecord.create({
       data: {
+        id: crypto.randomUUID(),
+        occurredAt: new Date(),
         callerNumber: "9876543210",
         receiverNumber: "9123456780",
         fileId: file.id,

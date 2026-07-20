@@ -4,6 +4,8 @@ import { ensureRequiredString, ensureObject } from "../lib/crud-validation.js";
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
 import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import type {
+  CallRecordCustomerInteractionAssociationInput,
+  CallRecordCustomerInteractionClaimInput,
   CallRecordListCursor,
   ListCallRecordsInput,
 } from "./call-record.service.js";
@@ -24,6 +26,21 @@ const parseOptionalPhoneNumber = (value: unknown, fieldName: string): string | n
 
 const parseCallRecordListCursor = (value: string): CallRecordListCursor => {
   return parseOccurredAtCursor(value);
+};
+
+const assertExactFields = (
+  payload: Record<string, unknown>,
+  allowedFields: readonly string[],
+): void => {
+  const allowed = new Set(allowedFields);
+  const unexpectedFields = Object.keys(payload).filter((field) => !allowed.has(field));
+
+  if (unexpectedFields.length > 0) {
+    throw new HttpError(
+      400,
+      `body contains unsupported field${unexpectedFields.length === 1 ? "" : "s"}: ${unexpectedFields.join(", ")}.`,
+    );
+  }
 };
 
 export const parseCallRecordId = (value: unknown): string => {
@@ -71,6 +88,7 @@ const subtractOneCalendarYear = (date: CalendarDate): CalendarDate => {
 
 export const parseCallRecordSyncInput = (value: unknown): CallRecordSyncInput => {
   const payload = ensureObject(value, "body");
+  assertExactFields(payload, ["fromDate"]);
   const fromDate = parseDateOnly(payload.fromDate);
   const today = getCalendarDateInTimeZone(callRecordTimeZone);
 
@@ -91,8 +109,70 @@ export const parseListCallRecordsInput = (value: unknown): ListCallRecordsInput 
     parseCursor: parseCallRecordListCursor,
   });
 
+  const customerInteractionId = parseOptionalString(query.customerInteractionId, {
+    fieldName: "customerInteractionId",
+  });
+  const unlinkedOnly = (() => {
+    if (query.unlinkedOnly === undefined || query.unlinkedOnly === "") return false;
+    if (query.unlinkedOnly === "true") return true;
+    if (query.unlinkedOnly === "false") return false;
+    throw new HttpError(400, "unlinkedOnly must be a boolean.");
+  })();
+  if (customerInteractionId !== null && unlinkedOnly) {
+    throw new HttpError(
+      400,
+      "customerInteractionId and unlinkedOnly cannot be used together.",
+    );
+  }
+
   return {
     ...pageParams,
     phoneNumber: parseOptionalPhoneNumber(query.phoneNumber, "phoneNumber"),
+    customerInteractionId,
+    unlinkedOnly,
+  };
+};
+
+export const parseCallRecordCustomerInteractionAssociationInput = (
+  value: unknown,
+): CallRecordCustomerInteractionAssociationInput => {
+  const payload = ensureObject(value, "body");
+  assertExactFields(payload, [
+    "customerInteractionId",
+    "expectedCustomerInteractionId",
+  ]);
+
+  return {
+    customerInteractionId: parseRequiredNullableAssociationId(
+      payload,
+      "customerInteractionId",
+    ),
+    expectedCustomerInteractionId: parseRequiredNullableAssociationId(
+      payload,
+      "expectedCustomerInteractionId",
+    ),
+  };
+};
+
+const parseRequiredNullableAssociationId = (
+  payload: Record<string, unknown>,
+  fieldName: "customerInteractionId" | "expectedCustomerInteractionId",
+): string | null => {
+  if (!Object.prototype.hasOwnProperty.call(payload, fieldName)) {
+    throw new HttpError(400, `${fieldName} is required.`);
+  }
+  return parseOptionalString(payload[fieldName], { fieldName });
+};
+
+export const parseCallRecordCustomerInteractionClaimInput = (
+  value: unknown,
+): CallRecordCustomerInteractionClaimInput => {
+  const payload = ensureObject(value, "body");
+  assertExactFields(payload, ["expectedCustomerInteractionId"]);
+  return {
+    expectedCustomerInteractionId: parseRequiredNullableAssociationId(
+      payload,
+      "expectedCustomerInteractionId",
+    ),
   };
 };

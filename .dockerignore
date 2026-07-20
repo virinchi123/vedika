@@ -5,3 +5,5 @@
 dist
 node_modules
 coverage
+# Local experimental file; not part of the checked-in runtime configuration.
+src/config/runtime.ts

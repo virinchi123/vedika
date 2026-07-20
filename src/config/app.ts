@@ -8,4 +8,5 @@ export const appConfig = {
   refreshTokenTtlDays: runtimeConfig.auth.refreshTokenTtlDays,
   authRateLimitWindowMs: runtimeConfig.auth.rateLimitWindowMs,
   authRateLimitMaxRequests: runtimeConfig.auth.rateLimitMaxRequests,
+  publicRegistrationEnabled: runtimeConfig.auth.publicRegistrationEnabled,
 } as const;

@@ -25,11 +25,14 @@ type CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse> = {
   select: TSelect;
   notFoundMessage: string;
   uniqueConstraintMessages?: UniqueConstraintMessages;
+  deleteConflictMessage?: string;
 };
 
 const isMissingRecordError = (error: unknown): boolean => {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
 };
+const isForeignKeyError = (error: unknown): boolean =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
 
 const toConflictError = (error: unknown, messages: UniqueConstraintMessages): HttpError | null => {
   const message = findUniqueConstraintMessage(error, messages);
@@ -41,6 +44,7 @@ export const createCreatedAtCrudService = <TPayload, TSelect, TResponse extends 
   select,
   notFoundMessage,
   uniqueConstraintMessages = {},
+  deleteConflictMessage,
 }: CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse>) => {
   return {
     create: async (data: TPayload): Promise<TResponse> => {
@@ -100,6 +104,10 @@ export const createCreatedAtCrudService = <TPayload, TSelect, TResponse extends 
       } catch (error) {
         if (isMissingRecordError(error)) {
           throw new HttpError(404, notFoundMessage);
+        }
+
+        if (deleteConflictMessage !== undefined && isForeignKeyError(error)) {
+          throw new HttpError(409, deleteConflictMessage);
         }
 
         throw error;

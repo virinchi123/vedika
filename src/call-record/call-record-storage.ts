@@ -1,4 +1,4 @@
-import { Storage } from "@google-cloud/storage";
+import { Storage, type Bucket } from "@google-cloud/storage";
 
 /**
  * A deliberately narrow metadata-only view of Firebase Storage. Audio bytes
@@ -15,14 +15,23 @@ export interface CallRecordStorage {
 
 const bucketName = "vedika-494214.firebasestorage.app";
 
+type StorageClient = {
+  bucket(name: string): Pick<Bucket, "getFiles">;
+};
+
 /** Cloud Storage implementation used by the application runtime. */
 export class GoogleCloudCallRecordStorage implements CallRecordStorage {
+  private readonly bucket: Pick<Bucket, "getFiles">;
+
+  constructor(storage: StorageClient = new Storage()) {
+    this.bucket = storage.bucket(bucketName);
+  }
+
   async *listObjects(prefix: string): AsyncIterable<CallRecordingObject> {
-    const bucket = new Storage().bucket(bucketName);
     let pageToken: string | undefined;
 
     do {
-      const [files, nextQuery] = await bucket.getFiles({
+      const [files, nextQuery] = await this.bucket.getFiles({
         prefix,
         autoPaginate: false,
         ...(pageToken === undefined ? {} : { pageToken }),

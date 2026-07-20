@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 import { SignJWT, jwtVerify } from "jose";
 
@@ -16,6 +16,39 @@ export const generateRefreshToken = (): string => randomBytes(32).toString("base
 
 export const hashRefreshToken = (refreshToken: string): string => {
   return createHash("sha256").update(refreshToken).digest("hex");
+};
+
+/**
+ * Produces the next opaque refresh token without storing token plaintext.
+ * Domain separation and a structured payload keep this independent from JWT
+ * signing even though both operations use the deployment's stable auth secret.
+ */
+export const deriveRotatedRefreshToken = ({
+  sessionId,
+  nextSessionGeneration,
+  refreshRequestId,
+  previousRefreshToken,
+  deviceName,
+}: {
+  sessionId: string;
+  nextSessionGeneration: number;
+  refreshRequestId: string;
+  previousRefreshToken: string;
+  deviceName: string | null;
+}): string => {
+  const payload = JSON.stringify({
+    version: 1,
+    sessionId,
+    nextSessionGeneration,
+    refreshRequestId,
+    previousRefreshToken,
+    deviceName,
+  });
+
+  return createHmac("sha256", secretKey)
+    .update("vedika-refresh-token-rotation-v1\0")
+    .update(payload)
+    .digest("base64url");
 };
 
 export const signAccessToken = async ({

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HttpError } from "../src/auth/http-error.js";
-import { parseOptionalString } from "../src/auth/auth.validation.js";
+import {
+  parseOptionalString,
+  parseRefreshRequestId,
+  parseSessionGeneration,
+} from "../src/auth/auth.validation.js";
 
 describe("parseOptionalString", () => {
   it("returns null for missing values and blank strings", () => {
@@ -36,5 +40,24 @@ describe("parseOptionalString", () => {
     const longDeviceName = "x".repeat(150);
 
     assert.equal(parseOptionalString(longDeviceName, { fieldName: "deviceName", maxLength: 120 }), "x".repeat(120));
+  });
+});
+
+describe("refresh retry validation", () => {
+  it("accepts stable safe request identifiers and non-negative generations", () => {
+    assert.equal(parseRefreshRequestId(" refresh-123:attempt_1 "), "refresh-123:attempt_1");
+    assert.equal(parseSessionGeneration(0), 0);
+    assert.equal(parseSessionGeneration(2_147_483_647), 2_147_483_647);
+  });
+
+  it("rejects ambiguous request identifiers and invalid generations", () => {
+    assert.throws(() => parseRefreshRequestId("refresh/request"), /may contain only/);
+    assert.throws(() => parseRefreshRequestId("x".repeat(129)), /at most 128/);
+    for (const value of [-1, 1.5, "1", 2_147_483_648]) {
+      assert.throws(
+        () => parseSessionGeneration(value),
+        /must be an integer between 0 and 2147483647/,
+      );
+    }
   });
 });

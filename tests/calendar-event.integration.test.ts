@@ -226,6 +226,34 @@ describe("calendar event routes", { skip: !calendarEventDependenciesExist }, () 
     ]);
   });
 
+  it("uses explicit half-open ISO instant bounds", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const included = await createFollowupRecord({
+      references,
+      dueDate: new Date("2026-04-10T04:00:00.000Z"),
+    });
+    await createFollowupRecord({
+      references,
+      dueDate: new Date("2026-04-11T04:00:00.000Z"),
+    });
+
+    const response = await api
+      .get("/calendar-events")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .query({
+        fromInstant: "2026-04-10T00:00:00-04:00",
+        beforeInstant: "2026-04-11T00:00:00-04:00",
+      });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.events, [{
+      date: "2026-04-10T04:00:00.000Z",
+      type: "followup",
+      objectId: included.id,
+    }]);
+  });
+
   it("excludes event bookings with null muhurat", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();

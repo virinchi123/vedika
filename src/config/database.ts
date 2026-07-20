@@ -1,4 +1,5 @@
 import { runtimeConfig } from "./env.js";
+import { sanitizePostgresConnectionUrl } from "./postgres-connection.js";
 
 export const databaseConfig = {
   host: runtimeConfig.database.host,
@@ -7,5 +8,7 @@ export const databaseConfig = {
   password: runtimeConfig.database.password,
   database: runtimeConfig.database.database,
   schema: runtimeConfig.database.schema,
-  connectionUrl: runtimeConfig.database.connectionUrl,
+  // Keep Prisma CLI and runtime adapters from accepting a URL-level `options`
+  // value that can override the configured schema/search path.
+  connectionUrl: sanitizePostgresConnectionUrl(runtimeConfig.database.connectionUrl),
 } as const;

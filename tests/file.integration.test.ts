@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
@@ -60,6 +61,152 @@ const createFileRecord = async () => {
 setupIntegrationTestLifecycle();
 
 describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
+  it("lists and deletes event documents without leaving a File row", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord();
+    const file = await prisma.file.create({
+      data: { gcsPath: `files/${crypto.randomUUID()}.pdf`, extension: "pdf", eventBookingId: eventBooking.id },
+    });
+    const list = await api.get("/files").query({ eventBookingId: eventBooking.id })
+      .set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.files.map((item: { id: string }) => item.id), [file.id]);
+    const deleted = await api.delete(`/files/${file.id}`).set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(deleted.status, 204);
+    assert.equal(await prisma.file.findUnique({ where: { id: file.id } }), null);
+  });
+
+  it("returns one success and one not-found for concurrent deletion", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord();
+    const file = await prisma.file.create({
+      data: {
+        gcsPath: `files/${crypto.randomUUID()}.pdf`,
+        extension: "pdf",
+        eventBookingId: eventBooking.id,
+      },
+    });
+
+    const responses = await Promise.all([
+      api.delete(`/files/${file.id}`).set("Authorization", `Bearer ${accessToken}`),
+      api.delete(`/files/${file.id}`).set("Authorization", `Bearer ${accessToken}`),
+    ]);
+
+    assert.deepEqual(
+      responses.map((response) => response.status).sort((left, right) => left - right),
+      [204, 404],
+    );
+    assert.equal(
+      responses.find((response) => response.status === 404)?.body.error,
+      "File not found.",
+    );
+  });
+
+  it("rejects deletion when a payment proof commits concurrently", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord();
+    const provider = await prisma.serviceProvider.create({
+      data: {
+        name: `Service Provider ${crypto.randomUUID()}`,
+        email: `${crypto.randomUUID()}@example.com`,
+        commissionRate: 13,
+      },
+    });
+    const service = await prisma.service.create({
+      data: {
+        serviceProviderId: provider.id,
+        eventBookingId: eventBooking.id,
+      },
+    });
+    const file = await prisma.file.create({
+      data: {
+        gcsPath: `files/${crypto.randomUUID()}.pdf`,
+        extension: "pdf",
+        eventBookingId: eventBooking.id,
+      },
+    });
+
+    let signalPaymentInserted!: () => void;
+    const paymentInserted = new Promise<void>((resolve) => {
+      signalPaymentInserted = resolve;
+    });
+    let releasePayment!: () => void;
+    const paymentCanCommit = new Promise<void>((resolve) => {
+      releasePayment = resolve;
+    });
+    const paymentWrite = prisma.$transaction(async (tx) => {
+      await tx.payment.create({
+        data: {
+          mode: "CASH",
+          purpose: "LEGACY_UNCLASSIFIED",
+          amount: new Prisma.Decimal("100.00"),
+          date: new Date("2026-04-20T00:00:00.000Z"),
+          serviceId: service.id,
+          paymentProofFileId: file.id,
+        },
+      });
+      signalPaymentInserted();
+      await paymentCanCommit;
+    });
+    await paymentInserted;
+
+    const deleteResponsePromise = api
+      .delete(`/files/${file.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .then((response) => response);
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    releasePayment();
+    await paymentWrite;
+    const deleteResponse = await deleteResponsePromise;
+
+    assert.equal(deleteResponse.status, 409);
+    assert.equal(
+      deleteResponse.body.error,
+      "Cannot delete a file while it is used by a voice note, call record, payment proof, or service invoice.",
+    );
+    assert.ok(await prisma.file.findUnique({ where: { id: file.id } }));
+    assert.equal(
+      (await prisma.payment.findFirstOrThrow({ where: { serviceId: service.id } })).paymentProofFileId,
+      file.id,
+    );
+  });
+
+  it("rejects deletion while a service invoice references the file", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord();
+    const provider = await prisma.serviceProvider.create({
+      data: {
+        name: `Service Provider ${crypto.randomUUID()}`,
+        email: `${crypto.randomUUID()}@example.com`,
+        commissionRate: 13,
+      },
+    });
+    const file = await prisma.file.create({
+      data: {
+        gcsPath: `invoices/${crypto.randomUUID()}.pdf`,
+        extension: "pdf",
+        eventBookingId: eventBooking.id,
+      },
+    });
+    await prisma.service.create({
+      data: {
+        serviceProviderId: provider.id,
+        eventBookingId: eventBooking.id,
+        invoiceFileId: file.id,
+      },
+    });
+
+    const response = await api
+      .delete(`/files/${file.id}`)
+      .set("Authorization", `Bearer ${accessToken}`);
+    assert.equal(response.status, 409);
+    assert.equal(
+      response.body.error,
+      "Cannot delete a file while it is used by a voice note, call record, payment proof, or service invoice.",
+    );
+    assert.ok(await prisma.file.findUnique({ where: { id: file.id } }));
+  });
+
   it("rejects unauthenticated create requests", async () => {
     const eventBooking = await createEventBookingRecord();
 

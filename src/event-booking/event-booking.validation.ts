@@ -5,9 +5,13 @@ import {
   ensureRequiredString,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { parseOptionalIsoInstantQueryParam } from "../lib/iso-instant.js";
+import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import type {
   EventBookingListCursor,
   EventBookingPayload,
+  UpdateEventBookingInput,
+  AddEventBookingServiceProvidersInput,
   ListEventBookingsInput,
 } from "./event-booking.service.js";
 
@@ -59,6 +63,18 @@ const parseOptionalString = (value: unknown, fieldName: string): string | null =
   return normalizedValue === "" ? null : normalizedValue;
 };
 
+const parseRequiredPhoneNumber = (value: unknown, fieldName: string): string => {
+  return normalizeIndianPhoneNumber(ensureRequiredString(value, fieldName), fieldName);
+};
+
+const parseOptionalPhoneNumber = (value: unknown, fieldName: string): string | null => {
+  const phoneNumber = parseOptionalString(value, fieldName);
+
+  return phoneNumber === null
+    ? null
+    : normalizeIndianPhoneNumber(phoneNumber, fieldName);
+};
+
 const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 
 const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
@@ -101,6 +117,18 @@ const startOfUtcDay = (value: Date): Date => {
   ));
 };
 
+const startOfNextUtcDay = (value: Date): Date => {
+  return new Date(Date.UTC(
+    value.getUTCFullYear(),
+    value.getUTCMonth(),
+    value.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0,
+  ));
+};
+
 const endOfUtcDay = (value: Date): Date => {
   return new Date(Date.UTC(
     value.getUTCFullYear(),
@@ -113,34 +141,42 @@ const endOfUtcDay = (value: Date): Date => {
   ));
 };
 
-const parseServiceProviderIds = (value: unknown): string[] => {
+const parseServiceProviderIds = (
+  value: unknown,
+  fieldName = "serviceProviderIds",
+): string[] => {
   if (value === undefined) {
     return [];
   }
 
   if (!Array.isArray(value)) {
-    throw new HttpError(400, "serviceProviderIds must be an array.");
+    throw new HttpError(400, `${fieldName} must be an array.`);
   }
 
-  return [...new Set(value.map((item, index) => ensureRequiredString(item, `serviceProviderIds[${index}]`)))];
+  return [...new Set(
+    value.map((item, index) => ensureRequiredString(item, `${fieldName}[${index}]`)),
+  )];
 };
 
 const parseEventBookingMode = (value: unknown): EventBookingMode => {
   const mode = ensureRequiredString(value, "mode");
 
   if (!Object.values(EventBookingMode).includes(mode as EventBookingMode)) {
-    throw new HttpError(400, "mode must be one of PHONE_IN, WALK_IN.");
+    throw new HttpError(400, "mode must be one of PHONE_IN, PHONE_OUT, WALK_IN.");
   }
 
   return mode as EventBookingMode;
 };
 
-const parseRequiredServiceProviderIds = (value: unknown): string[] => {
+const parseRequiredServiceProviderIds = (
+  value: unknown,
+  fieldName = "serviceProviderIds",
+): string[] => {
   if (value === undefined) {
-    throw new HttpError(400, "serviceProviderIds is required.");
+    throw new HttpError(400, `${fieldName} is required.`);
   }
 
-  return parseServiceProviderIds(value);
+  return parseServiceProviderIds(value, fieldName);
 };
 
 const parseEventBookingPayload = (
@@ -151,7 +187,7 @@ const parseEventBookingPayload = (
 ): EventBookingPayload => {
   const payload = ensureObject(value, "body");
 
-  return {
+  const parsed = {
     mode: parseEventBookingMode(payload.mode),
     eventStatusId: ensureRequiredString(payload.eventStatusId, "eventStatusId"),
     eventTypeId: ensureRequiredString(payload.eventTypeId, "eventTypeId"),
@@ -159,18 +195,45 @@ const parseEventBookingPayload = (
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
     muhurat: parseOptionalDateTime(payload.muhurat, "muhurat"),
     customerName: ensureRequiredString(payload.customerName, "customerName"),
-    phoneNumber1: ensureRequiredString(payload.phoneNumber1, "phoneNumber1"),
-    phoneNumber2: parseOptionalString(payload.phoneNumber2, "phoneNumber2"),
-    phoneNumber3: parseOptionalString(payload.phoneNumber3, "phoneNumber3"),
+    phoneNumber1: parseRequiredPhoneNumber(payload.phoneNumber1, "phoneNumber1"),
+    phoneNumber2: parseOptionalPhoneNumber(payload.phoneNumber2, "phoneNumber2"),
+    phoneNumber3: parseOptionalPhoneNumber(payload.phoneNumber3, "phoneNumber3"),
     referredBy: parseOptionalString(payload.referredBy, "referredBy"),
     serviceProviderIds: options?.requireServiceProviderIds
       ? parseRequiredServiceProviderIds(payload.serviceProviderIds)
       : parseServiceProviderIds(payload.serviceProviderIds),
   };
+
+  if (parsed.bookingEnd.getTime() <= parsed.bookingStart.getTime()) {
+    throw new HttpError(400, "bookingEnd must be after bookingStart.");
+  }
+
+  return parsed;
 };
 
 export const parseEventBookingId = (value: unknown): string => {
   return ensureRequiredString(value, "eventBookingId");
+};
+
+const idempotencyKeyPattern = /^[A-Za-z0-9._:-]+$/;
+
+export const parseIdempotencyKey = (value: unknown): string | null => {
+  if (value === undefined) {
+    return null;
+  }
+
+  if (typeof value !== "string" || value.length === 0 || value.length > 255) {
+    throw new HttpError(400, "Idempotency-Key must be between 1 and 255 characters.");
+  }
+
+  if (!idempotencyKeyPattern.test(value)) {
+    throw new HttpError(
+      400,
+      "Idempotency-Key may contain only letters, numbers, period, underscore, colon, and hyphen.",
+    );
+  }
+
+  return value;
 };
 
 export const parseListEventBookingsInput = (value: unknown): ListEventBookingsInput => {
@@ -194,18 +257,91 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
     throw new HttpError(400, "fromDate must be less than or equal to toDate.");
   }
 
+  const explicitFromInstant = parseOptionalIsoInstantQueryParam(
+    query.fromInstant,
+    "fromInstant",
+  );
+  const explicitBeforeInstant = parseOptionalIsoInstantQueryParam(
+    query.beforeInstant,
+    "beforeInstant",
+  );
+
+  const hasExplicitInstantFilter = explicitFromInstant !== null || explicitBeforeInstant !== null;
+  const hasLegacyDateFilter = fromDateValue !== null || toDateValue !== null;
+
+  if (hasExplicitInstantFilter && hasLegacyDateFilter) {
+    throw new HttpError(
+      400,
+      "Use fromInstant/beforeInstant or the legacy fromDate/toDate filters, not both.",
+    );
+  }
+
+  const fromInstant = explicitFromInstant ?? (
+    fromDateValue === null ? null : startOfUtcDay(fromDateValue)
+  );
+  const beforeInstant = explicitBeforeInstant ?? (
+    toDateValue === null ? null : startOfNextUtcDay(toDateValue)
+  );
+
+  if (
+    fromInstant !== null &&
+    beforeInstant !== null &&
+    fromInstant.getTime() >= beforeInstant.getTime()
+  ) {
+    throw new HttpError(400, "fromInstant must be earlier than beforeInstant.");
+  }
+
   return {
     ...pageParams,
     name: parseOptionalString(query.name, "name"),
-    fromDate: fromDateValue === null ? null : startOfUtcDay(fromDateValue),
-    toDate: toDateValue === null ? null : endOfUtcDay(toDateValue),
-    phoneNumber: parseOptionalString(query.phoneNumber, "phoneNumber"),
+    bookingEndBoundary: explicitFromInstant !== null
+      ? { instant: explicitFromInstant, inclusive: false }
+      : fromDateValue === null
+        ? null
+        : { instant: startOfUtcDay(fromDateValue), inclusive: true },
+    bookingStartBoundary: explicitBeforeInstant !== null
+      ? { instant: explicitBeforeInstant, inclusive: false }
+      : toDateValue === null
+        ? null
+        : { instant: endOfUtcDay(toDateValue), inclusive: true },
+    phoneNumber: parseOptionalPhoneNumber(query.phoneNumber, "phoneNumber"),
   };
 };
 
 export const parseCreateEventBookingInput = parseEventBookingPayload;
-export const parseUpdateEventBookingInput = (value: unknown): EventBookingPayload => {
-  return parseEventBookingPayload(value, {
+export const parseUpdateEventBookingInput = (value: unknown): UpdateEventBookingInput => {
+  const payload = ensureObject(value, "body");
+  if (payload.replaceServiceProviders !== undefined && typeof payload.replaceServiceProviders !== "boolean") {
+    throw new HttpError(400, "replaceServiceProviders must be a boolean.");
+  }
+  return {
+    ...parseEventBookingPayload(value, {
     requireServiceProviderIds: true,
-  });
+    }),
+    replaceServiceProviders: payload.replaceServiceProviders === true,
+    expectedUpdatedAt: parseRequiredDateTime(
+      payload.expectedUpdatedAt,
+      "expectedUpdatedAt",
+    ),
+  };
+};
+
+export const parseAddEventBookingServiceProvidersInput = (
+  value: unknown,
+): AddEventBookingServiceProvidersInput => {
+  const payload = ensureObject(value, "body");
+  const serviceProviderIdsToAdd = parseRequiredServiceProviderIds(
+    payload.serviceProviderIdsToAdd,
+    "serviceProviderIdsToAdd",
+  );
+  if (serviceProviderIdsToAdd.length === 0) {
+    throw new HttpError(400, "serviceProviderIdsToAdd must contain at least one id.");
+  }
+  return {
+    serviceProviderIdsToAdd,
+    expectedUpdatedAt: parseRequiredDateTime(
+      payload.expectedUpdatedAt,
+      "expectedUpdatedAt",
+    ),
+  };
 };

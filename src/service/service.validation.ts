@@ -1,16 +1,22 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import { ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
-import type { ServiceUpdatePayload } from "./service.service.js";
+import type {
+  ReplaceServiceInvoiceInput,
+  ServiceUpdatePayload,
+} from "./service.service.js";
+import { parseOptionalString } from "../auth/auth.validation.js";
+import {
+  DECIMAL_10_2_MAX_STRING,
+  exceedsDecimal10_2,
+} from "../lib/money.js";
 
 const editableFields = [
   "contractedAmount",
-  "customerPaidAmount",
   "grossCommission",
   "deduction",
-  "commissionPaidAmount",
 ] as const;
-const editableFieldSet = new Set<string>(editableFields);
+const updateFieldSet = new Set<string>([...editableFields, "expectedUpdatedAt"]);
 
 const decimalPattern = /^-?\d+(?:\.\d{1,2})?$/;
 
@@ -43,7 +49,14 @@ const parseOptionalDecimalField = (
     throw new HttpError(400, `${fieldName} must be a decimal string with up to 2 decimal places or null.`);
   }
 
-  return new Prisma.Decimal(normalizedValue);
+  const amount = new Prisma.Decimal(normalizedValue);
+  if (exceedsDecimal10_2(amount)) {
+    throw new HttpError(
+      400,
+      `${fieldName} must be at most ${DECIMAL_10_2_MAX_STRING}.`,
+    );
+  }
+  return amount;
 };
 
 export const parseServiceId = (value: unknown): string => {
@@ -52,22 +65,18 @@ export const parseServiceId = (value: unknown): string => {
 
 export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload => {
   const payload = ensureObject(value, "body");
-  const extraFields = Object.keys(payload).filter((field) => !editableFieldSet.has(field));
+  const extraFields = Object.keys(payload).filter((field) => !updateFieldSet.has(field));
 
   if (extraFields.length > 0) {
     throw new HttpError(
       400,
-      "Only contractedAmount, customerPaidAmount, grossCommission, deduction, and commissionPaidAmount can be updated.",
+      "Only contractedAmount, grossCommission, and deduction can be updated. Payment totals are read-only.",
     );
   }
 
   const contractedAmount = parseOptionalDecimalField(
     payload.contractedAmount,
     "contractedAmount",
-  );
-  const customerPaidAmount = parseOptionalDecimalField(
-    payload.customerPaidAmount,
-    "customerPaidAmount",
   );
   const grossCommission = parseOptionalDecimalField(
     payload.grossCommission,
@@ -77,29 +86,73 @@ export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload =>
     payload.deduction,
     "deduction",
   );
-  const commissionPaidAmount = parseOptionalDecimalField(
-    payload.commissionPaidAmount,
-    "commissionPaidAmount",
-  );
 
   if (
     contractedAmount === undefined &&
-    customerPaidAmount === undefined &&
     grossCommission === undefined &&
-    deduction === undefined &&
-    commissionPaidAmount === undefined
+    deduction === undefined
   ) {
     throw new HttpError(
       400,
-      "At least one of contractedAmount, customerPaidAmount, grossCommission, deduction, or commissionPaidAmount must be provided.",
+      "At least one of contractedAmount, grossCommission, or deduction must be provided.",
     );
   }
 
   return {
+    expectedUpdatedAt: parseExpectedDateTime(
+      payload.expectedUpdatedAt,
+      "expectedUpdatedAt",
+    ),
     contractedAmount,
-    customerPaidAmount,
     grossCommission,
     deduction,
-    commissionPaidAmount,
+  };
+};
+
+const parseExpectedDateTime = (value: unknown, fieldName: string): Date => {
+  const stringValue = ensureRequiredString(value, fieldName);
+  const parsed = new Date(stringValue);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
+  }
+  return parsed;
+};
+
+export const parseReplaceServiceInvoiceInput = (
+  value: unknown,
+): ReplaceServiceInvoiceInput => {
+  const payload = ensureObject(value, "body");
+  if (!Object.prototype.hasOwnProperty.call(payload, "expectedInvoiceFileId")) {
+    throw new HttpError(400, "expectedInvoiceFileId is required.");
+  }
+  const expectedInvoiceFileId = parseOptionalString(payload.expectedInvoiceFileId, {
+    fieldName: "expectedInvoiceFileId",
+  });
+
+  let invoiceFile: ReplaceServiceInvoiceInput["invoiceFile"];
+  if (payload.invoiceFile === null) {
+    invoiceFile = null;
+  } else {
+    const file = ensureObject(payload.invoiceFile, "invoiceFile");
+    invoiceFile = {
+      gcsPath: ensureRequiredString(file.gcsPath, "invoiceFile.gcsPath"),
+      extension: ensureRequiredString(file.extension, "invoiceFile.extension"),
+      originalName: parseOptionalString(file.originalName, {
+        fieldName: "invoiceFile.originalName",
+      }),
+    };
+  }
+
+  return {
+    expectedInvoiceFileId,
+    expectedServiceUpdatedAt: parseExpectedDateTime(
+      payload.expectedServiceUpdatedAt,
+      "expectedServiceUpdatedAt",
+    ),
+    expectedEventBookingUpdatedAt: parseExpectedDateTime(
+      payload.expectedEventBookingUpdatedAt,
+      "expectedEventBookingUpdatedAt",
+    ),
+    invoiceFile,
   };
 };

@@ -10,12 +10,14 @@ datasource db {
 
 enum EventBookingMode {
   PHONE_IN
+  PHONE_OUT
   WALK_IN
 }
 
 enum CustomerInteractionType {
   WALK_IN
   PHONE_IN
+  PHONE_OUT
   MISSED_CALL
 }
 
@@ -30,6 +32,12 @@ enum PaymentMode {
   UPI
 }
 
+enum PaymentPurpose {
+  CUSTOMER_RECEIPT
+  COMMISSION_PAYOUT
+  LEGACY_UNCLASSIFIED
+}
+
 model User {
   id           String    @id @default(uuid())
   emailAddress String    @unique
@@ -41,34 +49,56 @@ model User {
 }
 
 model Session {
-  id               String    @id @default(uuid())
-  userId           String
-  refreshTokenHash String    @unique
-  deviceName       String?
-  expiresAt        DateTime
-  revokedAt        DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                String              @id @default(uuid())
+  userId            String
+  refreshTokenHash  String              @unique
+  refreshGeneration Int                 @default(0)
+  deviceName        String?
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  user              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshReplay     RefreshTokenReplay?
 
   @@index([userId])
   @@index([expiresAt])
 }
 
+model RefreshTokenReplay {
+  previousRefreshTokenHash  String   @id
+  sessionId                 String   @unique
+  refreshRequestId          String
+  requestSessionGeneration  Int
+  nextRefreshTokenHash      String
+  nextRefreshTokenExpiresAt DateTime
+  replayExpiresAt           DateTime
+  createdAt                 DateTime @default(now())
+  session                   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([replayExpiresAt])
+}
+
 model File {
-  id             String        @id @default(uuid())
-  gcsPath        String        @unique
-  extension      String
-  originalName   String?
-  eventBookingId String?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  callRecords    CallRecord[]
-  eventBooking   EventBooking? @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
-  payments       Payment[]
-  voiceNotes     VoiceNote[]
+  id                    String        @id @default(uuid())
+  gcsPath               String        @unique
+  extension             String
+  originalName          String?
+  eventBookingId        String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  retiredAt             DateTime?
+  retirementReason      String?
+  retiredFromServiceId  String?
+  retirementCompletedAt DateTime?
+  callRecords           CallRecord[]
+  eventBooking          EventBooking? @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
+  payments              Payment[]
+  voiceNotes            VoiceNote[]
+  invoiceForService     Service?      @relation("ServiceInvoice")
 
   @@index([eventBookingId])
+  @@index([retiredAt, retirementCompletedAt, createdAt, id])
 }
 
 model CallRecord {
@@ -80,8 +110,8 @@ model CallRecord {
   receiverNumber        String
   fileId                String?
   customerInteractionId String?
-  file                  File?                @relation(fields: [fileId], references: [id], onDelete: SetNull)
-  customerInteraction   CustomerInteraction? @relation(fields: [customerInteractionId], references: [id], onDelete: SetNull)
+  file                  File?                @relation(fields: [fileId], references: [id], onDelete: Restrict)
+  customerInteraction   CustomerInteraction? @relation(fields: [customerInteractionId], references: [id], onDelete: Restrict)
 
   @@index([fileId])
   @@index([customerInteractionId])
@@ -115,7 +145,7 @@ model DefaultBookingConfiguration {
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
   eventTypeId              String    @unique
-  defaultStartTime         DateTime  @default(dbgenerated("TIME '08:00:00'")) @db.Time
+  defaultStartTime         DateTime  @default(dbgenerated("'08:00:00'::time without time zone")) @db.Time
   defaultDurationInMinutes Int       @default(240)
   eventType                EventType @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
 }
@@ -129,9 +159,9 @@ model EventStatus {
 }
 
 model EventBooking {
-  id                   String                @id @default(uuid())
-  createdAt            DateTime              @default(now())
-  updatedAt            DateTime              @updatedAt
+  id                   String                       @id @default(uuid())
+  createdAt            DateTime                     @default(now())
+  updatedAt            DateTime                     @updatedAt
   mode                 EventBookingMode
   eventStatusId        String
   eventTypeId          String
@@ -143,29 +173,41 @@ model EventBooking {
   phoneNumber2         String?
   phoneNumber3         String?
   referredBy           String?
-  eventStatus          EventStatus           @relation(fields: [eventStatusId], references: [id], onDelete: Restrict)
-  eventType            EventType             @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
+  eventStatus          EventStatus                  @relation(fields: [eventStatusId], references: [id], onDelete: Restrict)
+  eventType            EventType                    @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
   serviceProviders     ServiceProvider[]
   customerInteractions CustomerInteraction[]
   files                File[]
   followups            Followup[]
   services             Service[]
+  creationRequest      EventBookingCreationRequest?
+}
+
+model EventBookingCreationRequest {
+  idempotencyKey   String        @id
+  requestHash      String
+  responseSnapshot Json
+  eventBookingId   String?       @unique
+  createdAt        DateTime      @default(now())
+  eventBooking     EventBooking? @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
 }
 
 model Service {
-  id                String          @id @default(uuid())
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
-  serviceProviderId String
-  eventBookingId    String
-  contractedAmount  Decimal?        @db.Decimal(10, 2)
-  customerPaidAmount Decimal?       @db.Decimal(10, 2)
-  grossCommission  Decimal?        @db.Decimal(10, 2)
-  deduction        Decimal?        @db.Decimal(10, 2)
-  commissionPaidAmount Decimal?     @db.Decimal(10, 2)
-  payments          Payment[]
-  serviceProvider   ServiceProvider @relation(fields: [serviceProviderId], references: [id], onDelete: Restrict)
-  eventBooking      EventBooking    @relation(fields: [eventBookingId], references: [id], onDelete: Cascade)
+  id                   String          @id @default(uuid())
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  serviceProviderId    String
+  eventBookingId       String
+  contractedAmount     Decimal?        @db.Decimal(10, 2)
+  customerPaidAmount   Decimal?        @db.Decimal(10, 2)
+  grossCommission      Decimal?        @db.Decimal(10, 2)
+  deduction            Decimal?        @db.Decimal(10, 2)
+  commissionPaidAmount Decimal?        @db.Decimal(10, 2)
+  invoiceFileId        String?         @unique
+  payments             Payment[]
+  invoiceFile          File?           @relation("ServiceInvoice", fields: [invoiceFileId], references: [id], onDelete: Restrict)
+  serviceProvider      ServiceProvider @relation(fields: [serviceProviderId], references: [id], onDelete: Restrict)
+  eventBooking         EventBooking    @relation(fields: [eventBookingId], references: [id], onDelete: Cascade)
 
   @@unique([serviceProviderId, eventBookingId])
   @@index([serviceProviderId])
@@ -173,19 +215,40 @@ model Service {
 }
 
 model Payment {
-  id                 String      @id @default(uuid())
-  createdAt          DateTime    @default(now())
-  updatedAt          DateTime    @updatedAt
+  id                 String                  @id @default(uuid())
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
   mode               PaymentMode
-  amount             Decimal     @db.Decimal(10, 2)
-  date               DateTime    @db.Date
+  // The API requires an explicit classified purpose. The database fallback stays
+  // unclassified so an older writer in a rolling deploy cannot create a row whose
+  // Service aggregate was never adjusted.
+  purpose            PaymentPurpose          @default(LEGACY_UNCLASSIFIED)
+  amount             Decimal                 @db.Decimal(10, 2)
+  date               DateTime                @db.Date
   serviceId          String
   paymentProofFileId String?
-  service            Service     @relation(fields: [serviceId], references: [id], onDelete: Cascade)
-  paymentProofFile   File?       @relation(fields: [paymentProofFileId], references: [id], onDelete: SetNull)
+  service            Service                 @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  paymentProofFile   File?                   @relation(fields: [paymentProofFileId], references: [id], onDelete: Restrict)
+  creationRequest    PaymentCreationRequest?
 
   @@index([serviceId])
   @@index([paymentProofFileId])
+}
+
+model PaymentCreationRequest {
+  idempotencyKey   String   @id
+  requestHash      String
+  responseSnapshot Json
+  paymentId        String?  @unique
+  createdAt        DateTime @default(now())
+  payment          Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+}
+
+model ServiceFinancialBatchRequest {
+  idempotencyKey   String   @id
+  requestHash      String
+  responseSnapshot Json
+  createdAt        DateTime @default(now())
 }
 
 model CustomerInteraction {
@@ -199,6 +262,8 @@ model CustomerInteraction {
   eventBookings   EventBooking[]
   followups       Followup[]
   voiceNote       VoiceNote?
+
+  @@index([occurredAt, createdAt, id])
 }
 
 model VoiceNote {

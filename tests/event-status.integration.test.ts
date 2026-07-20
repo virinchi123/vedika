@@ -154,6 +154,7 @@ describe("event status routes", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
         name: "  Completed  ",
+        expectedUpdatedAt: existingEventStatus.updatedAt.toISOString(),
       });
 
     assert.equal(response.status, 200);
@@ -221,6 +222,7 @@ describe("event status routes", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
         name: "Completed",
+        expectedUpdatedAt: originalEventStatus.updatedAt.toISOString(),
       });
 
     assert.equal(response.status, 409);
@@ -244,6 +246,16 @@ describe("event status routes", () => {
     assert.equal(response.body.error, "name must be a string.");
   });
 
+  it("requires expectedUpdatedAt on event-status updates", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existing = await prisma.eventStatus.create({ data: { name: "Pending" } });
+    const response = await api.put(`/event-statuses/${existing.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ name: "Completed" });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error, "expectedUpdatedAt must be a string.");
+  });
+
   it("returns not found when updating an unknown event status", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -252,10 +264,31 @@ describe("event status routes", () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
         name: "Confirmed",
+        expectedUpdatedAt: new Date().toISOString(),
       });
 
     assert.equal(response.status, 404);
     assert.equal(response.body.error, "Event status not found.");
+  });
+
+  it("allows only one update from the same observed event-status version", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const existing = await prisma.eventStatus.create({ data: { name: "Pending" } });
+
+    const responses = await Promise.all([
+      api.put(`/event-statuses/${existing.id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ name: "Confirmed", expectedUpdatedAt: existing.updatedAt.toISOString() }),
+      api.put(`/event-statuses/${existing.id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ name: "Completed", expectedUpdatedAt: existing.updatedAt.toISOString() }),
+    ]);
+
+    assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
+    assert.equal(
+      responses.find(response => response.status === 409)?.body.error,
+      "Event status changed. Reload and retry.",
+    );
   });
 
   it("deletes an event status by id", async () => {

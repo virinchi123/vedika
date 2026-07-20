@@ -4,9 +4,16 @@ import { after, beforeEach } from "node:test";
 import request from "supertest";
 
 import { resetAuthRateLimit } from "../src/auth/auth.router.js";
+import { databaseConfig } from "../src/config/database.js";
+import {
+  assertActiveTestDatabaseTarget,
+  assertConfiguredTestDatabaseTarget,
+  TEST_DATABASE_DESTRUCTIVE_TARGET_ENV,
+} from "../src/config/test-database-safety.js";
 import { Prisma } from "../src/generated/prisma/client.js";
 import { app } from "../src/app.js";
 import { prisma } from "../src/lib/prisma.js";
+import { authorizeClassifiedPaymentWrite } from "../src/payment/payment-writer-version.js";
 
 export const api = request(app);
 export const defaultPassword = "password123";
@@ -29,25 +36,29 @@ export const buildRegistrationPayload = (
 });
 
 export const assertSafeTestDatabase = async (): Promise<void> => {
+  assertConfiguredTestDatabaseTarget({
+    nodeEnv: process.env.NODE_ENV,
+    database: databaseConfig.database,
+    schema: databaseConfig.schema,
+    destructiveTarget: process.env[TEST_DATABASE_DESTRUCTIVE_TARGET_ENV],
+  });
+
   if (hasValidatedTestDatabase) {
     return;
   }
 
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error("Refusing to run integration test cleanup outside NODE_ENV=test.");
-  }
-
-  const result = await prisma.$queryRaw<Array<{ current_database: string; current_schema: string }>>`
+  const result = await prisma.$queryRaw<Array<{
+    current_database: string;
+    current_schema: string | null;
+  }>>`
     SELECT current_database() AS current_database, current_schema() AS current_schema
   `;
-  const activeDatabase = result[0]?.current_database?.toLowerCase() ?? "";
-  const activeSchema = result[0]?.current_schema?.toLowerCase() ?? "";
-
-  if (!activeDatabase.includes("test") && !activeSchema.includes("test")) {
-    throw new Error(
-      `Refusing to wipe database "${activeDatabase || "unknown"}" on schema "${activeSchema || "unknown"}". Configure a dedicated test database first.`,
-    );
-  }
+  assertActiveTestDatabaseTarget({
+    configuredDatabase: databaseConfig.database,
+    configuredSchema: databaseConfig.schema,
+    activeDatabase: result[0]?.current_database,
+    activeSchema: result[0]?.current_schema ?? undefined,
+  });
 
   hasValidatedTestDatabase = true;
 };
@@ -106,12 +117,42 @@ const deleteFilesIfTableExists = async () => {
 
 const deletePaymentsIfTableExists = async () => {
   try {
-    await prisma.payment.deleteMany();
+    await prisma.$transaction(async (tx) => {
+      await authorizeClassifiedPaymentWrite(tx);
+      await tx.payment.deleteMany();
+    });
   } catch (error) {
     if (isMissingTableError(error)) {
       return;
     }
 
+    throw error;
+  }
+};
+
+const deletePaymentCreationRequestsIfTableExists = async () => {
+  try {
+    await prisma.paymentCreationRequest.deleteMany();
+  } catch (error) {
+    if (isMissingTableError(error)) return;
+    throw error;
+  }
+};
+
+const deleteServiceFinancialBatchRequestsIfTableExists = async () => {
+  try {
+    await prisma.serviceFinancialBatchRequest.deleteMany();
+  } catch (error) {
+    if (isMissingTableError(error)) return;
+    throw error;
+  }
+};
+
+const deleteEventBookingCreationRequestsIfTableExists = async () => {
+  try {
+    await prisma.eventBookingCreationRequest.deleteMany();
+  } catch (error) {
+    if (isMissingTableError(error)) return;
     throw error;
   }
 };
@@ -155,12 +196,15 @@ const deleteEventBookingsIfTableExists = async () => {
 export const resetDatabase = async () => {
   await assertSafeTestDatabase();
   await deleteVoiceNotesIfTableExists();
+  await deletePaymentCreationRequestsIfTableExists();
+  await deleteServiceFinancialBatchRequestsIfTableExists();
   await deletePaymentsIfTableExists();
-  await deleteFilesIfTableExists();
   await deleteFollowupsIfTableExists();
   await deleteCallRecordsIfTableExists();
   await deleteServicesIfTableExists();
+  await deleteFilesIfTableExists();
   await deleteCustomerInteractionsIfTableExists();
+  await deleteEventBookingCreationRequestsIfTableExists();
   await deleteEventBookingsIfTableExists();
   await prisma.defaultBookingConfiguration.deleteMany();
   await prisma.eventStatus.deleteMany();
@@ -178,6 +222,27 @@ export const registerAndAuthenticate = async (
   assert.equal(registration.status, 201);
 
   return registration.body.accessToken as string;
+};
+
+export const waitForBlockedByBackendPid = async (
+  blockingPid: number,
+  timeoutMs = 3_000,
+): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const result = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_stat_activity AS waiter
+        WHERE ${blockingPid} = ANY(pg_blocking_pids(waiter.pid))
+      ) AS "blocked"
+    `;
+    if (result[0]?.blocked === true) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+
+  throw new Error(`Timed out waiting for a transaction blocked by backend pid ${blockingPid}.`);
 };
 
 export const setupIntegrationTestLifecycle = () => {

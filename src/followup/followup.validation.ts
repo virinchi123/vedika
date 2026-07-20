@@ -1,7 +1,12 @@
 import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { FollowupType } from "../generated/prisma/enums.js";
-import { createCrudValidators, ensureObject } from "../lib/crud-validation.js";
+import {
+  createCrudValidators,
+  ensureObject,
+  ensureRequiredString,
+} from "../lib/crud-validation.js";
+import type { CompleteFollowupInput } from "./followup.service.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   FollowupListCursor,
@@ -127,3 +132,46 @@ export const parseListFollowupsInput = (value: unknown): ListFollowupsInput => {
 
 export const parseFollowupId = followupValidators.parseId;
 export const parseCreateFollowupInput = followupValidators.parseCreateInput;
+
+const completeFollowupFieldSet = new Set([
+  "eventStatusId",
+  "expectedEventBookingUpdatedAt",
+  "expectedEventStatusId",
+]);
+
+const emptyCompleteFollowupInput = (): CompleteFollowupInput => ({
+  eventStatusId: null,
+  expectedEventBookingUpdatedAt: null,
+  expectedEventStatusId: null,
+});
+
+export const parseCompleteFollowupInput = (value: unknown): CompleteFollowupInput => {
+  if (value === undefined) {
+    return emptyCompleteFollowupInput();
+  }
+
+  const payload = ensureObject(value, "body");
+  const fields = Object.keys(payload);
+  if (fields.length === 0) return emptyCompleteFollowupInput();
+  if (
+    fields.length !== completeFollowupFieldSet.size ||
+    fields.some((field) => !completeFollowupFieldSet.has(field))
+  ) {
+    throw new HttpError(
+      400,
+      "body must be empty or contain exactly eventStatusId, expectedEventBookingUpdatedAt, and expectedEventStatusId.",
+    );
+  }
+
+  return {
+    eventStatusId: ensureRequiredString(payload.eventStatusId, "eventStatusId"),
+    expectedEventBookingUpdatedAt: parseRequiredDateTime(
+      payload.expectedEventBookingUpdatedAt,
+      "expectedEventBookingUpdatedAt",
+    ),
+    expectedEventStatusId: ensureRequiredString(
+      payload.expectedEventStatusId,
+      "expectedEventStatusId",
+    ),
+  };
+};

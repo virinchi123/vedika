@@ -49,6 +49,39 @@ export const parseRefreshToken = (value: unknown): string => {
   return ensureString(value, "refreshToken");
 };
 
+const refreshRequestIdPattern = /^[A-Za-z0-9._:-]+$/;
+
+export const parseRefreshRequestId = (value: unknown): string => {
+  const refreshRequestId = ensureString(value, "refreshRequestId");
+
+  if (refreshRequestId.length > 128) {
+    throw new HttpError(400, "refreshRequestId must be at most 128 characters.");
+  }
+  if (!refreshRequestIdPattern.test(refreshRequestId)) {
+    throw new HttpError(
+      400,
+      "refreshRequestId may contain only letters, numbers, period, underscore, colon, and hyphen.",
+    );
+  }
+
+  return refreshRequestId;
+};
+
+export const parseSessionGeneration = (value: unknown): number => {
+  if (
+    !Number.isSafeInteger(value) ||
+    (value as number) < 0 ||
+    (value as number) > 2_147_483_647
+  ) {
+    throw new HttpError(
+      400,
+      "sessionGeneration must be an integer between 0 and 2147483647.",
+    );
+  }
+
+  return value as number;
+};
+
 export const parseOptionalString = (
   value: unknown,
   { fieldName, maxLength, trim = true }: OptionalStringParserOptions,

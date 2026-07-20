@@ -8,9 +8,12 @@ import {
   parseEmailAddress,
   parseOptionalString,
   parsePassword,
+  parseRefreshRequestId,
   parseRefreshToken,
+  parseSessionGeneration,
 } from "./auth.validation.js";
 import { createRateLimitMiddleware } from "./rate-limit.js";
+import { HttpError } from "./http-error.js";
 
 export const authRouter = Router();
 
@@ -27,6 +30,10 @@ authRouter.post(
   "/register",
   authRateLimit,
   asyncHandler(async (request, response) => {
+    if (!appConfig.publicRegistrationEnabled) {
+      throw new HttpError(403, "Public registration is disabled.");
+    }
+
     const result = await registerUser({
       emailAddress: parseEmailAddress(request.body?.emailAddress),
       password: parsePassword(request.body?.password),
@@ -63,6 +70,8 @@ authRouter.post(
   asyncHandler(async (request, response) => {
     const result = await refreshAuthSession({
       refreshToken: parseRefreshToken(request.body?.refreshToken),
+      refreshRequestId: parseRefreshRequestId(request.body?.refreshRequestId),
+      sessionGeneration: parseSessionGeneration(request.body?.sessionGeneration),
       deviceName: parseOptionalString(request.body?.deviceName, {
         fieldName: "deviceName",
         maxLength: 120,

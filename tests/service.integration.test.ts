@@ -68,6 +68,24 @@ const createReferences = async () => {
 setupIntegrationTestLifecycle();
 
 describe("service model", {skip: !serviceTableExists}, () => {
+    it("rejects out-of-band updates to payment-derived totals", async () => {
+        const {serviceProvider, eventBooking} = await createReferences();
+        const service = await prisma.service.create({
+            data: {
+                serviceProviderId: serviceProvider.id,
+                eventBookingId: eventBooking.id,
+            },
+        });
+
+        await assert.rejects(
+            prisma.service.update({
+                where: {id: service.id},
+                data: {customerPaidAmount: new Prisma.Decimal("1.00")},
+            }),
+            /Service payment totals require payment writer version 2/,
+        );
+    });
+
     it("creates a service with all supported financial fields", async () => {
         const {serviceProvider, eventBooking} = await createReferences();
 

@@ -1,3 +1,5 @@
+import { resolvePublicRegistrationEnabled } from "../auth/registration-policy.js";
+
 const encode = (value: string) => encodeURIComponent(value);
 
 const parseNumber = (value: string | undefined, fallback: number): number => {
@@ -86,5 +88,9 @@ export const runtimeConfig = {
     refreshTokenTtlDays: parseNumber(process.env.REFRESH_TOKEN_TTL_DAYS, 30),
     rateLimitWindowMs: parseNumber(process.env.AUTH_RATE_LIMIT_WINDOW_MS, 60_000),
     rateLimitMaxRequests: parseNumber(process.env.AUTH_RATE_LIMIT_MAX_REQUESTS, 10),
+    publicRegistrationEnabled: resolvePublicRegistrationEnabled(
+      nodeEnv,
+      process.env.ALLOW_PUBLIC_REGISTRATION,
+    ),
   },
 } as const;

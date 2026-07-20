@@ -14,14 +14,16 @@
     "start": "node dist/server.js",
     "pretypecheck": "yarn prisma:generate",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pretest": "yarn prisma:generate && yarn prisma:migrate:test",
     "test": "yarn test:unit && yarn test:integration",
-    "test:unit": "node --import tsx --test tests/auth.validation.test.ts",
-    "test:integration": "NODE_ENV=test TEST_DATABASE_NAME=vedika_test node --import tsx --test --test-concurrency=1 tests/*.integration.test.ts",
+    "test:unit": "node --import tsx --test tests/auth.validation.test.ts tests/call-record-storage.test.ts tests/database-safety.test.ts tests/docker-runtime.test.ts tests/fixed-user-credential-rotation.test.ts tests/fixed-user-provisioning.test.ts tests/phone-number.test.ts tests/postgres-connection.test.ts tests/registration-policy.test.ts",
+    "test:integration": "yarn prisma:generate && yarn prisma:migrate:test && NODE_ENV=test node --import tsx --test --test-concurrency=1 tests/*.integration.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
-    "prisma:migrate:test": "NODE_ENV=test TEST_DATABASE_NAME=vedika_test prisma migrate deploy",
-    "prisma:migrate:deploy": "prisma migrate deploy"
+    "prisma:test:preflight": "NODE_ENV=test tsx scripts/assert-safe-test-database.ts",
+    "prisma:migrate:test": "yarn prisma:test:preflight && NODE_ENV=test prisma migrate deploy",
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "provision:fixed-users": "node dist/scripts/provision-fixed-users.js",
+    "rotate:fixed-user-credential": "node dist/scripts/rotate-fixed-user-credential.js"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.17.2",

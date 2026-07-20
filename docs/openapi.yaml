@@ -6,14 +6,13 @@ info:
     OpenAPI reference for the Vedika Express API.
 
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
-    opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations.
+    opaque cursor pagination for list endpoints, and endpoint-specific PUT semantics documented below.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
 tags:
   - name: Health
   - name: Auth
-  - name: Booking Statuses
   - name: Event Statuses
   - name: Event Types
   - name: Service Providers
@@ -46,7 +45,11 @@ paths:
       tags: [Auth]
       operationId: registerUser
       summary: Register a user
-      description: Creates a new user account and immediately issues access and refresh tokens.
+      description: |
+        Creates a new user account and immediately issues access and refresh tokens only when
+        public registration is enabled in a non-production environment. Registration is disabled
+        by default in development, enabled by default for tests, and permanently disabled in
+        production even if `ALLOW_PUBLIC_REGISTRATION=true`.
       requestBody:
         required: true
         content:
@@ -62,6 +65,8 @@ paths:
                 $ref: '#/components/schemas/AuthResponse'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
         '429':
@@ -98,7 +103,12 @@ paths:
       tags: [Auth]
       operationId: refreshAuthSession
       summary: Refresh tokens
-      description: Rotates the refresh token for an active session and returns a fresh access token.
+      description: |
+        Rotates the refresh token for an active session and returns a fresh access token. The client
+        must durably reuse the same refreshRequestId, refresh token, sessionGeneration, and optional
+        deviceName when retrying a response that may have been lost. For five minutes, an exact retry
+        of the immediately previous generation returns the same next refresh token; a different key,
+        generation, or payload is rejected, and a subsequent rotation evicts the older replay.
       requestBody:
         required: true
         content:
@@ -124,7 +134,7 @@ paths:
       tags: [Auth]
       operationId: logoutUser
       summary: Log out
-      description: Revokes the session identified by the supplied refresh token. The route is idempotent.
+      description: Revokes the session identified by the current or immediately previous refresh token. The route is idempotent.
       requestBody:
         required: true
         content:
@@ -154,73 +164,6 @@ paths:
                 $ref: '#/components/schemas/UserEnvelope'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
-
-  /booking-statuses:
-    get:
-      tags: [Booking Statuses]
-      operationId: listBookingStatuses
-      summary: List booking statuses
-      description: Returns booking statuses in descending created-at order using cursor pagination.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/LimitParam'
-        - $ref: '#/components/parameters/CursorParam'
-      responses:
-        '200':
-          description: Paginated booking statuses
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BookingStatusListEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-    post:
-      tags: [Booking Statuses]
-      operationId: createBookingStatus
-      summary: Create booking status
-      description: Creates a new booking status.
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NameRequest'
-      responses:
-        '201':
-          description: Booking status created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BookingStatusEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '409':
-          $ref: '#/components/responses/ConflictResponse'
-
-  /booking-statuses/{id}:
-    delete:
-      tags: [Booking Statuses]
-      operationId: deleteBookingStatus
-      summary: Delete booking status
-      description: Deletes a booking status by id.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/IdParam'
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContentResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '404':
-          $ref: '#/components/responses/NotFoundResponse'
 
   /event-statuses:
     get:
@@ -276,7 +219,7 @@ paths:
       tags: [Event Statuses]
       operationId: updateEventStatus
       summary: Replace event status
-      description: Replaces an event status. This is a full update and always requires `name`.
+      description: Replaces an event status using the observed `updatedAt` version. Stale writes return `409`.
       security:
         - bearerAuth: []
       parameters:
@@ -286,7 +229,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/NameUpdateRequest'
       responses:
         '200':
           description: Event status updated
@@ -318,6 +261,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /event-types:
     get:
@@ -377,7 +322,7 @@ paths:
       tags: [Event Types]
       operationId: updateEventType
       summary: Replace event type
-      description: Replaces an event type. This is a full update and always requires `name`.
+      description: Replaces an event type using the observed `updatedAt` version. Stale writes return `409`.
       security:
         - bearerAuth: []
       parameters:
@@ -387,7 +332,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/NameUpdateRequest'
       responses:
         '200':
           description: Event type updated
@@ -419,6 +364,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /service-providers:
     get:
@@ -474,7 +421,7 @@ paths:
       tags: [Service Providers]
       operationId: updateServiceProvider
       summary: Replace service provider
-      description: Replaces a service provider. `name` is required and blank optional strings become null.
+      description: Replaces a service provider using the observed `updatedAt` version. This serializes with commission-rate batches; stale writes return `409`.
       security:
         - bearerAuth: []
       parameters:
@@ -484,7 +431,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ServiceProviderRequest'
+              $ref: '#/components/schemas/ServiceProviderUpdateRequest'
       responses:
         '200':
           description: Service provider updated
@@ -504,7 +451,7 @@ paths:
       tags: [Service Providers]
       operationId: deleteServiceProvider
       summary: Delete service provider
-      description: Deletes a service provider by id. The request is rejected if any `Service` rows still reference the provider.
+      description: Deletes a service provider by id. The request is rejected if any `Service` or `Followup` rows still reference the provider.
       security:
         - bearerAuth: []
       parameters:
@@ -519,12 +466,36 @@ paths:
         '409':
           $ref: '#/components/responses/ConflictResponse'
 
+  /service-providers/commission-rates:
+    put:
+      tags: [Service Providers]
+      operationId: updateServiceProviderCommissionRates
+      summary: Atomically update commission rates
+      description: Updates one or more service-provider commission rates in a single transaction. Every item carries its observed provider version. The requested rows are locked and no rates are changed if any provider is missing, any rate is invalid, or any version is stale. Successful writes return monotonically newer provider versions.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommissionRateBulkRequest'
+      responses:
+        '200':
+          description: Updated service providers in request order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceProviderBulkEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
   /call-records:
     get:
       tags: [Call Records]
       operationId: listCallRecords
       summary: List call records
-      description: Returns imported call records in descending occurrence-time order using a stable `occurredAt` plus id cursor. When `phoneNumber` is supplied, it is normalized to a canonical Indian 10-digit form and matched against both `callerNumber` and `receiverNumber`.
+      description: Returns imported call records, including playback File metadata, in descending occurrence-time order using a stable `occurredAt` plus id cursor. When `phoneNumber` is supplied, it is normalized and matched against both phone-number fields. `customerInteractionId` and `unlinkedOnly=true` are mutually exclusive.
       security:
         - bearerAuth: []
       parameters:
@@ -536,6 +507,18 @@ paths:
           schema:
             type: string
           description: Indian phone number filter matched against caller or receiver after normalization.
+        - name: customerInteractionId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Return calls tagged to this customer interaction.
+        - name: unlinkedOnly
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Return only calls with no customer-interaction tag.
       responses:
         '200':
           description: Paginated call records
@@ -552,7 +535,7 @@ paths:
       tags: [Call Records]
       operationId: syncCallRecords
       summary: Import call recordings from Firebase Storage
-      description: Synchronously scans the configured Firebase Storage bucket from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only and returns aggregate import counts.
+      description: Synchronously scans both `call-recordings/incoming/YYYY/MM/DD/` and `call-recordings/outgoing/YYYY/MM/DD/` in the configured Firebase Storage bucket for every date from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only. Blank call IDs, IDs with leading or trailing whitespace, and URL dot-segment IDs (`.` or `..`) are skipped. It returns aggregate import counts plus all persisted call records in that occurrence range, ordered by `occurredAt DESC, id DESC`; repeated syncs therefore return the same relevant records even when every object is already imported.
       security:
         - bearerAuth: []
       requestBody:
@@ -582,6 +565,24 @@ paths:
           $ref: '#/components/responses/InternalServerError'
 
   /files:
+    get:
+      tags: [Files]
+      operationId: listFiles
+      summary: List files
+      description: Lists active files; durable retirement tombstones are exposed only through `/file-retirements`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+        - { name: eventBookingId, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: Paginated files
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileListEnvelope'
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
     post:
       tags: [Files]
       operationId: createFile
@@ -633,6 +634,116 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
+  /call-records/{id}/customer-interaction:
+    post:
+      tags: [Call Records]
+      operationId: claimCallRecordCustomerInteraction
+      summary: Idempotently create or recover a call's phone interaction
+      description: Atomically creates a pathless PHONE_IN or PHONE_OUT customer interaction from the call's authoritative recording path and occurrence time, then associates it with the call. New claims use a deterministic interaction id and establish a permanent call-to-interaction ownership link; user-visible tag changes use the interaction's event-booking links. If the call is already associated, a null expected id is treated as a lost-response retry and the current interaction is returned; a matching non-null expected id also returns the current interaction. A different non-null expected id returns 409. No interaction is created when the call has no canonical incoming/outgoing recording path.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallRecordCustomerInteractionClaimRequest'
+      responses:
+        '200':
+          description: Existing or newly created call interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallRecordCustomerInteractionClaimEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
+    patch:
+      tags: [Call Records]
+      operationId: associateCallRecordCustomerInteraction
+      summary: Change a mutable legacy call association
+      description: Uses the nullable association observed by the caller as a compare-and-set precondition. Associations created by the atomic claim endpoint are permanent and return 409 if this route attempts to clear or replace them; user-visible tagging changes their event-booking links instead.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallRecordCustomerInteractionAssociationRequest'
+      responses:
+        '200':
+          description: Call association updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallRecordEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
+
+  /files/{id}:
+    delete:
+      tags: [Files]
+      operationId: deleteFile
+      summary: Delete an unreferenced file record
+      description: Rejects files used by voice notes, call records, payment proofs, or service invoices, and preserves retired cleanup tombstones.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      responses:
+        '204': { $ref: '#/components/responses/NoContentResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
+
+  /file-retirements:
+    get:
+      tags: [Files]
+      operationId: listFileRetirements
+      summary: List durable object-cleanup records
+      description: |
+        Lists invoice File rows retired into the durable cleanup outbox. The default status is
+        `PENDING`; cleanup workers delete the corresponding object from storage and then mark the
+        record complete. Tombstone rows and their unique paths are retained permanently.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [PENDING, COMPLETED, ALL]
+            default: PENDING
+      responses:
+        '200':
+          description: Paginated file-retirement outbox
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileRetirementListEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+
+  /file-retirements/{id}/complete:
+    post:
+      tags: [Files]
+      operationId: completeFileRetirement
+      summary: Mark object cleanup complete
+      description: Idempotently marks a retired File after its object has been deleted from storage.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      responses:
+        '200':
+          description: Retirement marked complete, or the existing completed record replayed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileRetirementEnvelope' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+
   /calendar-events:
     get:
       tags: [Calendar Events]
@@ -641,25 +752,35 @@ paths:
       description: |
         Returns a merged, paginated event feed ordered by event date ascending.
 
-        The feed includes followups whose `dueDate` falls inside the requested date range and event bookings whose
-        `muhurat` falls inside the requested date range. Both `fromDate` and `toDate` are required and inclusive
-        across the full UTC day.
+        The feed includes followups whose `dueDate` and event bookings whose `muhurat` fall in a half-open instant
+        range. Supply both `fromInstant` (inclusive) and `beforeInstant` (exclusive). The legacy `fromDate`/`toDate`
+        pair remains available as explicit inclusive UTC calendar days; do not mix the two forms.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/LimitParam'
         - $ref: '#/components/parameters/CursorParam'
+        - name: fromInstant
+          in: query
+          description: Inclusive lower ISO-8601 instant. Required with `beforeInstant` unless the legacy pair is used.
+          schema:
+            type: string
+            format: date-time
+        - name: beforeInstant
+          in: query
+          description: Exclusive upper ISO-8601 instant. Required with `fromInstant` unless the legacy pair is used.
+          schema:
+            type: string
+            format: date-time
         - name: fromDate
           in: query
-          required: true
-          description: Lower inclusive date bound in `YYYY-MM-DD` format.
+          description: Legacy inclusive lower UTC calendar day. Must be paired with `toDate`.
           schema:
             type: string
             format: date
         - name: toDate
           in: query
-          required: true
-          description: Upper inclusive date bound in `YYYY-MM-DD` format.
+          description: Legacy inclusive upper UTC calendar day. Must be paired with `fromDate`.
           schema:
             type: string
             format: date
@@ -692,6 +813,10 @@ paths:
           schema:
             type: string
           description: Exact service-id filter.
+        - name: purpose
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/PaymentPurpose' }
       responses:
         '200':
           description: Paginated payments
@@ -707,28 +832,51 @@ paths:
       tags: [Payments]
       operationId: createPayment
       summary: Create payment
-      description: Creates a payment linked to a service. `paymentProofFileId` is optional and must reference an existing file when provided.
+      description: |
+        Creates a payment linked to a service and atomically adjusts the matching Service total.
+        `paymentProofFileId` is optional and must reference a file linked to the same event booking
+        as the payment's Service when provided.
+        Supply an `Idempotency-Key` for durable retry safety. An identical retry returns the
+        immutable original response without adjusting the total again; a different payload for the
+        key is `409`. The replay record is retained if the payment is later updated or deleted, so a
+        delayed retry never creates a replacement payment.
       security:
         - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Client-generated retry key. UUIDs are recommended.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+            pattern: '^[A-Za-z0-9._:-]+$'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PaymentRequest'
+              $ref: '#/components/schemas/PaymentCreateRequest'
       responses:
         '201':
-          description: Payment created
+          description: Payment created, or the original creation replayed
+          headers:
+            Idempotency-Replayed:
+              description: "true when this response replays a prior successful creation."
+              schema: { type: boolean }
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PaymentEnvelope'
+                $ref: '#/components/schemas/PaymentCreateEnvelope'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /payments/{id}:
     get:
@@ -751,11 +899,25 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+    delete:
+      tags: [Payments]
+      operationId: deletePayment
+      summary: Delete payment and atomically adjust its service total
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      responses:
+        '204': { $ref: '#/components/responses/NoContentResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
     put:
       tags: [Payments]
       operationId: updatePayment
       summary: Replace payment
-      description: Replaces a payment using a full replacement payload.
+      description: |
+        Replaces a payment using a full replacement payload. `purpose` and `expectedUpdatedAt` are required.
+        A migrated `LEGACY_UNCLASSIFIED` payment may be classified without changing its service
+        or amount; this metadata-only reconciliation preserves historical Service aggregates.
       security:
         - bearerAuth: []
       parameters:
@@ -765,7 +927,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PaymentRequest'
+              $ref: '#/components/schemas/PaymentUpdateRequest'
       responses:
         '200':
           description: Payment updated
@@ -779,6 +941,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /services/{id}:
     get:
@@ -806,10 +970,11 @@ paths:
       operationId: updateService
       summary: Update service amounts
       description: |
-        Updates one or more editable financial fields on a service.
+        Updates one or more editable service-term fields.
 
-        Only `contractedAmount`, `customerPaidAmount`, `grossCommission`, `deduction`, and
-        `commissionPaidAmount` are accepted. Omitted fields are left unchanged.
+        Only `contractedAmount`, `grossCommission`, and `deduction` are editable. The observed
+        `expectedUpdatedAt` is required as a compare-and-set precondition; stale writes return 409.
+        Omitted terms are left unchanged. Payment totals are read-only ledger projections.
       security:
         - bearerAuth: []
       parameters:
@@ -833,6 +998,81 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+
+  /services/{id}/financial-batches:
+    post:
+      tags: [Services]
+      operationId: applyServiceFinancialBatch
+      summary: Atomically save a complete service financial edit
+      description: |
+        Atomically updates service terms, replaces existing payments with required version
+        preconditions, and creates payments with stable nested idempotency keys. Commission creates
+        require inline proof metadata; commission updates require a non-null proof file id.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Stable retry key for the entire batch.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+            pattern: '^[A-Za-z0-9._:-]+$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceFinancialBatchRequest'
+      responses:
+        '200':
+          description: Batch committed or immutable result replayed
+          headers:
+            Idempotency-Replayed:
+              description: True when replaying a prior successful batch.
+              schema: { type: boolean }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceFinancialBatchEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
+
+  /services/{id}/invoice:
+    put:
+      tags: [Services]
+      operationId: replaceServiceInvoice
+      summary: Create, replace, or remove a service invoice
+      description: |
+        Uses the observed invoice id, service version, and event-booking version as preconditions.
+        A retry whose exact desired invoice metadata is already active is returned as a successful
+        compatibility replay. Replaced/removed invoice rows become durable File-retirement outbox
+        records so cleanup survives a lost HTTP response and the old object path cannot be reused.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceServiceInvoiceRequest'
+      responses:
+        '200':
+          description: Invoice replaced or removed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplaceServiceInvoiceEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
 
   /default-booking-configurations:
     get:
@@ -903,8 +1143,12 @@ paths:
       description: |
         Returns event bookings in descending created-at order using cursor pagination.
 
-        The `name`, `phoneNumber`, `fromDate`, and `toDate` filters can be combined. Date filtering uses overlap
-        semantics, so any booking touching the requested range is included.
+        The `name`, `phoneNumber`, and date filters can be combined. Prefer the explicit half-open ISO instant bounds
+        `fromInstant` (inclusive) and `beforeInstant` (exclusive). A booking overlaps only when
+        `bookingEnd > fromInstant` and `bookingStart < beforeInstant`. Legacy `fromDate`/`toDate` filters remain
+        available as inclusive UTC calendar days and cannot be mixed with their corresponding instant bounds.
+        A supplied phone filter accepts common
+        Indian local or country-code formatting and is normalized to the canonical 10-digit form before matching.
       security:
         - bearerAuth: []
       parameters:
@@ -917,21 +1161,33 @@ paths:
             type: string
         - name: phoneNumber
           in: query
-          description: Exact phone-number match against any stored phone-number field.
+          description: Normalized exact match against any stored phone-number field.
           schema:
             type: string
         - name: fromDate
           in: query
-          description: Lower date bound in `YYYY-MM-DD` format.
+          description: Legacy inclusive lower UTC calendar day. Prefer `fromInstant`.
           schema:
             type: string
             format: date
         - name: toDate
           in: query
-          description: Upper date bound in `YYYY-MM-DD` format.
+          description: Legacy inclusive upper UTC calendar day. Prefer `beforeInstant`.
           schema:
             type: string
             format: date
+        - name: fromInstant
+          in: query
+          description: Inclusive lower ISO-8601 instant for overlap filtering.
+          schema:
+            type: string
+            format: date-time
+        - name: beforeInstant
+          in: query
+          description: Exclusive upper ISO-8601 instant for overlap filtering.
+          schema:
+            type: string
+            format: date-time
       responses:
         '200':
           description: Paginated event bookings
@@ -950,10 +1206,28 @@ paths:
       description: |
         Creates an event booking.
 
+        Supplied phone fields accept common Indian local or country-code formatting and are stored and returned as
+        canonical 10-digit values. Blank optional phone fields are normalized to null.
+
         `serviceProviderIds` can be supplied on create. Each selected provider is linked to the booking and
         automatically synced to a backing `Service` row. The response does not currently return provider ids.
+
+        Supply an `Idempotency-Key` to make creation safe to retry. The key is persisted with a hash of the
+        normalized request and an immutable response snapshot. Retrying the same key and payload returns the
+        original creation response even after the booking is updated or deleted; reusing the key with a different
+        payload returns `409`. Omitting the header preserves non-idempotent legacy behavior.
       security:
         - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: A client-generated retry key. UUIDs are recommended.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+            pattern: '^[A-Za-z0-9._:-]+$'
       requestBody:
         required: true
         content:
@@ -962,17 +1236,24 @@ paths:
               $ref: '#/components/schemas/EventBookingRequest'
       responses:
         '201':
-          description: Event booking created
+          description: Event booking created, or the original creation replayed for the same key and payload
+          headers:
+            Idempotency-Replayed:
+              description: "true when this response replays a prior successful creation."
+              schema:
+                type: boolean
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EventBookingEnvelope'
+                $ref: '#/components/schemas/EventBookingCreateEnvelope'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /event-bookings/{id}:
     get:
@@ -1005,10 +1286,13 @@ paths:
       description: |
         Replaces an event booking.
 
-        This is a full update. `serviceProviderIds` is required; send an empty array to clear all linked providers.
-        The response still does not echo provider ids back. The final provider selection is also synced to backing
-        `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
-        added providers get new ones.
+        Supplied phone fields accept common Indian local or country-code formatting and are stored and returned as
+        canonical 10-digit values. Blank optional phone fields are normalized to null.
+
+        `serviceProviderIds` is required and is additive by default, so existing providers are preserved. Set
+        `replaceServiceProviders: true` to request an exact replacement; an empty array clears all only in that mode.
+        The final provider selection is synced to backing `Service` rows. Exact replacement returns 409 rather than
+        removing a service that has payments, an invoice, or non-zero financial data. `expectedUpdatedAt` is required.
       security:
         - bearerAuth: []
       parameters:
@@ -1032,11 +1316,13 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
     delete:
       tags: [Event Bookings]
       operationId: deleteEventBooking
       summary: Delete event booking
-      description: Deletes an event booking by id. Linked `Service` rows are deleted automatically.
+      description: Deletes an event booking only when its services have no payments, invoices, or non-zero financial data. Empty linked services are deleted automatically.
       security:
         - bearerAuth: []
       parameters:
@@ -1048,6 +1334,34 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+
+  /event-bookings/{id}/service-providers:
+    patch:
+      tags: [Event Bookings]
+      operationId: addEventBookingServiceProviders
+      summary: Add providers without replacing event fields
+      description: Adds and deduplicates providers, creates missing Service rows, and advances the event version.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddEventBookingServiceProvidersRequest'
+      responses:
+        '200':
+          description: Providers added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
 
   /customer-interactions:
     get:
@@ -1057,7 +1371,9 @@ paths:
       description: |
         Returns customer interactions in descending created-at order using cursor pagination.
 
-        The list can be filtered by linked event booking, ignored state, or only-unlinked records.
+        The list can be filtered by linked event booking, ignored state, only-unlinked records,
+        an occurred-at half-open interval, phone interaction type, or an exact case-sensitive
+        recording GCS path. Linked booking summaries are returned with each interaction.
       security:
         - bearerAuth: []
       parameters:
@@ -1079,6 +1395,30 @@ paths:
           description: Only return interactions that are not linked to any event booking.
           schema:
             type: boolean
+        - name: occurredAtFrom
+          in: query
+          description: Inclusive lower bound for the interaction occurrence instant.
+          schema:
+            type: string
+            format: date-time
+        - name: occurredAtBefore
+          in: query
+          description: Exclusive upper bound for the interaction occurrence instant; must be later than occurredAtFrom.
+          schema:
+            type: string
+            format: date-time
+        - name: phoneOnly
+          in: query
+          description: When true, return PHONE_IN, PHONE_OUT, and MISSED_CALL interactions but not WALK_IN.
+          schema:
+            type: boolean
+        - name: recordingGcsPath
+          in: query
+          description: Exact case-sensitive Firebase Storage object path.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
       responses:
         '200':
           description: Paginated customer interactions
@@ -1100,7 +1440,7 @@ paths:
         Creates a customer interaction.
 
         Omitted `eventBookingIds` becomes an empty array, and duplicate ids are deduplicated.
-        `voiceNote` is optional and allowed only when `interactionType` is `WALK_IN`.
+        `voiceNote` is optional for every interaction type and supplies the durable recording identity.
       security:
         - bearerAuth: []
       requestBody:
@@ -1152,9 +1492,15 @@ paths:
         Replaces a customer interaction.
 
         This route replaces the full `eventBookingIds` set instead of appending to it.
-        `voiceNote` is allowed only when `interactionType` is `WALK_IN`.
+        `voiceNote` is allowed for every interaction type.
         Omitting `voiceNote` preserves the existing voice note, `voiceNote: null` also preserves it,
-        and `clearVoiceNote: true` removes the existing voice note.
+        and `clearVoiceNote: true` detaches the existing voice note. The detached File remains
+        registered for a guarded `DELETE /files/{id}` cleanup.
+        `expectedEventBookingIds` and `expectedUpdatedAt` are required; a stale snapshot returns `409` without changing
+        the interaction. When `voiceNote` changes or `clearVoiceNote` is true, both
+        `expectedRecordingFileId` and `expectedRecordingGcsPath` are required as a nullable
+        recording-identity snapshot. A stale snapshot returns `409` without overwriting or
+        removing the other user's recording.
       security:
         - bearerAuth: []
       parameters:
@@ -1178,11 +1524,13 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
     delete:
       tags: [Customer Interactions]
       operationId: deleteCustomerInteraction
       summary: Delete customer interaction
-      description: Deletes a customer interaction by id.
+      description: Deletes a customer interaction by id. Returns 409 while a followup or call record references it.
       security:
         - bearerAuth: []
       parameters:
@@ -1194,8 +1542,33 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /customer-interactions/{id}/event-bookings:
+    put:
+      tags: [Customer Interactions]
+      operationId: replaceCustomerInteractionEventBookings
+      summary: Replace all event-booking links without changing the recording
+      description: Requires the complete link set and interaction version observed by the caller and returns `409` if either changed or the interaction is ignored. Undo ignore before adding links.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomerInteractionEventBookingsReplaceRequest' }
+      responses:
+        '200':
+          description: Customer interaction updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerInteractionEnvelope'
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
     patch:
       tags: [Customer Interactions]
       operationId: associateCustomerInteractionEventBookings
@@ -1204,7 +1577,7 @@ paths:
         Associates one or more event bookings with an existing customer interaction.
 
         Unlike `PUT /customer-interactions/{id}`, this route appends links, preserves existing links, and deduplicates
-        repeated ids.
+        repeated ids. It requires the complete link set and interaction version observed by the caller and returns `409` if either changed or the interaction is ignored. Undo ignore before adding links.
       security:
         - bearerAuth: []
       parameters:
@@ -1228,13 +1601,15 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /customer-interactions/{id}/ignore:
     patch:
       tags: [Customer Interactions]
       operationId: updateCustomerInteractionIgnored
       summary: Toggle ignored state
-      description: Updates only the `ignored` flag on a customer interaction.
+      description: Uses the observed link set and interaction version as preconditions. Ignoring a linked interaction is rejected.
       security:
         - bearerAuth: []
       parameters:
@@ -1258,6 +1633,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
 
   /followups:
     get:
@@ -1373,6 +1750,27 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
+  /followups/{id}/complete:
+    post:
+      tags: [Followups]
+      operationId: completeFollowup
+      summary: Atomically apply a booking status and complete the followup
+      description: BOOKING followups require the target `eventStatusId` plus the booking's observed `updatedAt` and current status; stale snapshots return `409`. SERVICE followups require no request body and reject booking fields.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdParam' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteFollowupRequest'
+      responses:
+        '204': { $ref: '#/components/responses/NoContentResponse' }
+        '400': { $ref: '#/components/responses/BadRequestResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedResponse' }
+        '404': { $ref: '#/components/responses/NotFoundResponse' }
+        '409': { $ref: '#/components/responses/ConflictResponse' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1414,6 +1812,12 @@ components:
             $ref: '#/components/schemas/Error'
     UnauthorizedResponse:
       description: Missing, malformed, expired, or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ForbiddenResponse:
+      description: The authenticated or unauthenticated caller is not allowed to perform this operation
       content:
         application/json:
           schema:
@@ -1478,11 +1882,11 @@ components:
 
     EventBookingMode:
       type: string
-      enum: [PHONE_IN, WALK_IN]
+      enum: [PHONE_IN, PHONE_OUT, WALK_IN]
 
     CustomerInteractionType:
       type: string
-      enum: [WALK_IN, PHONE_IN, MISSED_CALL]
+      enum: [WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL]
 
     FollowupType:
       type: string
@@ -1491,6 +1895,15 @@ components:
     PaymentMode:
       type: string
       enum: [CASH, BANK_TRANSFER, UPI]
+
+    PaymentPurpose:
+      type: string
+      enum: [CUSTOMER_RECEIPT, COMMISSION_PAYOUT, LEGACY_UNCLASSIFIED]
+      description: LEGACY_UNCLASSIFIED identifies purpose-less payments written by legacy application versions, including writes made during a rolling deployment, and requires manual review.
+
+    ClassifiedPaymentPurpose:
+      type: string
+      enum: [CUSTOMER_RECEIPT, COMMISSION_PAYOUT]
 
     CalendarEventType:
       type: string
@@ -1539,11 +1952,23 @@ components:
 
     AuthRefreshRequest:
       type: object
-      required: [refreshToken]
+      additionalProperties: false
+      required: [refreshToken, refreshRequestId, sessionGeneration]
       properties:
         refreshToken:
           type: string
           minLength: 1
+        refreshRequestId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:-]+$'
+          description: Client-generated idempotency key persisted and reused for every retry of this generation.
+        sessionGeneration:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Server-issued generation stored alongside the supplied refresh token.
         deviceName:
           type: string
           nullable: true
@@ -1559,7 +1984,7 @@ components:
 
     AuthResponse:
       type: object
-      required: [accessToken, accessTokenExpiresAtMs, refreshToken, refreshTokenExpiresAtMs, user]
+      required: [accessToken, accessTokenExpiresAtMs, refreshToken, refreshTokenExpiresAtMs, sessionGeneration, user]
       properties:
         accessToken:
           type: string
@@ -1575,6 +2000,11 @@ components:
           format: int64
           description: Refresh token expiry as a Unix epoch timestamp in milliseconds.
           example: 1779184800000
+        sessionGeneration:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: Monotonic server session generation that must accompany the refresh token on its next rotation.
         user:
           $ref: '#/components/schemas/User'
 
@@ -1586,38 +2016,18 @@ components:
           type: string
           minLength: 1
 
-    BookingStatus:
+    NameUpdateRequest:
       type: object
-      required: [id, name, createdAt, updatedAt]
+      additionalProperties: false
+      required: [name, expectedUpdatedAt]
       properties:
-        id:
-          type: string
         name:
           type: string
-        createdAt:
+          minLength: 1
+        expectedUpdatedAt:
           type: string
           format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-
-    BookingStatusEnvelope:
-      type: object
-      required: [bookingStatus]
-      properties:
-        bookingStatus:
-          $ref: '#/components/schemas/BookingStatus'
-
-    BookingStatusListEnvelope:
-      type: object
-      required: [bookingStatuses, pageInfo]
-      properties:
-        bookingStatuses:
-          type: array
-          items:
-            $ref: '#/components/schemas/BookingStatus'
-        pageInfo:
-          $ref: '#/components/schemas/PageInfo'
+          description: Resource `updatedAt` observed before editing.
 
     EventStatus:
       type: object
@@ -1706,6 +2116,17 @@ components:
           maximum: 100
           description: Percentage commission rate from 0 to 100 inclusive. Decimal values are allowed.
 
+    ServiceProviderUpdateRequest:
+      allOf:
+        - $ref: '#/components/schemas/ServiceProviderRequest'
+        - type: object
+          required: [expectedUpdatedAt]
+          properties:
+            expectedUpdatedAt:
+              type: string
+              format: date-time
+              description: Service-provider `updatedAt` observed before editing.
+
     ServiceProvider:
       type: object
       required: [id, name, phoneNumber, email, commissionRate, createdAt, updatedAt]
@@ -1748,6 +2169,40 @@ components:
             $ref: '#/components/schemas/ServiceProvider'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
+
+    CommissionRateBulkRequest:
+      type: object
+      additionalProperties: false
+      required: [rates]
+      properties:
+        rates:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            additionalProperties: false
+            required: [serviceProviderId, commissionRate, expectedUpdatedAt]
+            properties:
+              serviceProviderId:
+                type: string
+              commissionRate:
+                type: number
+                minimum: 0
+                maximum: 100
+              expectedUpdatedAt:
+                type: string
+                format: date-time
+                description: Service-provider `updatedAt` observed before editing this rate.
+
+    ServiceProviderBulkEnvelope:
+      type: object
+      required: [serviceProviders]
+      properties:
+        serviceProviders:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceProvider'
 
     FileRequest:
       type: object
@@ -1794,6 +2249,51 @@ components:
         file:
           $ref: '#/components/schemas/File'
 
+    FileListEnvelope:
+      type: object
+      required: [files, pageInfo]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/File'
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+
+    FileRetirement:
+      allOf:
+        - $ref: '#/components/schemas/File'
+        - type: object
+          required: [retiredAt, retirementReason, retiredFromServiceId, retirementCompletedAt]
+          properties:
+            retiredAt:
+              type: string
+              format: date-time
+            retirementReason:
+              type: string
+              enum: [SERVICE_INVOICE_REPLACED, SERVICE_INVOICE_REMOVED]
+            retiredFromServiceId:
+              type: string
+            retirementCompletedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    FileRetirementEnvelope:
+      type: object
+      required: [fileRetirement]
+      properties:
+        fileRetirement: { $ref: '#/components/schemas/FileRetirement' }
+
+    FileRetirementListEnvelope:
+      type: object
+      required: [fileRetirements, pageInfo]
+      properties:
+        fileRetirements:
+          type: array
+          items: { $ref: '#/components/schemas/FileRetirement' }
+        pageInfo: { $ref: '#/components/schemas/PageInfo' }
+
     CallRecordSyncRequest:
       type: object
       additionalProperties: false
@@ -1806,7 +2306,7 @@ components:
 
     CallRecordSyncResult:
       type: object
-      required: [scanned, created, alreadyImported, skipped]
+      required: [scanned, created, alreadyImported, skipped, callRecords]
       properties:
         scanned:
           type: integer
@@ -1820,10 +2320,39 @@ components:
         skipped:
           type: integer
           minimum: 0
+        callRecords:
+          type: array
+          description: All persisted call records in the requested Asia/Kolkata occurrence range, not only records created by this scan.
+          items:
+            $ref: '#/components/schemas/CallRecord'
+
+    CallRecordCustomerInteractionAssociationRequest:
+      type: object
+      additionalProperties: false
+      required: [customerInteractionId, expectedCustomerInteractionId]
+      properties:
+        customerInteractionId:
+          type: string
+          nullable: true
+          description: Target interaction id, or null to clear a mutable legacy association. Claim-created ownership associations cannot be cleared or replaced.
+        expectedCustomerInteractionId:
+          type: string
+          nullable: true
+          description: Association id observed when the call record was fetched.
+
+    CallRecordCustomerInteractionClaimRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedCustomerInteractionId]
+      properties:
+        expectedCustomerInteractionId:
+          type: string
+          nullable: true
+          description: Association id observed when the call record was fetched. Null also identifies an idempotent retry whose first successful response may have been lost. A newly claimed association is permanent; tag changes use event-booking links.
 
     CallRecord:
       type: object
-      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId]
+      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId, customerInteractionId, file]
       properties:
         id:
           type: string
@@ -1843,6 +2372,28 @@ components:
         fileId:
           type: string
           nullable: true
+        customerInteractionId:
+          type: string
+          nullable: true
+        file:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/CallRecordFile'
+
+    CallRecordFile:
+      type: object
+      required: [id, gcsPath, extension, originalName]
+      properties:
+        id:
+          type: string
+        gcsPath:
+          type: string
+          description: Exact Firebase object path. Its incoming or outgoing segment identifies call direction.
+        extension:
+          type: string
+        originalName:
+          type: string
+          nullable: true
 
     CallRecordEnvelope:
       type: object
@@ -1850,6 +2401,15 @@ components:
       properties:
         callRecord:
           $ref: '#/components/schemas/CallRecord'
+
+    CallRecordCustomerInteractionClaimEnvelope:
+      type: object
+      required: [callRecord, customerInteraction]
+      properties:
+        callRecord:
+          $ref: '#/components/schemas/CallRecord'
+        customerInteraction:
+          $ref: '#/components/schemas/CustomerInteraction'
 
     CallRecordListEnvelope:
       type: object
@@ -1885,17 +2445,18 @@ components:
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
 
-    PaymentRequest:
+    PaymentCreateRequest:
       type: object
-      additionalProperties: false
-      required: [mode, amount, date, serviceId]
+      required: [mode, purpose, amount, date, serviceId]
       properties:
         mode:
           $ref: '#/components/schemas/PaymentMode'
+        purpose:
+          allOf: [{ $ref: '#/components/schemas/ClassifiedPaymentPurpose' }]
         amount:
           type: string
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Positive decimal string with up to 2 fractional digits.
+          description: Positive decimal string with up to 2 fractional digits; maximum 99999999.99.
         date:
           type: string
           format: date
@@ -1906,9 +2467,34 @@ components:
           type: string
           nullable: true
 
+    PaymentUpdateRequest:
+      allOf:
+        - $ref: '#/components/schemas/PaymentCreateRequest'
+        - type: object
+          required: [expectedUpdatedAt]
+          properties:
+            expectedUpdatedAt:
+              type: string
+              format: date-time
+              description: Payment version observed by the caller.
+
+    PaymentProofFileSummary:
+      type: object
+      required: [id, gcsPath, extension, originalName]
+      properties:
+        id:
+          type: string
+        gcsPath:
+          type: string
+        extension:
+          type: string
+        originalName:
+          type: string
+          nullable: true
+
     Payment:
       type: object
-      required: [id, createdAt, updatedAt, mode, amount, date, serviceId, paymentProofFileId]
+      required: [id, createdAt, updatedAt, mode, purpose, amount, date, serviceId, paymentProofFileId, paymentProofFile]
       properties:
         id:
           type: string
@@ -1920,6 +2506,8 @@ components:
           format: date-time
         mode:
           $ref: '#/components/schemas/PaymentMode'
+        purpose:
+          $ref: '#/components/schemas/PaymentPurpose'
         amount:
           type: string
           pattern: '^\d+(\.\d{2})$'
@@ -1931,6 +2519,9 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        paymentProofFile:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/PaymentProofFileSummary' }]
 
     PaymentEnvelope:
       type: object
@@ -1938,6 +2529,15 @@ components:
       properties:
         payment:
           $ref: '#/components/schemas/Payment'
+
+    PaymentCreateEnvelope:
+      type: object
+      required: [payment, idempotencyReplay]
+      properties:
+        payment:
+          $ref: '#/components/schemas/Payment'
+        idempotencyReplay:
+          type: boolean
 
     PaymentListEnvelope:
       type: object
@@ -1953,33 +2553,28 @@ components:
     ServicePatchRequest:
       type: object
       additionalProperties: false
-      minProperties: 1
+      required: [expectedUpdatedAt]
+      minProperties: 2
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: Service version observed by the caller.
         contractedAmount:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
-        customerPaidAmount:
-          type: string
-          nullable: true
-          pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string no greater than 99999999.99, or null.
         grossCommission:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string no greater than 99999999.99, or null.
         deduction:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
-        commissionPaidAmount:
-          type: string
-          nullable: true
-          pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string no greater than 99999999.99, or null.
 
     Service:
       type: object
@@ -1994,7 +2589,9 @@ components:
           customerPaidAmount,
           grossCommission,
           deduction,
-          commissionPaidAmount
+          commissionPaidAmount,
+          invoiceFileId,
+          invoiceFile
         ]
       properties:
         id:
@@ -2029,6 +2626,12 @@ components:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{2})$'
+        invoiceFileId:
+          type: string
+          nullable: true
+        invoiceFile:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/File' }]
 
     ServiceEnvelope:
       type: object
@@ -2036,6 +2639,172 @@ components:
       properties:
         service:
           $ref: '#/components/schemas/Service'
+
+    InlineFileMetadata:
+      type: object
+      additionalProperties: false
+      required: [gcsPath, extension]
+      properties:
+        gcsPath:
+          type: string
+          minLength: 1
+        extension:
+          type: string
+          minLength: 1
+        originalName:
+          type: string
+          nullable: true
+
+    ServiceFinancialTerms:
+      type: object
+      additionalProperties: false
+      properties:
+        contractedAmount:
+          type: string
+          nullable: true
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Maximum 99999999.99.
+        grossCommission:
+          type: string
+          nullable: true
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Maximum 99999999.99.
+        deduction:
+          type: string
+          nullable: true
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Maximum 99999999.99.
+
+    FinancialPaymentFields:
+      type: object
+      required: [mode, purpose, amount, date]
+      properties:
+        mode:
+          $ref: '#/components/schemas/PaymentMode'
+        purpose:
+          $ref: '#/components/schemas/ClassifiedPaymentPurpose'
+        amount:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Positive value no greater than 99999999.99.
+        date:
+          type: string
+          format: date
+
+    ServiceFinancialPaymentUpdate:
+      type: object
+      additionalProperties: false
+      required: [paymentId, expectedUpdatedAt, payment]
+      properties:
+        paymentId:
+          type: string
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+        payment:
+          allOf:
+            - $ref: '#/components/schemas/FinancialPaymentFields'
+            - type: object
+              properties:
+                paymentProofFileId:
+                  type: string
+                  nullable: true
+
+    ServiceFinancialPaymentCreate:
+      type: object
+      additionalProperties: false
+      required: [idempotencyKey, payment]
+      properties:
+        idempotencyKey:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^[A-Za-z0-9._:-]+$'
+        payment:
+          $ref: '#/components/schemas/FinancialPaymentFields'
+        paymentProof:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/InlineFileMetadata' }]
+
+    ServiceFinancialBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedServiceUpdatedAt, paymentUpdates, paymentCreates]
+      properties:
+        expectedServiceUpdatedAt:
+          type: string
+          format: date-time
+        serviceTerms:
+          $ref: '#/components/schemas/ServiceFinancialTerms'
+        paymentUpdates:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ServiceFinancialPaymentUpdate'
+        paymentCreates:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ServiceFinancialPaymentCreate'
+
+    ServiceFinancialSnapshot:
+      type: object
+      required: [id, createdAt, updatedAt, serviceProviderId, eventBookingId, contractedAmount, customerPaidAmount, grossCommission, deduction, commissionPaidAmount, invoiceFileId]
+      properties:
+        id: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        serviceProviderId: { type: string }
+        eventBookingId: { type: string }
+        contractedAmount: { type: string, nullable: true, pattern: '^\d+(\.\d{2})$' }
+        customerPaidAmount: { type: string, nullable: true, pattern: '^\d+(\.\d{2})$' }
+        grossCommission: { type: string, nullable: true, pattern: '^\d+(\.\d{2})$' }
+        deduction: { type: string, nullable: true, pattern: '^\d+(\.\d{2})$' }
+        commissionPaidAmount: { type: string, nullable: true, pattern: '^\d+(\.\d{2})$' }
+        invoiceFileId: { type: string, nullable: true }
+
+    ServiceFinancialBatchEnvelope:
+      type: object
+      required: [service, updatedPayments, createdPayments, idempotencyReplay]
+      properties:
+        service:
+          $ref: '#/components/schemas/ServiceFinancialSnapshot'
+        updatedPayments:
+          type: array
+          items: { $ref: '#/components/schemas/Payment' }
+        createdPayments:
+          type: array
+          items: { $ref: '#/components/schemas/Payment' }
+        idempotencyReplay:
+          type: boolean
+
+    ReplaceServiceInvoiceRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedInvoiceFileId, expectedServiceUpdatedAt, expectedEventBookingUpdatedAt, invoiceFile]
+      properties:
+        expectedInvoiceFileId:
+          type: string
+          nullable: true
+        expectedServiceUpdatedAt:
+          type: string
+          format: date-time
+        expectedEventBookingUpdatedAt:
+          type: string
+          format: date-time
+        invoiceFile:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/InlineFileMetadata' }]
+
+    ReplaceServiceInvoiceEnvelope:
+      type: object
+      required: [service, retiredInvoiceFile]
+      properties:
+        service:
+          $ref: '#/components/schemas/Service'
+        retiredInvoiceFile:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/File' }]
 
     DefaultBookingConfigurationRequest:
       type: object
@@ -2097,7 +2866,6 @@ components:
       required:
         [
           mode,
-          bookingStatusId,
           eventStatusId,
           eventTypeId,
           bookingStart,
@@ -2108,9 +2876,6 @@ components:
       properties:
         mode:
           $ref: '#/components/schemas/EventBookingMode'
-        bookingStatusId:
-          type: string
-          minLength: 1
         eventStatusId:
           type: string
           minLength: 1
@@ -2123,6 +2888,7 @@ components:
         bookingEnd:
           type: string
           format: date-time
+          description: Must be strictly later than `bookingStart`.
         muhurat:
           type: string
           format: date-time
@@ -2133,12 +2899,15 @@ components:
         phoneNumber1:
           type: string
           minLength: 1
+          description: Required Indian phone number. Common local, 0-prefixed, +91, and 0091 formats are accepted and normalized to 10 digits.
         phoneNumber2:
           type: string
           nullable: true
+          description: Optional Indian phone number normalized to 10 digits. Blank or null values are stored as null.
         phoneNumber3:
           type: string
           nullable: true
+          description: Optional Indian phone number normalized to 10 digits. Blank or null values are stored as null.
         referredBy:
           type: string
           nullable: true
@@ -2153,14 +2922,37 @@ components:
       allOf:
         - $ref: '#/components/schemas/EventBookingRequest'
         - type: object
-          required: [serviceProviderIds]
+          required: [serviceProviderIds, expectedUpdatedAt]
           properties:
             serviceProviderIds:
               type: array
-              description: Required on update. Send an empty array to clear all linked providers.
+              description: Required on update. Values are merged by default to prevent accidental deletion.
               items:
                 type: string
                 minLength: 1
+            replaceServiceProviders:
+              type: boolean
+              default: false
+              description: When true, requests exact replacement; returns 409 rather than removing services with financial data, invoices, or payments.
+            expectedUpdatedAt:
+              type: string
+              format: date-time
+              description: Event-booking version observed by the caller.
+
+    AddEventBookingServiceProvidersRequest:
+      type: object
+      additionalProperties: false
+      required: [serviceProviderIdsToAdd, expectedUpdatedAt]
+      properties:
+        serviceProviderIdsToAdd:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+        expectedUpdatedAt:
+          type: string
+          format: date-time
 
     EventBooking:
       type: object
@@ -2170,7 +2962,6 @@ components:
           createdAt,
           updatedAt,
           mode,
-          bookingStatusId,
           eventStatusId,
           eventTypeId,
           bookingStart,
@@ -2193,8 +2984,6 @@ components:
           format: date-time
         mode:
           $ref: '#/components/schemas/EventBookingMode'
-        bookingStatusId:
-          type: string
         eventStatusId:
           type: string
         eventTypeId:
@@ -2213,12 +3002,15 @@ components:
           type: string
         phoneNumber1:
           type: string
+          description: Canonical 10-digit phone number for accepted writes and recognized legacy values.
         phoneNumber2:
           type: string
           nullable: true
+          description: Canonical 10-digit phone number or null for accepted writes and recognized legacy values.
         phoneNumber3:
           type: string
           nullable: true
+          description: Canonical 10-digit phone number or null for accepted writes and recognized legacy values.
         referredBy:
           type: string
           nullable: true
@@ -2229,16 +3021,26 @@ components:
       required:
         [
           id,
+          createdAt,
+          updatedAt,
           serviceProviderId,
           contractedAmount,
           customerPaidAmount,
           grossCommission,
           deduction,
-          commissionPaidAmount
+          commissionPaidAmount,
+          invoiceFileId,
+          invoiceFile
         ]
       properties:
         id:
           type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
         serviceProviderId:
           type: string
         contractedAmount:
@@ -2261,6 +3063,12 @@ components:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{2})$'
+        invoiceFileId:
+          type: string
+          nullable: true
+        invoiceFile:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/File' }]
 
     EventBookingDetail:
       allOf:
@@ -2285,6 +3093,16 @@ components:
       properties:
         eventBooking:
           $ref: '#/components/schemas/EventBooking'
+
+    EventBookingCreateEnvelope:
+      type: object
+      required: [eventBooking, idempotencyReplay]
+      properties:
+        eventBooking:
+          $ref: '#/components/schemas/EventBooking'
+        idempotencyReplay:
+          type: boolean
+          description: True only when the idempotency key replayed an earlier successful creation.
 
     EventBookingDetailEnvelope:
       type: object
@@ -2324,7 +3142,7 @@ components:
 
     CustomerInteractionUpdateRequest:
       type: object
-      required: [interactionType, occurredAt]
+      required: [interactionType, occurredAt, expectedEventBookingIds, expectedUpdatedAt]
       properties:
         interactionType:
           $ref: '#/components/schemas/CustomerInteractionType'
@@ -2337,16 +3155,36 @@ components:
           items:
             type: string
             minLength: 1
+        expectedEventBookingIds:
+          type: array
+          description: Complete link snapshot used as an optimistic-concurrency precondition.
+          items:
+            type: string
+            minLength: 1
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: Interaction version observed by the caller.
+        expectedRecordingFileId:
+          type: string
+          nullable: true
+          minLength: 1
+          description: Nullable recording File id observed by the caller; required with expectedRecordingGcsPath for a voice-note mutation.
+        expectedRecordingGcsPath:
+          type: string
+          nullable: true
+          minLength: 1
+          description: Nullable recording GCS path observed by the caller; required with expectedRecordingFileId for a voice-note mutation.
         voiceNote:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/CustomerInteractionVoiceNoteRequest'
           description: |
-            Optional walk-in voice note payload. Omitting this field preserves the existing voice note.
+            Optional walk-in or phone-call voice note payload. Omitting this field preserves the existing voice note.
             Passing `null` also preserves the existing voice note.
         clearVoiceNote:
           type: boolean
-          description: Removes the existing voice note when `true`.
+          description: Detaches the existing voice note when `true`; the File remains registered for guarded deletion.
 
     CustomerInteractionVoiceNoteRequest:
       type: object
@@ -2364,14 +3202,24 @@ components:
 
     CustomerInteractionIgnoreRequest:
       type: object
-      required: [ignored]
+      additionalProperties: false
+      required: [ignored, expectedEventBookingIds, expectedUpdatedAt]
       properties:
         ignored:
           type: boolean
+        expectedEventBookingIds:
+          type: array
+          description: Complete link set observed before changing ignored state.
+          items:
+            type: string
+            minLength: 1
+        expectedUpdatedAt:
+          type: string
+          format: date-time
 
     CustomerInteractionEventBookingsPatchRequest:
       type: object
-      required: [eventBookingIds]
+      required: [eventBookingIds, expectedEventBookingIds, expectedUpdatedAt]
       properties:
         eventBookingIds:
           type: array
@@ -2379,10 +3227,40 @@ components:
           items:
             type: string
             minLength: 1
+        expectedEventBookingIds:
+          type: array
+          description: Complete link set observed before this append operation.
+          items:
+            type: string
+            minLength: 1
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+
+    CustomerInteractionEventBookingsReplaceRequest:
+      type: object
+      additionalProperties: false
+      required: [eventBookingIds, expectedEventBookingIds, expectedUpdatedAt]
+      properties:
+        eventBookingIds:
+          type: array
+          description: Complete replacement set. An empty array removes every event-booking link.
+          items:
+            type: string
+            minLength: 1
+        expectedEventBookingIds:
+          type: array
+          description: Complete link set observed before this replacement operation.
+          items:
+            type: string
+            minLength: 1
+        expectedUpdatedAt:
+          type: string
+          format: date-time
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignored, eventBookingIds, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignored, eventBookingIds, linkedEventBookings, callRecordIds, voiceNoteId, recordingFileId, recordingGcsPath, recordingExtension, recordingOriginalName]
       properties:
         id:
           type: string
@@ -2403,9 +3281,35 @@ components:
           type: array
           items:
             type: string
+        linkedEventBookings:
+          type: array
+          description: Lightweight summaries for every linked event, independent of interaction date filters.
+          items:
+            $ref: '#/components/schemas/CustomerInteractionLinkedEventBooking'
+        callRecordIds:
+          type: array
+          description: Call records currently associated with this interaction.
+          items:
+            type: string
         voiceNoteId:
           type: string
           nullable: true
+        recordingFileId: { type: string, nullable: true }
+        recordingGcsPath: { type: string, nullable: true }
+        recordingExtension: { type: string, nullable: true }
+        recordingOriginalName: { type: string, nullable: true }
+
+    CustomerInteractionLinkedEventBooking:
+      type: object
+      required: [id, customerName, bookingStart]
+      properties:
+        id:
+          type: string
+        customerName:
+          type: string
+        bookingStart:
+          type: string
+          format: date-time
 
     CustomerInteractionEnvelope:
       type: object
@@ -2528,6 +3432,24 @@ components:
       properties:
         followup:
           $ref: '#/components/schemas/Followup'
+
+    CompleteFollowupRequest:
+      description: Empty for SERVICE followups. All three fields are required for BOOKING followups.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          maxProperties: 0
+        - type: object
+          additionalProperties: false
+          required: [eventStatusId, expectedEventBookingUpdatedAt, expectedEventStatusId]
+          properties:
+            eventStatusId:
+              type: string
+            expectedEventBookingUpdatedAt:
+              type: string
+              format: date-time
+            expectedEventStatusId:
+              type: string
 
     FollowupListEnvelope:
       type: object

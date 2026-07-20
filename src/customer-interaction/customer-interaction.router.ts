@@ -2,6 +2,7 @@ import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import {
   associateCustomerInteractionEventBookings,
+  replaceCustomerInteractionEventBookings,
   createCustomerInteraction,
   deleteCustomerInteraction,
   getCustomerInteractionById,
@@ -57,6 +58,17 @@ customerInteractionRouter.patch(
     response.status(200).json({
       customerInteraction,
     });
+  }),
+);
+
+customerInteractionRouter.put(
+  "/:id/event-bookings",
+  asyncHandler(async (request, response) => {
+    const customerInteraction = await replaceCustomerInteractionEventBookings(
+      parseCustomerInteractionId(request.params.id),
+      parseAssociateCustomerInteractionEventBookingsInput(request.body),
+    );
+    response.status(200).json({ customerInteraction });
   }),
 );
 

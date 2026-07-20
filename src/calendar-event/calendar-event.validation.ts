@@ -4,6 +4,7 @@ import {
   ensureRequiredString,
 } from "../lib/crud-validation.js";
 import { decodeCursor, parseCursorPageParams } from "../lib/listing.js";
+import { parseOptionalIsoInstantQueryParam } from "../lib/iso-instant.js";
 import type {
   CalendarEventCursor,
   CalendarEventType,
@@ -65,15 +66,15 @@ const startOfUtcDay = (value: Date): Date => {
   ));
 };
 
-const endOfUtcDay = (value: Date): Date => {
+const startOfNextUtcDay = (value: Date): Date => {
   return new Date(Date.UTC(
     value.getUTCFullYear(),
     value.getUTCMonth(),
-    value.getUTCDate(),
-    23,
-    59,
-    59,
-    999,
+    value.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0,
   ));
 };
 
@@ -105,16 +106,42 @@ export const parseListCalendarEventsInput = (
   const pageParams = parseCursorPageParams(value, {
     parseCursor: parseCalendarEventCursor,
   });
-  const fromDateValue = parseRequiredDateOnly(query.fromDate, "fromDate");
-  const toDateValue = parseRequiredDateOnly(query.toDate, "toDate");
+  const hasExplicitBounds =
+    query.fromInstant !== undefined || query.beforeInstant !== undefined;
+  const hasLegacyBounds = query.fromDate !== undefined || query.toDate !== undefined;
+  if (hasExplicitBounds && hasLegacyBounds) {
+    throw new HttpError(
+      400,
+      "Use fromInstant/beforeInstant or the legacy fromDate/toDate filters, not both.",
+    );
+  }
 
-  if (fromDateValue.getTime() > toDateValue.getTime()) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
+  let fromInstant: Date;
+  let beforeInstant: Date;
+  if (hasExplicitBounds) {
+    const parsedFrom = parseOptionalIsoInstantQueryParam(query.fromInstant, "fromInstant");
+    const parsedBefore = parseOptionalIsoInstantQueryParam(query.beforeInstant, "beforeInstant");
+    if (parsedFrom === null) throw new HttpError(400, "fromInstant is required.");
+    if (parsedBefore === null) throw new HttpError(400, "beforeInstant is required.");
+    fromInstant = parsedFrom;
+    beforeInstant = parsedBefore;
+  } else {
+    const fromDateValue = parseRequiredDateOnly(query.fromDate, "fromDate");
+    const toDateValue = parseRequiredDateOnly(query.toDate, "toDate");
+    if (fromDateValue.getTime() > toDateValue.getTime()) {
+      throw new HttpError(400, "fromDate must be less than or equal to toDate.");
+    }
+    fromInstant = startOfUtcDay(fromDateValue);
+    beforeInstant = startOfNextUtcDay(toDateValue);
+  }
+
+  if (fromInstant.getTime() >= beforeInstant.getTime()) {
+    throw new HttpError(400, "fromInstant must be earlier than beforeInstant.");
   }
 
   return {
     ...pageParams,
-    fromDate: startOfUtcDay(fromDateValue),
-    toDate: endOfUtcDay(toDateValue),
+    fromInstant,
+    beforeInstant,
   };
 };

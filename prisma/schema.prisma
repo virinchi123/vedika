@@ -199,6 +199,8 @@ model CustomerInteraction {
   eventBookings   EventBooking[]
   followups       Followup[]
   voiceNote       VoiceNote?
+
+  @@index([occurredAt, id])
 }
 
 model VoiceNote {

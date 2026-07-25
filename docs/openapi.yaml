@@ -1069,9 +1069,10 @@ paths:
       operationId: listCustomerInteractions
       summary: List customer interactions
       description: |
-        Returns customer interactions in descending created-at order using cursor pagination.
+        Returns customer interactions in descending occurrence-time order using a stable `occurredAt` plus id cursor.
 
-        The list can be filtered by linked event booking, ignored state, or only-unlinked records.
+        The list can be filtered by linked event booking, ignored state, only-unlinked records, or inclusive
+        `occurredAt` calendar-date bounds in Asia/Kolkata.
       security:
         - bearerAuth: []
       parameters:
@@ -1083,11 +1084,25 @@ paths:
           schema:
             type: string
             minLength: 1
+        - name: fromDate
+          in: query
+          required: false
+          description: Lower inclusive occurred-at date bound in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
         - name: ignored
           in: query
           description: Filter by ignored state.
           schema:
             type: boolean
+        - name: toDate
+          in: query
+          required: false
+          description: Upper inclusive occurred-at date bound in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
         - name: unlinkedOnly
           in: query
           description: Only return interactions that are not linked to any event booking.

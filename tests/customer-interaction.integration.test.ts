@@ -158,14 +158,8 @@ const createVoiceNoteRecord = async (
   };
 };
 
-const createCustomerInteractionRecord = async ({
-  interactionType = CustomerInteractionType.PHONE_IN,
-  occurredAt = "2026-04-19T11:15:00.000Z",
-  createdAt = "2026-04-19T11:15:00.000Z",
-  ignored = false,
-  eventBookingIds = [],
-  voiceNote,
-}: Partial<{
+const createCustomerInteractionRecord = async (
+  overrides: Partial<{
   interactionType: CustomerInteractionType;
   occurredAt: string;
   createdAt: string;
@@ -176,7 +170,17 @@ const createCustomerInteractionRecord = async ({
     extension: string;
     originalName: string | null;
   }>;
-}> = {}) => {
+}> = {},
+) => {
+  const {
+    interactionType = CustomerInteractionType.PHONE_IN,
+    createdAt = "2026-04-19T11:15:00.000Z",
+    ignored = false,
+    eventBookingIds = [],
+    voiceNote,
+  } = overrides;
+  const occurredAt = overrides.occurredAt ?? createdAt;
+
   const customerInteraction = await prisma.customerInteraction.create({
     data: {
       interactionType,
@@ -329,6 +333,110 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.pageInfo.limit, 1);
     assert.equal(response.body.pageInfo.hasNextPage, true);
     assert.ok(typeof response.body.pageInfo.nextCursor === "string");
+  });
+
+  it("filters customer interactions by inclusive Asia/Kolkata occurred-at dates alongside existing filters and cursors", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const targetReferences = await createEventBookingReferences();
+    const otherReferences = await createEventBookingReferences();
+    const targetEventBooking = await createEventBookingRecord(targetReferences);
+    const otherEventBooking = await createEventBookingRecord(otherReferences);
+    const beforeRange = await createCustomerInteractionRecord({
+      occurredAt: "2026-07-19T18:29:59.999Z",
+      eventBookingIds: [targetEventBooking.id],
+    });
+    const rangeStart = await createCustomerInteractionRecord({
+      occurredAt: "2026-07-19T18:30:00.000Z",
+      eventBookingIds: [targetEventBooking.id],
+    });
+    const rangeMiddle = await createCustomerInteractionRecord({
+      occurredAt: "2026-07-20T12:00:00.000Z",
+      eventBookingIds: [targetEventBooking.id],
+    });
+    await createCustomerInteractionRecord({
+      occurredAt: "2026-07-20T18:29:59.999Z",
+      eventBookingIds: [otherEventBooking.id],
+    });
+    const afterRange = await createCustomerInteractionRecord({
+      occurredAt: "2026-07-20T18:30:00.000Z",
+      eventBookingIds: [targetEventBooking.id],
+    });
+    await createCustomerInteractionRecord({
+      occurredAt: "2026-07-20T12:30:00.000Z",
+      eventBookingIds: [targetEventBooking.id],
+      ignored: true,
+    });
+
+    const firstPage = await api
+      .get("/customer-interactions")
+      .query({
+        eventBookingId: targetEventBooking.id,
+        fromDate: "2026-07-20",
+        toDate: "2026-07-20",
+        ignored: "false",
+        limit: "1",
+      })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const secondPage = await api
+      .get("/customer-interactions")
+      .query({
+        eventBookingId: targetEventBooking.id,
+        fromDate: "2026-07-20",
+        toDate: "2026-07-20",
+        ignored: "false",
+        limit: "1",
+        cursor: firstPage.body.pageInfo.nextCursor,
+      })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const fromOnly = await api
+      .get("/customer-interactions")
+      .query({ fromDate: "2026-07-21" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const toOnly = await api
+      .get("/customer-interactions")
+      .query({ toDate: "2026-07-19" })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(firstPage.status, 200);
+    assert.deepEqual(
+      firstPage.body.customerInteractions.map((customerInteraction: { id: string }) => customerInteraction.id),
+      [rangeMiddle.id],
+    );
+    assert.deepEqual(
+      secondPage.body.customerInteractions.map((customerInteraction: { id: string }) => customerInteraction.id),
+      [rangeStart.id],
+    );
+    assert.deepEqual(
+      fromOnly.body.customerInteractions.map((customerInteraction: { id: string }) => customerInteraction.id),
+      [afterRange.id],
+    );
+    assert.deepEqual(
+      toOnly.body.customerInteractions.map((customerInteraction: { id: string }) => customerInteraction.id),
+      [beforeRange.id],
+    );
+  });
+
+  it("validates customer-interaction list date filters", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const malformedFromDate = await api
+      .get("/customer-interactions")
+      .query({ fromDate: "2026-7-20" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const malformedToDate = await api
+      .get("/customer-interactions")
+      .query({ toDate: "2026-07-20T00:00:00Z" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const reversedRange = await api
+      .get("/customer-interactions")
+      .query({ fromDate: "2026-07-21", toDate: "2026-07-20" })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(malformedFromDate.status, 400);
+    assert.equal(malformedFromDate.body.error, "fromDate must be a valid date in YYYY-MM-DD format.");
+    assert.equal(malformedToDate.status, 400);
+    assert.equal(malformedToDate.body.error, "toDate must be a valid date in YYYY-MM-DD format.");
+    assert.equal(reversedRange.status, 400);
+    assert.equal(reversedRange.body.error, "fromDate must be less than or equal to toDate.");
   });
 
   it("lists customer interactions filtered by event booking id", async () => {
@@ -1575,8 +1683,10 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const { voiceNote, file } = await createVoiceNoteRecord(existingCustomerInteraction.id);
     await prisma.callRecord.create({
       data: {
+        id: crypto.randomUUID(),
         callerNumber: "9876543210",
         receiverNumber: "9123456780",
+        occurredAt: new Date("2026-04-19T11:15:00.000Z"),
         fileId: file.id,
       },
     });

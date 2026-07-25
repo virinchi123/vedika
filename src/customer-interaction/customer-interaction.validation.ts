@@ -5,7 +5,7 @@ import {
   ensureObject,
   ensureRequiredString,
 } from "../lib/crud-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
 import type {
   CreateCustomerInteractionInput,
   CustomerInteractionEventBookingAssociationInput,
@@ -190,8 +190,60 @@ const parseUpdateCustomerInteractionPayload = (
 const parseCustomerInteractionListCursor = (
   value: string,
 ): CustomerInteractionListCursor => {
-  return parseCreatedAtCursor(value);
+  return parseOccurredAtCursor(value);
 };
+
+type CalendarDate = {
+  year: number;
+  month: number;
+  day: number;
+};
+
+const indiaUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1000;
+
+const parseDateOnly = (value: unknown, fieldName: string): CalendarDate => {
+  if (typeof value !== "string") {
+    throw new HttpError(400, `${fieldName} must be a string.`);
+  }
+
+  if (!value) {
+    throw new HttpError(400, `${fieldName} is required.`);
+  }
+
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+
+  if (match === null || match[0] !== value) {
+    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
+  }
+
+  const [, yearString, monthString, dayString] = match;
+  const date = new Date(Date.UTC(Number(yearString), Number(monthString) - 1, Number(dayString)));
+
+  if (
+    date.getUTCFullYear() !== Number(yearString) ||
+    date.getUTCMonth() !== Number(monthString) - 1 ||
+    date.getUTCDate() !== Number(dayString)
+  ) {
+    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
+  }
+
+  return { year: Number(yearString), month: Number(monthString), day: Number(dayString) };
+};
+
+const compareDate = (left: CalendarDate, right: CalendarDate): number =>
+  Date.UTC(left.year, left.month - 1, left.day) - Date.UTC(right.year, right.month - 1, right.day);
+
+const addCalendarDays = (date: CalendarDate, days: number): CalendarDate => {
+  const result = new Date(Date.UTC(date.year, date.month - 1, date.day + days));
+  return {
+    year: result.getUTCFullYear(),
+    month: result.getUTCMonth() + 1,
+    day: result.getUTCDate(),
+  };
+};
+
+const getStartOfIndiaCalendarDate = ({ year, month, day }: CalendarDate): Date =>
+  new Date(Date.UTC(year, month - 1, day) - indiaUtcOffsetMilliseconds);
 
 const parseOptionalBooleanQueryParam = (
   value: unknown,
@@ -262,7 +314,9 @@ export const parseListCustomerInteractionsInput = (
   const eventBookingId = parseOptionalString(query.eventBookingId, {
     fieldName: "eventBookingId",
   });
+  const fromDate = query.fromDate === undefined ? null : parseDateOnly(query.fromDate, "fromDate");
   const ignored = parseNullableBooleanQueryParam(query.ignored, "ignored");
+  const toDate = query.toDate === undefined ? null : parseDateOnly(query.toDate, "toDate");
   const unlinkedOnly = parseOptionalBooleanQueryParam(
     query.unlinkedOnly,
     "unlinkedOnly",
@@ -275,10 +329,16 @@ export const parseListCustomerInteractionsInput = (
     );
   }
 
+  if (fromDate !== null && toDate !== null && compareDate(fromDate, toDate) > 0) {
+    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
+  }
+
   return {
     ...pageParams,
     eventBookingId,
+    fromDate: fromDate === null ? null : getStartOfIndiaCalendarDate(fromDate),
     ignored,
+    toDate: toDate === null ? null : getStartOfIndiaCalendarDate(addCalendarDays(toDate, 1)),
     unlinkedOnly,
   };
 };

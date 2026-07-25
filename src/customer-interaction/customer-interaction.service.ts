@@ -6,13 +6,13 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { CustomerInteractionType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
+  buildOccurredAtDescCursorOrderBy,
+  buildOccurredAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
-  type CreatedAtCursor,
+  getOccurredAtCursor,
   type CursorListResult,
   type CursorPageParams,
+  type OccurredAtCursor,
 } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
@@ -95,10 +95,12 @@ export type CustomerInteractionResponse = Omit<
   voiceNoteId: string | null;
 };
 
-export type CustomerInteractionListCursor = CreatedAtCursor;
+export type CustomerInteractionListCursor = OccurredAtCursor;
 export type ListCustomerInteractionsInput = CursorPageParams<CustomerInteractionListCursor> & {
   eventBookingId: string | null;
+  fromDate: Date | null;
   ignored: boolean | null;
+  toDate: Date | null;
   unlinkedOnly: boolean;
 };
 export type ListCustomerInteractionsResponse = CursorListResult<CustomerInteractionResponse>;
@@ -320,7 +322,9 @@ export const listCustomerInteractions = async ({
   limit,
   cursor,
   eventBookingId,
+  fromDate,
   ignored,
+  toDate,
   unlinkedOnly,
 }: ListCustomerInteractionsInput): Promise<ListCustomerInteractionsResponse> => {
   if (eventBookingId !== null) {
@@ -328,7 +332,7 @@ export const listCustomerInteractions = async ({
   }
 
   const whereConditions: Prisma.CustomerInteractionWhereInput[] = [];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = buildOccurredAtDescCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -344,9 +348,25 @@ export const listCustomerInteractions = async ({
     });
   }
 
+  if (fromDate !== null) {
+    whereConditions.push({
+      occurredAt: {
+        gte: fromDate,
+      },
+    });
+  }
+
   if (ignored !== null) {
     whereConditions.push({
       ignored,
+    });
+  }
+
+  if (toDate !== null) {
+    whereConditions.push({
+      occurredAt: {
+        lt: toDate,
+      },
     });
   }
 
@@ -367,7 +387,7 @@ export const listCustomerInteractions = async ({
           : {
               AND: whereConditions,
             },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: buildOccurredAtDescCursorOrderBy(),
     take: limit + 1,
     select: customerInteractionSelect,
   });
@@ -375,7 +395,7 @@ export const listCustomerInteractions = async ({
   return buildCursorPage({
     items: customerInteractions.map(serializeCustomerInteraction),
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: getOccurredAtCursor,
   });
 };
 

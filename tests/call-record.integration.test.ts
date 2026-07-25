@@ -83,14 +83,16 @@ const createCallRecordRecord = async ({
   callerNumber,
   receiverNumber,
   occurredAt,
+  customerInteractionId,
 }: {
   id?: string;
   callerNumber: string;
   receiverNumber: string;
   occurredAt: Date;
+  customerInteractionId?: string;
 }) =>
   prisma.callRecord.create({
-    data: { id, callerNumber, receiverNumber, occurredAt },
+    data: { id, callerNumber, receiverNumber, occurredAt, customerInteractionId },
   });
 
 setupIntegrationTestLifecycle();
@@ -277,5 +279,30 @@ describe("call record routes", () => {
     assert.equal(firstPage.body.callRecords[0].id, newest.id);
     assert.deepEqual(secondPage.body.callRecords.map((record: { id: string }) => record.id), [second.id, "a"]);
     assert.equal(typeof firstPage.body.callRecords[0].occurredAt, "string");
+    assert.equal(firstPage.body.callRecords[0].customerInteractionId, null);
+  });
+
+  it("returns the customer interaction ID for a call record", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const customerInteraction = await prisma.customerInteraction.create({
+      data: {
+        interactionType: "PHONE_IN",
+        occurredAt: new Date("2026-07-20T10:00:00.000Z"),
+      },
+    });
+    const callRecord = await createCallRecordRecord({
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-20T10:00:00.000Z"),
+      customerInteractionId: customerInteraction.id,
+    });
+
+    const listResponse = await api.get("/call-records").set("Authorization", `Bearer ${accessToken}`);
+    const getResponse = await api.get(`/call-records/${callRecord.id}`).set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(listResponse.status, 200);
+    assert.equal(listResponse.body.callRecords[0].customerInteractionId, customerInteraction.id);
+    assert.equal(getResponse.status, 200);
+    assert.equal(getResponse.body.callRecord.customerInteractionId, customerInteraction.id);
   });
 });

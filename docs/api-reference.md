@@ -711,7 +711,7 @@ Creates a file directly linked to an event booking. This is the only file-create
 
 ### GET /call-records
 
-Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches.
+Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches. `customerInteractionId` is `null` when no customer interaction is associated with the call.
 
 - Auth: bearer access token required
 - Query params:
@@ -730,7 +730,8 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
       "occurredAt": "2026-04-12T10:00:00.000Z",
       "callerNumber": "9876543210",
       "receiverNumber": "9123456780",
-      "fileId": "uuid"
+      "fileId": "uuid",
+      "customerInteractionId": "uuid"
     }
   ],
   "pageInfo": {
@@ -747,7 +748,7 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
 
 ### GET /call-records/{id}
 
-Returns a call record by id.
+Returns a call record by id. `customerInteractionId` is `null` when no customer interaction is associated with the call.
 
 - Auth: bearer access token required
 - Path params:
@@ -763,7 +764,8 @@ Returns a call record by id.
     "occurredAt": "2026-04-12T10:00:00.000Z",
     "callerNumber": "9876543210",
     "receiverNumber": "9123456780",
-    "fileId": "uuid"
+    "fileId": "uuid",
+    "customerInteractionId": "uuid"
   }
 }
 ```

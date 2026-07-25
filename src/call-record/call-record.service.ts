@@ -25,6 +25,7 @@ const callRecordSelect = {
   callerNumber: true,
   receiverNumber: true,
   fileId: true,
+  customerInteractionId: true,
 } satisfies CallRecordSelect;
 
 type CallRecordRecord = CallRecordGetPayload<{

@@ -1823,7 +1823,7 @@ components:
 
     CallRecord:
       type: object
-      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId]
+      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId, customerInteractionId]
       properties:
         id:
           type: string
@@ -1841,6 +1841,9 @@ components:
         receiverNumber:
           type: string
         fileId:
+          type: string
+          nullable: true
+        customerInteractionId:
           type: string
           nullable: true
 

@@ -43,6 +43,8 @@ export type CallRecordResponse = Omit<CallRecordRecord, "file"> & {
 export type CallRecordListCursor = OccurredAtCursor;
 export type ListCallRecordsInput = CursorPageParams<CallRecordListCursor> & {
   phoneNumber: string | null;
+  fromDate: Date | null;
+  toDate: Date | null;
 };
 export type ListCallRecordsResponse = CursorListResult<CallRecordResponse>;
 
@@ -84,6 +86,8 @@ export const listCallRecords = async ({
   limit,
   cursor,
   phoneNumber,
+  fromDate,
+  toDate,
 }: ListCallRecordsInput): Promise<ListCallRecordsResponse> => {
   const whereConditions: Prisma.CallRecordWhereInput[] = [];
   const cursorWhere = buildOccurredAtDescCursorWhere(cursor);
@@ -102,6 +106,22 @@ export const listCallRecords = async ({
           receiverNumber: phoneNumber,
         },
       ],
+    });
+  }
+
+  if (fromDate !== null) {
+    whereConditions.push({
+      occurredAt: {
+        gte: fromDate,
+      },
+    });
+  }
+
+  if (toDate !== null) {
+    whereConditions.push({
+      occurredAt: {
+        lt: toDate,
+      },
     });
   }
 

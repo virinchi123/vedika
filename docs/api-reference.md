@@ -711,13 +711,15 @@ Creates a file directly linked to an event booking. This is the only file-create
 
 ### GET /call-records
 
-Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches. `customerInteractionId` and `gcsPath` are `null` when no corresponding customer interaction or recording file is associated with the call.
+Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches. Optional `fromDate` and `toDate` filter `occurredAt` as inclusive `Asia/Kolkata` calendar dates. `customerInteractionId` and `gcsPath` are `null` when no corresponding customer interaction or recording file is associated with the call.
 
 - Auth: bearer access token required
 - Query params:
   - `limit?: integer`
   - `cursor?: string`
   - `phoneNumber?: string`
+  - `fromDate?: YYYY-MM-DD` — inclusive occurred-at date in `Asia/Kolkata`
+  - `toDate?: YYYY-MM-DD` — inclusive occurred-at date in `Asia/Kolkata`
 - Success `200`:
 
 ```json
@@ -744,7 +746,7 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
 ```
 
 - Common errors:
-  - `400` invalid `limit`, `cursor`, or `phoneNumber`
+  - `400` invalid `limit`, `cursor`, `phoneNumber`, or date filter; `fromDate` must not be later than `toDate`
   - `401` missing or invalid bearer token
 
 ### GET /call-records/{id}

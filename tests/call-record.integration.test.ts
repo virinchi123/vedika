@@ -285,6 +285,95 @@ describe("call record routes", () => {
     assert.equal(firstPage.body.callRecords[0].gcsPath, null);
   });
 
+  it("filters calls by inclusive Asia/Kolkata occurred-at dates alongside phone number and cursors", async () => {
+    const accessToken = await registerAndAuthenticate();
+    await createCallRecordRecord({
+      id: "before-range",
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-19T18:29:59.999Z"),
+    });
+    await createCallRecordRecord({
+      id: "range-start",
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-19T18:30:00.000Z"),
+    });
+    await createCallRecordRecord({
+      id: "range-middle",
+      callerNumber: "9000000002",
+      receiverNumber: "9222222222",
+      occurredAt: new Date("2026-07-20T12:00:00.000Z"),
+    });
+    await createCallRecordRecord({
+      id: "range-end",
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-20T18:29:59.999Z"),
+    });
+    await createCallRecordRecord({
+      id: "after-range",
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-20T18:30:00.000Z"),
+    });
+
+    const firstPage = await api
+      .get("/call-records")
+      .query({ fromDate: "2026-07-20", toDate: "2026-07-20", limit: "1" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const secondPage = await api
+      .get("/call-records")
+      .query({
+        fromDate: "2026-07-20",
+        toDate: "2026-07-20",
+        limit: "2",
+        cursor: firstPage.body.pageInfo.nextCursor,
+      })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const fromOnly = await api
+      .get("/call-records")
+      .query({ fromDate: "2026-07-21" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const toOnly = await api
+      .get("/call-records")
+      .query({ toDate: "2026-07-19" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const phoneNumber = await api
+      .get("/call-records")
+      .query({ fromDate: "2026-07-20", toDate: "2026-07-20", phoneNumber: "9000000001" })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.deepEqual(firstPage.body.callRecords.map((record: { id: string }) => record.id), ["range-end"]);
+    assert.deepEqual(secondPage.body.callRecords.map((record: { id: string }) => record.id), ["range-middle", "range-start"]);
+    assert.deepEqual(fromOnly.body.callRecords.map((record: { id: string }) => record.id), ["after-range"]);
+    assert.deepEqual(toOnly.body.callRecords.map((record: { id: string }) => record.id), ["before-range"]);
+    assert.deepEqual(phoneNumber.body.callRecords.map((record: { id: string }) => record.id), ["range-end", "range-start"]);
+  });
+
+  it("validates call-record list date filters", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const malformedFromDate = await api
+      .get("/call-records")
+      .query({ fromDate: "2026-7-20" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const malformedToDate = await api
+      .get("/call-records")
+      .query({ toDate: "2026-07-20T00:00:00Z" })
+      .set("Authorization", `Bearer ${accessToken}`);
+    const reversedRange = await api
+      .get("/call-records")
+      .query({ fromDate: "2026-07-21", toDate: "2026-07-20" })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(malformedFromDate.status, 400);
+    assert.equal(malformedFromDate.body.error, "fromDate must be a valid date in YYYY-MM-DD format.");
+    assert.equal(malformedToDate.status, 400);
+    assert.equal(malformedToDate.body.error, "toDate must be a valid date in YYYY-MM-DD format.");
+    assert.equal(reversedRange.status, 400);
+    assert.equal(reversedRange.body.error, "fromDate must be less than or equal to toDate.");
+  });
+
   it("returns the customer interaction ID for a call record", async () => {
     const accessToken = await registerAndAuthenticate();
     const customerInteraction = await prisma.customerInteraction.create({

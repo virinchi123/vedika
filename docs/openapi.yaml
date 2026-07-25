@@ -524,7 +524,7 @@ paths:
       tags: [Call Records]
       operationId: listCallRecords
       summary: List call records
-      description: Returns imported call records in descending occurrence-time order using a stable `occurredAt` plus id cursor. When `phoneNumber` is supplied, it is normalized to a canonical Indian 10-digit form and matched against both `callerNumber` and `receiverNumber`.
+      description: Returns imported call records in descending occurrence-time order using a stable `occurredAt` plus id cursor. When `phoneNumber` is supplied, it is normalized to a canonical Indian 10-digit form and matched against both `callerNumber` and `receiverNumber`. Optional `fromDate` and `toDate` filters apply to `occurredAt`; both are inclusive calendar-date bounds in Asia/Kolkata.
       security:
         - bearerAuth: []
       parameters:
@@ -536,6 +536,20 @@ paths:
           schema:
             type: string
           description: Indian phone number filter matched against caller or receiver after normalization.
+        - name: fromDate
+          in: query
+          required: false
+          description: Lower inclusive occurred-at date bound in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: false
+          description: Upper inclusive occurred-at date bound in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
       responses:
         '200':
           description: Paginated call records

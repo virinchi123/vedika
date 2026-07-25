@@ -8,8 +8,11 @@ import type {
   ListCallRecordsInput,
 } from "./call-record.service.js";
 import {
+  addCalendarDays,
   callRecordTimeZone,
+  callRecordUtcOffsetMilliseconds,
   getCalendarDateInTimeZone,
+  getStartOfCalendarDateAtUtcOffset,
   type CallRecordSyncInput,
   type CalendarDate,
 } from "./call-record-sync.js";
@@ -30,20 +33,20 @@ export const parseCallRecordId = (value: unknown): string => {
   return ensureRequiredString(value, "callRecordId");
 };
 
-const parseDateOnly = (value: unknown): CalendarDate => {
+const parseDateOnly = (value: unknown, fieldName: string): CalendarDate => {
   if (typeof value !== "string") {
-    throw new HttpError(400, "fromDate must be a string.");
+    throw new HttpError(400, `${fieldName} must be a string.`);
   }
 
   if (!value) {
-    throw new HttpError(400, "fromDate is required.");
+    throw new HttpError(400, `${fieldName} is required.`);
   }
 
   const fromDate = value;
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDate);
 
   if (match === null || match[0] !== fromDate) {
-    throw new HttpError(400, "fromDate must be a valid date in YYYY-MM-DD format.");
+    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
   }
 
   const [, yearString, monthString, dayString] = match;
@@ -54,7 +57,7 @@ const parseDateOnly = (value: unknown): CalendarDate => {
     date.getUTCMonth() !== Number(monthString) - 1 ||
     date.getUTCDate() !== Number(dayString)
   ) {
-    throw new HttpError(400, "fromDate must be a valid date in YYYY-MM-DD format.");
+    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
   }
 
   return { year: Number(yearString), month: Number(monthString), day: Number(dayString) };
@@ -71,7 +74,7 @@ const subtractOneCalendarYear = (date: CalendarDate): CalendarDate => {
 
 export const parseCallRecordSyncInput = (value: unknown): CallRecordSyncInput => {
   const payload = ensureObject(value, "body");
-  const fromDate = parseDateOnly(payload.fromDate);
+  const fromDate = parseDateOnly(payload.fromDate, "fromDate");
   const today = getCalendarDateInTimeZone(callRecordTimeZone);
 
   if (compareDate(fromDate, today) > 0) {
@@ -91,8 +94,24 @@ export const parseListCallRecordsInput = (value: unknown): ListCallRecordsInput 
     parseCursor: parseCallRecordListCursor,
   });
 
+  const fromDate = query.fromDate === undefined ? null : parseDateOnly(query.fromDate, "fromDate");
+  const toDate = query.toDate === undefined ? null : parseDateOnly(query.toDate, "toDate");
+
+  if (fromDate !== null && toDate !== null && compareDate(fromDate, toDate) > 0) {
+    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
+  }
+
   return {
     ...pageParams,
     phoneNumber: parseOptionalPhoneNumber(query.phoneNumber, "phoneNumber"),
+    fromDate: fromDate === null
+      ? null
+      : getStartOfCalendarDateAtUtcOffset(fromDate, callRecordUtcOffsetMilliseconds),
+    toDate: toDate === null
+      ? null
+      : getStartOfCalendarDateAtUtcOffset(
+          addCalendarDays(toDate, 1),
+          callRecordUtcOffsetMilliseconds,
+        ),
   };
 };

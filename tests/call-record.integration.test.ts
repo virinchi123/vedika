@@ -84,15 +84,17 @@ const createCallRecordRecord = async ({
   receiverNumber,
   occurredAt,
   customerInteractionId,
+  fileId,
 }: {
   id?: string;
   callerNumber: string;
   receiverNumber: string;
   occurredAt: Date;
   customerInteractionId?: string;
+  fileId?: string;
 }) =>
   prisma.callRecord.create({
-    data: { id, callerNumber, receiverNumber, occurredAt, customerInteractionId },
+    data: { id, callerNumber, receiverNumber, occurredAt, customerInteractionId, fileId },
   });
 
 setupIntegrationTestLifecycle();
@@ -280,6 +282,7 @@ describe("call record routes", () => {
     assert.deepEqual(secondPage.body.callRecords.map((record: { id: string }) => record.id), [second.id, "a"]);
     assert.equal(typeof firstPage.body.callRecords[0].occurredAt, "string");
     assert.equal(firstPage.body.callRecords[0].customerInteractionId, null);
+    assert.equal(firstPage.body.callRecords[0].gcsPath, null);
   });
 
   it("returns the customer interaction ID for a call record", async () => {
@@ -304,5 +307,29 @@ describe("call record routes", () => {
     assert.equal(listResponse.body.callRecords[0].customerInteractionId, customerInteraction.id);
     assert.equal(getResponse.status, 200);
     assert.equal(getResponse.body.callRecord.customerInteractionId, customerInteraction.id);
+  });
+
+  it("returns the GCS path for a call recording", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const file = await prisma.file.create({
+      data: {
+        gcsPath: "call-recordings/incoming/2026/07/20/recording.mp3",
+        extension: "mp3",
+      },
+    });
+    const callRecord = await createCallRecordRecord({
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-20T10:00:00.000Z"),
+      fileId: file.id,
+    });
+
+    const listResponse = await api.get("/call-records").set("Authorization", `Bearer ${accessToken}`);
+    const getResponse = await api.get(`/call-records/${callRecord.id}`).set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(listResponse.status, 200);
+    assert.equal(listResponse.body.callRecords[0].gcsPath, file.gcsPath);
+    assert.equal(getResponse.status, 200);
+    assert.equal(getResponse.body.callRecord.gcsPath, file.gcsPath);
   });
 });

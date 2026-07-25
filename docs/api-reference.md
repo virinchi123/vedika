@@ -711,7 +711,7 @@ Creates a file directly linked to an event booking. This is the only file-create
 
 ### GET /call-records
 
-Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches. `customerInteractionId` is `null` when no customer interaction is associated with the call.
+Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagination. If `phoneNumber` is supplied, the API normalizes it to a canonical Indian 10-digit form and returns records whose `callerNumber` or `receiverNumber` matches. `customerInteractionId` and `gcsPath` are `null` when no corresponding customer interaction or recording file is associated with the call.
 
 - Auth: bearer access token required
 - Query params:
@@ -731,7 +731,8 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
       "callerNumber": "9876543210",
       "receiverNumber": "9123456780",
       "fileId": "uuid",
-      "customerInteractionId": "uuid"
+      "customerInteractionId": "uuid",
+      "gcsPath": "call-recordings/incoming/2026/04/12/recording.mp3"
     }
   ],
   "pageInfo": {
@@ -748,7 +749,7 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
 
 ### GET /call-records/{id}
 
-Returns a call record by id. `customerInteractionId` is `null` when no customer interaction is associated with the call.
+Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` when no corresponding customer interaction or recording file is associated with the call.
 
 - Auth: bearer access token required
 - Path params:
@@ -765,7 +766,8 @@ Returns a call record by id. `customerInteractionId` is `null` when no customer 
     "callerNumber": "9876543210",
     "receiverNumber": "9123456780",
     "fileId": "uuid",
-    "customerInteractionId": "uuid"
+    "customerInteractionId": "uuid",
+    "gcsPath": "call-recordings/incoming/2026/04/12/recording.mp3"
   }
 }
 ```

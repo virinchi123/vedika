@@ -1823,7 +1823,7 @@ components:
 
     CallRecord:
       type: object
-      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId, customerInteractionId]
+      required: [id, createdAt, updatedAt, occurredAt, callerNumber, receiverNumber, fileId, customerInteractionId, gcsPath]
       properties:
         id:
           type: string
@@ -1844,6 +1844,9 @@ components:
           type: string
           nullable: true
         customerInteractionId:
+          type: string
+          nullable: true
+        gcsPath:
           type: string
           nullable: true
 

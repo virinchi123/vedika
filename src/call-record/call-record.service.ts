@@ -26,13 +26,20 @@ const callRecordSelect = {
   receiverNumber: true,
   fileId: true,
   customerInteractionId: true,
+  file: {
+    select: {
+      gcsPath: true,
+    },
+  },
 } satisfies CallRecordSelect;
 
 type CallRecordRecord = CallRecordGetPayload<{
   select: typeof callRecordSelect;
 }>;
 
-export type CallRecordResponse = CallRecordRecord;
+export type CallRecordResponse = Omit<CallRecordRecord, "file"> & {
+  gcsPath: string | null;
+};
 export type CallRecordListCursor = OccurredAtCursor;
 export type ListCallRecordsInput = CursorPageParams<CallRecordListCursor> & {
   phoneNumber: string | null;
@@ -41,6 +48,11 @@ export type ListCallRecordsResponse = CursorListResult<CallRecordResponse>;
 
 const callRecordNotFoundError = () => new HttpError(404, "Call record not found.");
 let callRecordStorage: CallRecordStorage = new GoogleCloudCallRecordStorage();
+
+const toCallRecordResponse = ({ file, ...callRecord }: CallRecordRecord): CallRecordResponse => ({
+  ...callRecord,
+  gcsPath: file?.gcsPath ?? null,
+});
 
 export const setCallRecordStorageForTesting = (storage: CallRecordStorage): void => {
   callRecordStorage = storage;
@@ -65,7 +77,7 @@ export const getCallRecordById = async (id: string): Promise<CallRecordResponse>
     throw callRecordNotFoundError();
   }
 
-  return callRecord;
+  return toCallRecordResponse(callRecord);
 };
 
 export const listCallRecords = async ({
@@ -108,7 +120,7 @@ export const listCallRecords = async ({
   });
 
   return buildCursorPage({
-    items: callRecords,
+    items: callRecords.map(toCallRecordResponse),
     limit,
     getCursor: getOccurredAtCursor,
   });

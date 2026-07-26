@@ -780,7 +780,7 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 
 ### POST /call-records/sync
 
-Synchronously imports Firebase call-recording metadata from the configured bucket. The backend lists object metadata only; it does not download audio. `fromDate` is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged.
+Synchronously imports Firebase call-recording metadata from the configured bucket. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` customer interaction with the same `occurredAt`, and the call record. `fromDate` is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
 
 - Auth: bearer access token required
 - Request body:
@@ -1330,7 +1330,7 @@ Deletes an event booking by id. Linked `Service` rows are deleted automatically.
 
 ### GET /customer-interactions
 
-Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records.
+Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present.
 
 - Auth: bearer access token required
 - Query params:
@@ -1351,6 +1351,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
       "interactionType": "PHONE_IN",
       "occurredAt": "2026-04-19T11:15:00.000Z",
       "ignored": false,
+      "gcsPath": null,
       "voiceNoteId": null,
       "eventBookingIds": [
         "uuid"
@@ -1372,7 +1373,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 
 ### GET /customer-interactions/{id}
 
-Returns one customer interaction by id.
+Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present.
 
 - Auth: bearer access token required
 - Path params:
@@ -1388,6 +1389,7 @@ Returns one customer interaction by id.
     "interactionType": "MISSED_CALL",
     "occurredAt": "2026-04-22T08:00:00.000Z",
     "ignored": false,
+    "gcsPath": null,
     "voiceNoteId": "uuid",
     "eventBookingIds": [
       "uuid"
@@ -1428,6 +1430,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignored": false,
+    "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -1471,6 +1474,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "interactionType": "MISSED_CALL",
     "occurredAt": "2026-04-21T09:00:00.000Z",
     "ignored": false,
+    "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -1524,6 +1528,7 @@ Associates one or more event bookings with an existing interaction. Unlike `PUT`
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignored": false,
+    "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -1563,6 +1568,7 @@ Toggles the ignored state on a customer interaction. This route only updates the
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignored": true,
+    "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": []
   }

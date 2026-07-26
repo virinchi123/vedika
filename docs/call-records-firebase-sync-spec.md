@@ -6,7 +6,7 @@ Introduce a synchronous, authenticated backend import that discovers call-record
 
 The backend is a metadata importer only. It lists Cloud Storage objects and reads their object metadata; it **must never download, decode, transcode, or otherwise inspect audio bytes**.
 
-This specification is intentionally limited to first-party call recording import. It does not infer or create customer interactions, event bookings, voice notes, or any customer association.
+This specification is intentionally limited to first-party call recording import. It creates one linked `PHONE_IN` customer interaction for each newly imported recording, but does not infer event bookings, voice notes, or any other customer association.
 
 ## Scope and non-goals
 
@@ -15,7 +15,7 @@ This specification is intentionally limited to first-party call recording import
 - A `POST /call-records/sync` endpoint.
 - Scanning Firebase Storage objects from a date through the current day.
 - Validating an agreed object-path convention.
-- Atomically creating a `File` and a `CallRecord` for each newly discovered object.
+- Atomically creating a `File`, a `PHONE_IN` `CustomerInteraction`, and a linked `CallRecord` for each newly discovered object.
 - Safe repeat and concurrent execution through deterministic primary keys and database constraints.
 - Read-only CallRecord APIs that expose imported calls ordered by their occurrence time.
 
@@ -25,7 +25,7 @@ This specification is intentionally limited to first-party call recording import
 - Downloading or serving audio bytes from the backend.
 - Reconciling objects deleted from Firebase after import; importing is append-only.
 - Updating/replacing an uploaded object. The uploader promises that completed objects are immutable.
-- Automatic association of calls with `CustomerInteraction`, `EventBooking`, or a customer. Those links will be made manually in a future feature.
+- Automatic association of calls with an `EventBooking` or a customer. Those links will be made manually in a future feature.
 - Device/user scopes in storage paths. The initial setup has one uploader, and all devices would use the same global convention if more are introduced.
 - An asynchronous job/status API. This is a synchronous V1; a job-based design may be added later.
 
@@ -80,7 +80,8 @@ Change the model so imported calls have a caller-supplied primary key and an exp
 - Add `occurredAt DateTime` and index it for chronological listing.
 - Keep `createdAt` and `updatedAt` as database audit timestamps. They represent import/row lifecycle time, not call occurrence time.
 - Keep `fileId` as the imported File reference.
-- Keep the existing optional `customerInteractionId` schema relation, but do not populate or expose a new association workflow as part of this work.
+- Require `customerInteractionId` to be unique, forming a one-to-one optional relation with `CustomerInteraction`.
+- For every newly imported record, create a distinct linked `PHONE_IN` interaction with `occurredAt` equal to the recording's `timeCreated`, `ignored: false`, and no event-booking links.
 
 There are no existing CallRecord rows, so no legacy backfill is needed.
 
@@ -98,7 +99,7 @@ For each imported object, create a normal `File` row:
 
 ### Migration requirements
 
-Create a Prisma migration and regenerate the client. The migration changes `CallRecord.id` generation behavior and adds the non-null `occurredAt` column plus its index. Because no CallRecord data exists, the non-null column needs no historical data migration.
+Create a Prisma migration and regenerate the client. The migration changes `CallRecord.id` generation behavior, adds the non-null `occurredAt` column plus its index, and makes `customerInteractionId` unique. Existing data must not contain duplicate non-null `customerInteractionId` values.
 
 ## API contract
 
@@ -134,7 +135,7 @@ The endpoint returns `200` only after its synchronous scan finishes. Response bo
 }
 ```
 
-The response deliberately includes counts only. It must not include object paths, phone numbers, skip reasons, or a list of created records. Per-object details are available in server logs.
+The response deliberately includes counts only. It must not include object paths, phone numbers, skip reasons, or a list of created records. Per-object details are available in server logs. A per-object persistence failure rolls back that object's transaction, is logged, and counts as `skipped`; the scan continues with later objects.
 
 Count invariant:
 

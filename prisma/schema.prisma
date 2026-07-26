@@ -84,7 +84,7 @@ model CallRecord {
   customerInteraction   CustomerInteraction? @relation(fields: [customerInteractionId], references: [id], onDelete: SetNull)
 
   @@index([fileId])
-  @@index([customerInteractionId])
+  @@unique([customerInteractionId])
   @@index([occurredAt])
 }
 
@@ -195,7 +195,7 @@ model CustomerInteraction {
   interactionType CustomerInteractionType
   occurredAt      DateTime
   ignored         Boolean                 @default(false)
-  callRecords     CallRecord[]
+  callRecord      CallRecord?
   eventBookings   EventBooking[]
   followups       Followup[]
   voiceNote       VoiceNote?

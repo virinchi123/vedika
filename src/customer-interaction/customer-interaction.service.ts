@@ -29,6 +29,15 @@ const customerInteractionSelect = {
       id: true,
     },
   },
+  callRecord: {
+    select: {
+      file: {
+        select: {
+          gcsPath: true,
+        },
+      },
+    },
+  },
   eventBookings: {
     select: {
       id: true,
@@ -89,9 +98,10 @@ export type CustomerInteractionEventBookingAssociationInput = {
 
 export type CustomerInteractionResponse = Omit<
   CustomerInteractionRecord,
-  "eventBookings" | "voiceNote"
+  "callRecord" | "eventBookings" | "voiceNote"
 > & {
   eventBookingIds: string[];
+  gcsPath: string | null;
   voiceNoteId: string | null;
 };
 
@@ -141,11 +151,12 @@ const throwFileConflictError = (error: unknown): never => {
 const serializeCustomerInteraction = (
   customerInteraction: CustomerInteractionRecord,
 ): CustomerInteractionResponse => {
-  const { eventBookings, voiceNote, ...customerInteractionData } = customerInteraction;
+  const { callRecord, eventBookings, voiceNote, ...customerInteractionData } = customerInteraction;
 
   return {
     ...customerInteractionData,
     eventBookingIds: eventBookings.map((eventBooking) => eventBooking.id),
+    gcsPath: callRecord?.file?.gcsPath ?? null,
     voiceNoteId: voiceNote?.id ?? null,
   };
 };

@@ -231,6 +231,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       "2026-04-22T08:00:00.000Z",
     );
     assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.gcsPath, null);
     assert.equal(response.body.customerInteraction.voiceNoteId, voiceNote.id);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
       firstEventBooking.id,
@@ -263,6 +264,21 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       interactionType: CustomerInteractionType.MISSED_CALL,
       createdAt: "2026-04-12T10:00:00.000Z",
     });
+    const callRecording = await createFileRecord({
+      gcsPath: "call-recordings/incoming/2026/04/12/recording.mp3",
+      extension: "mp3",
+      originalName: "recording.mp3",
+    });
+    await prisma.callRecord.create({
+      data: {
+        id: crypto.randomUUID(),
+        callerNumber: "9000000001",
+        receiverNumber: "9111111111",
+        occurredAt: new Date("2026-04-12T10:00:00.000Z"),
+        customerInteractionId: newestCustomerInteraction.id,
+        fileId: callRecording.id,
+      },
+    });
 
     const response = await api
       .get("/customer-interactions")
@@ -285,8 +301,10 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.pageInfo.hasNextPage, true);
     assert.ok(typeof response.body.pageInfo.nextCursor === "string");
     assert.equal(response.body.customerInteractions[0].ignored, false);
+    assert.equal(response.body.customerInteractions[0].gcsPath, callRecording.gcsPath);
     assert.equal(response.body.customerInteractions[0].voiceNoteId, null);
     assert.deepEqual(response.body.customerInteractions[0].eventBookingIds, []);
+    assert.equal(response.body.customerInteractions[1].gcsPath, null);
   });
 
   it("lists the next page when a cursor is provided", async () => {

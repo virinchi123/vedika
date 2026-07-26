@@ -149,7 +149,7 @@ describe("call record routes", () => {
     assert.equal(old.status, 400);
   });
 
-  it("imports valid objects atomically and normalizes extensions", async () => {
+  it("imports a linked phone interaction atomically and normalizes extensions", async () => {
     const accessToken = await registerAndAuthenticate();
     const today = getCalendarDateInTimeZone(callRecordTimeZone);
     const object = createImportedObject({ date: today, callId: "opaque_call_42", extension: "WAV" });
@@ -163,13 +163,27 @@ describe("call record routes", () => {
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { scanned: 1, created: 1, alreadyImported: 0, skipped: 0 });
 
-    const record = await prisma.callRecord.findUnique({ where: { id: "opaque_call_42" }, include: { file: true } });
+    const record = await prisma.callRecord.findUnique({
+      where: { id: "opaque_call_42" },
+      include: {
+        file: true,
+        customerInteraction: {
+          include: {
+            eventBookings: true,
+          },
+        },
+      },
+    });
     assert.ok(record);
     assert.equal(record.occurredAt.toISOString(), object.timeCreated!.toISOString());
     assert.equal(record.file?.gcsPath, object.path);
     assert.equal(record.file?.originalName, object.path.slice(object.path.lastIndexOf("/") + 1));
     assert.equal(record.file?.extension, "wav");
     assert.equal(record.file?.eventBookingId, null);
+    assert.equal(record.customerInteraction?.interactionType, "PHONE_IN");
+    assert.equal(record.customerInteraction?.occurredAt.toISOString(), object.timeCreated!.toISOString());
+    assert.equal(record.customerInteraction?.ignored, false);
+    assert.deepEqual(record.customerInteraction?.eventBookings, []);
   });
 
   it("skips object paths with trailing text", async () => {
@@ -221,6 +235,7 @@ describe("call record routes", () => {
 
     assert.deepEqual(first.body, { scanned: 4, created: 1, alreadyImported: 0, skipped: 3 });
     assert.deepEqual(second.body, { scanned: 4, created: 0, alreadyImported: 1, skipped: 3 });
+    assert.equal(await prisma.customerInteraction.count(), 1);
   });
 
   it("skips source-id and File-only collisions without mutation", async () => {
@@ -396,6 +411,35 @@ describe("call record routes", () => {
     assert.equal(listResponse.body.callRecords[0].customerInteractionId, customerInteraction.id);
     assert.equal(getResponse.status, 200);
     assert.equal(getResponse.body.callRecord.customerInteractionId, customerInteraction.id);
+  });
+
+  it("allows only one call record per customer interaction", async () => {
+    const customerInteraction = await prisma.customerInteraction.create({
+      data: {
+        interactionType: "PHONE_IN",
+        occurredAt: new Date("2026-07-20T10:00:00.000Z"),
+      },
+    });
+    const firstCallRecord = await createCallRecordRecord({
+      callerNumber: "9000000001",
+      receiverNumber: "9111111111",
+      occurredAt: new Date("2026-07-20T10:00:00.000Z"),
+      customerInteractionId: customerInteraction.id,
+    });
+
+    await assert.rejects(
+      createCallRecordRecord({
+        callerNumber: "9000000002",
+        receiverNumber: "9222222222",
+        occurredAt: new Date("2026-07-20T10:01:00.000Z"),
+        customerInteractionId: customerInteraction.id,
+      }),
+    );
+
+    assert.equal(
+      (await prisma.callRecord.findUnique({ where: { id: firstCallRecord.id } }))?.customerInteractionId,
+      customerInteraction.id,
+    );
   });
 
   it("returns the GCS path for a call recording", async () => {

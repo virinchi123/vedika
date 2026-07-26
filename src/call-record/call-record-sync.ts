@@ -1,4 +1,5 @@
 import { Prisma } from "../generated/prisma/client.js";
+import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import { prisma } from "../lib/prisma.js";
 import type { CallRecordStorage, CallRecordingObject } from "./call-record-storage.js";
@@ -180,6 +181,14 @@ const importObject = async (object: CallRecordingObject, parsed: ParsedCallRecor
 
   try {
     await prisma.$transaction(async (transaction) => {
+      const customerInteraction = await transaction.customerInteraction.create({
+        data: {
+          interactionType: CustomerInteractionType.PHONE_IN,
+          occurredAt,
+        },
+        select: { id: true },
+      });
+
       const file = await transaction.file.create({
         data: {
           gcsPath: path,
@@ -196,6 +205,7 @@ const importObject = async (object: CallRecordingObject, parsed: ParsedCallRecor
           callerNumber: parsed.callerNumber,
           receiverNumber: parsed.receiverNumber,
           fileId: file.id,
+          customerInteractionId: customerInteraction.id,
           occurredAt,
         },
       });
@@ -267,7 +277,15 @@ export const syncCallRecords = async (
             continue;
           }
 
-          const classification = await importObject(object, parsed);
+          let classification: Exclude<Classification, "create"> | "created";
+          try {
+            classification = await importObject(object, parsed);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : "persistence failure";
+            logSkippedObject(object.path ?? "<missing object name>", reason);
+            result.skipped += 1;
+            continue;
+          }
 
           if (classification === "created") {
             result.created += 1;

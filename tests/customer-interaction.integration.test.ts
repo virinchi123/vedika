@@ -101,7 +101,7 @@ const buildIgnoreCustomerInteractionPayload = (
   ignored,
 });
 
-const buildAssociateEventBookingsPayload = (
+const buildReplaceEventBookingsPayload = (
   eventBookingIds: string[] | unknown = [],
 ) => ({
   eventBookingIds,
@@ -1327,7 +1327,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     );
   });
 
-  it("associates one event booking with a customer interaction", async () => {
+  it("replaces event bookings with one booking", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createEventBookingReferences();
     const eventBooking = await createEventBookingRecord(references);
@@ -1336,7 +1336,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([eventBooking.id]));
+      .send(buildReplaceEventBookingsPayload([eventBooking.id]));
 
     assert.equal(response.status, 200);
     assert.equal(response.body.customerInteraction.id, existingCustomerInteraction.id);
@@ -1344,7 +1344,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.customerInteraction.ignored, false);
   });
 
-  it("associates multiple event bookings with a customer interaction", async () => {
+  it("replaces event bookings with multiple bookings", async () => {
     const accessToken = await registerAndAuthenticate();
     const firstReferences = await createEventBookingReferences();
     const secondReferences = await createEventBookingReferences();
@@ -1355,7 +1355,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([secondEventBooking.id, firstEventBooking.id]));
+      .send(buildReplaceEventBookingsPayload([secondEventBooking.id, firstEventBooking.id]));
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
@@ -1364,7 +1364,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ].sort());
   });
 
-  it("preserves existing event booking links when associating more", async () => {
+  it("replaces existing event booking links", async () => {
     const accessToken = await registerAndAuthenticate();
     const originalReferences = await createEventBookingReferences();
     const additionalReferences = await createEventBookingReferences();
@@ -1377,16 +1377,41 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([additionalEventBooking.id]));
+      .send(buildReplaceEventBookingsPayload([additionalEventBooking.id]));
 
     assert.equal(response.status, 200);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      additionalEventBooking.id,
-      originalEventBooking.id,
-    ].sort());
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [additionalEventBooking.id]);
   });
 
-  it("deduplicates event booking ids when associating bookings", async () => {
+  it("removes all event booking links when replacing with an empty array", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createEventBookingReferences();
+    const eventBooking = await createEventBookingRecord(references);
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      eventBookingIds: [eventBooking.id],
+    });
+
+    const response = await api
+      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(buildReplaceEventBookingsPayload([]));
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, []);
+
+    const storedEventBooking = await prisma.eventBooking.findUnique({
+      where: {
+        id: eventBooking.id,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    assert.deepEqual(storedEventBooking, { id: eventBooking.id });
+  });
+
+  it("deduplicates event booking ids when replacing bookings", async () => {
     const accessToken = await registerAndAuthenticate();
     const firstReferences = await createEventBookingReferences();
     const secondReferences = await createEventBookingReferences();
@@ -1398,7 +1423,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
       .send(
-        buildAssociateEventBookingsPayload([
+        buildReplaceEventBookingsPayload([
           firstEventBooking.id,
           firstEventBooking.id,
           secondEventBooking.id,
@@ -1412,20 +1437,20 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ].sort());
   });
 
-  it("is idempotent when associating already linked event bookings", async () => {
+  it("is idempotent when replacing with the current event bookings", async () => {
     const accessToken = await registerAndAuthenticate();
     const firstReferences = await createEventBookingReferences();
     const secondReferences = await createEventBookingReferences();
     const firstEventBooking = await createEventBookingRecord(firstReferences);
     const secondEventBooking = await createEventBookingRecord(secondReferences);
     const existingCustomerInteraction = await createCustomerInteractionRecord({
-      eventBookingIds: [firstEventBooking.id],
+      eventBookingIds: [firstEventBooking.id, secondEventBooking.id],
     });
 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([firstEventBooking.id, secondEventBooking.id]));
+      .send(buildReplaceEventBookingsPayload([firstEventBooking.id, secondEventBooking.id]));
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
@@ -1497,7 +1522,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.error, "Customer interaction not found.");
   });
 
-  it("returns not found when associating event bookings for an unknown customer interaction", async () => {
+  it("returns not found when replacing event bookings for an unknown customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createEventBookingReferences();
     const eventBooking = await createEventBookingRecord(references);
@@ -1505,7 +1530,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     const response = await api
       .patch(`/customer-interactions/${crypto.randomUUID()}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([eventBooking.id]));
+      .send(buildReplaceEventBookingsPayload([eventBooking.id]));
 
     assert.equal(response.status, 404);
     assert.equal(response.body.error, "Customer interaction not found.");
@@ -1537,7 +1562,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.error, "ignored must be a boolean.");
   });
 
-  it("rejects association requests without eventBookingIds", async () => {
+  it("rejects replacement requests without eventBookingIds", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord();
 
@@ -1550,27 +1575,27 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.error, "eventBookingIds must be an array.");
   });
 
-  it("rejects association requests with a non-array eventBookingIds value", async () => {
+  it("rejects replacement requests with a non-array eventBookingIds value", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord();
 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload("not-an-array"));
+      .send(buildReplaceEventBookingsPayload("not-an-array"));
 
     assert.equal(response.status, 400);
     assert.equal(response.body.error, "eventBookingIds must be an array.");
   });
 
-  it("rejects association requests with invalid event booking ids", async () => {
+  it("rejects replacement requests with invalid event booking ids", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord();
 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([null]));
+      .send(buildReplaceEventBookingsPayload([null]));
 
     assert.equal(response.status, 400);
     assert.equal(response.body.error, "eventBookingIds[0] is required.");
@@ -1610,25 +1635,44 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.error, "Event booking not found.");
   });
 
-  it("returns not found when associating an unknown event booking id", async () => {
+  it("does not replace links when an event booking id is unknown", async () => {
     const accessToken = await registerAndAuthenticate();
-    const existingCustomerInteraction = await createCustomerInteractionRecord();
+    const references = await createEventBookingReferences();
+    const eventBooking = await createEventBookingRecord(references);
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      eventBookingIds: [eventBooking.id],
+    });
 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
       .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildAssociateEventBookingsPayload([crypto.randomUUID()]));
+      .send(buildReplaceEventBookingsPayload([crypto.randomUUID()]));
 
     assert.equal(response.status, 404);
     assert.equal(response.body.error, "Event booking not found.");
+
+    const storedCustomerInteraction = await prisma.customerInteraction.findUniqueOrThrow({
+      where: {
+        id: existingCustomerInteraction.id,
+      },
+      select: {
+        eventBookings: {
+          select: {
+            id: true,
+          },
+        },
+      },
+    });
+
+    assert.deepEqual(storedCustomerInteraction.eventBookings, [{ id: eventBooking.id }]);
   });
 
-  it("requires authentication when associating event bookings", async () => {
+  it("requires authentication when replacing event bookings", async () => {
     const existingCustomerInteraction = await createCustomerInteractionRecord();
 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
-      .send(buildAssociateEventBookingsPayload([]));
+      .send(buildReplaceEventBookingsPayload([]));
 
     assert.equal(response.status, 401);
   });

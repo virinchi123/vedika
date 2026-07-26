@@ -92,7 +92,7 @@ export type CustomerInteractionIgnoreInput = {
   ignored: boolean;
 };
 
-export type CustomerInteractionEventBookingAssociationInput = {
+export type CustomerInteractionEventBookingReplacementInput = {
   eventBookingIds: string[];
 };
 
@@ -499,9 +499,9 @@ export const updateCustomerInteractionIgnored = async (
   }
 };
 
-export const associateCustomerInteractionEventBookings = async (
+export const replaceCustomerInteractionEventBookings = async (
   id: string,
-  data: CustomerInteractionEventBookingAssociationInput,
+  data: CustomerInteractionEventBookingReplacementInput,
 ): Promise<CustomerInteractionResponse> => {
   const existingCustomerInteraction = await prisma.customerInteraction.findUnique({
     where: {
@@ -525,7 +525,7 @@ export const associateCustomerInteractionEventBookings = async (
       },
       data: {
         eventBookings: {
-          connect: data.eventBookingIds.map((eventBookingId) => ({ id: eventBookingId })),
+          set: data.eventBookingIds.map((eventBookingId) => ({ id: eventBookingId })),
         },
       },
       select: customerInteractionSelect,

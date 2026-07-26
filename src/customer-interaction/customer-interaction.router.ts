@@ -1,7 +1,7 @@
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import {
-  associateCustomerInteractionEventBookings,
+  replaceCustomerInteractionEventBookings,
   createCustomerInteraction,
   deleteCustomerInteraction,
   getCustomerInteractionById,
@@ -10,7 +10,7 @@ import {
   updateCustomerInteraction,
 } from "./customer-interaction.service.js";
 import {
-  parseAssociateCustomerInteractionEventBookingsInput,
+  parseReplaceCustomerInteractionEventBookingsInput,
   parseCreateCustomerInteractionInput,
   parseCustomerInteractionId,
   parseIgnoreCustomerInteractionInput,
@@ -49,9 +49,9 @@ export const customerInteractionRouter = createCrudRouter({
 customerInteractionRouter.patch(
   "/:id/event-bookings",
   asyncHandler(async (request, response) => {
-    const customerInteraction = await associateCustomerInteractionEventBookings(
+    const customerInteraction = await replaceCustomerInteractionEventBookings(
       parseCustomerInteractionId(request.params.id),
-      parseAssociateCustomerInteractionEventBookingsInput(request.body),
+      parseReplaceCustomerInteractionEventBookingsInput(request.body),
     );
 
     response.status(200).json({

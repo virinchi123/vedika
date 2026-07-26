@@ -1502,7 +1502,7 @@ Deletes a customer interaction by id.
 
 ### PATCH /customer-interactions/{id}/event-bookings
 
-Associates one or more event bookings with an existing interaction. Unlike `PUT`, this route appends links, preserves existing links, and deduplicates repeated ids.
+Replaces the event bookings associated with an existing interaction. The supplied ids are the complete link set; send an empty array to remove all event-booking links. Repeated ids are deduplicated.
 
 - Auth: bearer access token required
 - Path params:

@@ -8,7 +8,7 @@ import {
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
 import type {
   CreateCustomerInteractionInput,
-  CustomerInteractionEventBookingAssociationInput,
+  CustomerInteractionEventBookingReplacementInput,
   CustomerInteractionIgnoreInput,
   CustomerInteractionListCursor,
   ListCustomerInteractionsInput,
@@ -369,9 +369,9 @@ export const parseIgnoreCustomerInteractionInput = (
   };
 };
 
-export const parseAssociateCustomerInteractionEventBookingsInput = (
+export const parseReplaceCustomerInteractionEventBookingsInput = (
   value: unknown,
-): CustomerInteractionEventBookingAssociationInput => {
+): CustomerInteractionEventBookingReplacementInput => {
   const payload = ensureObject(value, "body");
 
   return {

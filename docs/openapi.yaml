@@ -1227,13 +1227,12 @@ paths:
   /customer-interactions/{id}/event-bookings:
     patch:
       tags: [Customer Interactions]
-      operationId: associateCustomerInteractionEventBookings
-      summary: Append event-booking links
+      operationId: replaceCustomerInteractionEventBookings
+      summary: Replace event-booking links
       description: |
-        Associates one or more event bookings with an existing customer interaction.
+        Replaces the event bookings associated with an existing customer interaction.
 
-        Unlike `PUT /customer-interactions/{id}`, this route appends links, preserves existing links, and deduplicates
-        repeated ids.
+        Send an empty array to remove every event-booking link. Repeated ids are deduplicated.
       security:
         - bearerAuth: []
       parameters:
@@ -2410,7 +2409,7 @@ components:
       properties:
         eventBookingIds:
           type: array
-          description: Event-booking ids to append. Existing links are preserved and duplicates are ignored.
+          description: Complete replacement set of event-booking ids. Send an empty array to remove all links; duplicates are ignored.
           items:
             type: string
             minLength: 1

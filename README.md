@@ -128,3 +128,7 @@ Apply committed migrations in deployment environments:
 ```bash
 yarn prisma:migrate:deploy
 ```
+
+## Deployment Docs
+
+- [`docs/deploy-cloud-run-e2-micro.md`](/Users/raokrishnavirinchi/dev/vedika/docs/deploy-cloud-run-e2-micro.md:1)

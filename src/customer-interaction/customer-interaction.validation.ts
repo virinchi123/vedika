@@ -40,7 +40,7 @@ const parseInteractionType = (value: unknown): CustomerInteractionType => {
   if (typeof value !== "string") {
     throw new HttpError(
       400,
-      "interactionType must be one of WALK_IN, PHONE_IN, MISSED_CALL.",
+      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
     );
   }
 
@@ -53,7 +53,7 @@ const parseInteractionType = (value: unknown): CustomerInteractionType => {
   ) {
     throw new HttpError(
       400,
-      "interactionType must be one of WALK_IN, PHONE_IN, MISSED_CALL.",
+      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
     );
   }
 

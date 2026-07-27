@@ -14,8 +14,14 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
-import { GoogleCloudCallRecordStorage, type CallRecordStorage } from "./call-record-storage.js";
-import { syncCallRecords, type CallRecordSyncInput, type CallRecordSyncResult } from "./call-record-sync.js";
+import { GoogleCloudCallRecordStorage, type CallRecordStorage, type CallRecordingObject } from "./call-record-storage.js";
+import {
+  importFinalizedCallRecording,
+  syncCallRecords,
+  type CallRecordSyncInput,
+  type CallRecordSyncResult,
+  type FinalizedCallRecordImportOutcome,
+} from "./call-record-sync.js";
 
 const callRecordSelect = {
   id: true,
@@ -66,6 +72,10 @@ export const resetCallRecordStorageForTesting = (): void => {
 
 export const syncImportedCallRecords = (input: CallRecordSyncInput): Promise<CallRecordSyncResult> =>
   syncCallRecords(input, callRecordStorage);
+
+export const importFinalizedCallRecord = (
+  object: CallRecordingObject,
+): Promise<FinalizedCallRecordImportOutcome> => importFinalizedCallRecording(object);
 
 export const getCallRecordById = async (id: string): Promise<CallRecordResponse> => {
   const callRecord = await prisma.callRecord.findUnique({

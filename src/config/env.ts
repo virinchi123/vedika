@@ -87,4 +87,8 @@ export const runtimeConfig = {
     rateLimitWindowMs: parseNumber(process.env.AUTH_RATE_LIMIT_WINDOW_MS, 60_000),
     rateLimitMaxRequests: parseNumber(process.env.AUTH_RATE_LIMIT_MAX_REQUESTS, 10),
   },
+  callRecordEvents: {
+    audience: process.env.CALL_RECORD_EVENTARC_AUDIENCE ?? null,
+    serviceAccountEmail: process.env.CALL_RECORD_EVENTARC_SERVICE_ACCOUNT_EMAIL ?? null,
+  },
 } as const;

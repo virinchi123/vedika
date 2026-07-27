@@ -11,7 +11,7 @@
     "prebuild": "yarn prisma:generate",
     "build": "tsc -p tsconfig.json",
     "gcp-build": "yarn build",
-    "start": "node dist/server.js",
+    "start": "CALL_RECORD_EVENTARC_AUDIENCE=http://localhost:3000/call-records/events/storage-finalized CALL_RECORD_EVENTARC_SERVICE_ACCOUNT_EMAIL=eventarc-call-records@vedika-494214.iam.gserviceaccount.com node dist/server.js",
     "pretypecheck": "yarn prisma:generate",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "yarn prisma:generate && yarn prisma:migrate:test",

@@ -13,12 +13,12 @@ export interface CallRecordStorage {
   listObjects(prefix: string): AsyncIterable<CallRecordingObject>;
 }
 
-const bucketName = "vedika-494214.firebasestorage.app";
+export const callRecordBucketName = "vedika-494214.firebasestorage.app";
 
 /** Cloud Storage implementation used by the application runtime. */
 export class GoogleCloudCallRecordStorage implements CallRecordStorage {
   async *listObjects(prefix: string): AsyncIterable<CallRecordingObject> {
-    const bucket = new Storage().bucket(bucketName);
+    const bucket = new Storage().bucket(callRecordBucketName);
     let pageToken: string | undefined;
 
     do {

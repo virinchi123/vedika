@@ -16,7 +16,9 @@ export const prisma: PrismaClient =
     adapter: new PrismaPg({
       connectionString: databaseConfig.connectionUrl,
     }),
-    log: appConfig.nodeEnv === "development" ? ["query", "warn", "error"] : ["error"],
+    // Production errors are logged by sanitized application boundaries. Prisma's
+    // raw error renderer can include query arguments and object-derived values.
+    log: appConfig.nodeEnv === "development" ? ["query", "warn", "error"] : [],
   });
 
 if (appConfig.nodeEnv !== "production") {

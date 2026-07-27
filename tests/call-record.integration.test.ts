@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { after, afterEach, describe, it } from "node:test";
+import { generateKeyPair, SignJWT, jwtVerify } from "jose";
 
 import { prisma } from "../src/lib/prisma.js";
 import {
+  resetCallRecordEventarcAuthForTesting,
+  setCallRecordEventarcAuthForTesting,
+} from "../src/call-record/call-record-event-auth.middleware.js";
+import {
+  importFinalizedCallRecord,
   resetCallRecordStorageForTesting,
   setCallRecordStorageForTesting,
 } from "../src/call-record/call-record.service.js";
-import type { CallRecordStorage, CallRecordingObject } from "../src/call-record/call-record-storage.js";
+import {
+  callRecordBucketName,
+  type CallRecordStorage,
+  type CallRecordingObject,
+} from "../src/call-record/call-record-storage.js";
 import {
   callRecordTimeZone,
   callRecordUtcOffsetMilliseconds,
@@ -40,6 +50,7 @@ class FailingCallRecordStorage implements CallRecordStorage {
 const createImportedObject = ({
   date,
   callId,
+  direction = "incoming",
   callerNumber = "9876543210",
   receiverNumber = "9123456780",
   extension = "mp3",
@@ -52,17 +63,89 @@ const createImportedObject = ({
 }: {
   date: CalendarDate;
   callId: string;
+  direction?: "incoming" | "outgoing";
   callerNumber?: string;
   receiverNumber?: string;
   extension?: string;
   timeCreated?: Date | null;
 }): CallRecordingObject => ({
-  path: `call-recordings/incoming/${formatCalendarDate(date).replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
+  path: `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
   timeCreated,
 });
 
-const prefixFor = (date: CalendarDate) =>
-  `call-recordings/incoming/${formatCalendarDate(date).replaceAll("-", "/")}/`;
+const prefixFor = (date: CalendarDate, direction: "incoming" | "outgoing" = "incoming") =>
+  `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/`;
+
+const eventarcAudience =
+  "https://example.run.app/call-records/events/storage-finalized";
+const eventarcServiceAccountEmail =
+  "eventarc-call-records@example-project.iam.gserviceaccount.com";
+const googleIssuer = "https://accounts.google.com";
+
+const configureEventarcTestIdentity = async () => {
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+
+  setCallRecordEventarcAuthForTesting({
+    audience: eventarcAudience,
+    serviceAccountEmail: eventarcServiceAccountEmail,
+    verifyIdentityToken: async (token, audience) => {
+      const { payload } = await jwtVerify(token, publicKey, {
+        audience,
+        issuer: ["https://accounts.google.com", "accounts.google.com"],
+      });
+
+      return {
+        email: payload.email,
+        email_verified: payload.email_verified,
+      };
+    },
+  });
+
+  return ({
+    audience = eventarcAudience,
+    email = eventarcServiceAccountEmail,
+    emailVerified = true,
+  }: {
+    audience?: string;
+    email?: string;
+    emailVerified?: boolean;
+  } = {}) =>
+    new SignJWT({ email, email_verified: emailVerified })
+      .setProtectedHeader({ alg: "RS256" })
+      .setIssuer(googleIssuer)
+      .setAudience(audience)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+};
+
+const sendStorageFinalizedEvent = (
+  token: string,
+  object: CallRecordingObject,
+  eventType = "google.cloud.storage.object.v1.finalized",
+) =>
+  api
+    .post("/call-records/events/storage-finalized")
+    .set("Authorization", `Bearer ${token}`)
+    .set("ce-id", crypto.randomUUID())
+    .set("ce-type", eventType)
+    .send({
+      bucket: callRecordBucketName,
+      name: object.path,
+      timeCreated: object.timeCreated?.toISOString(),
+    });
+
+const serializeCapturedLogs = (logs: unknown[][]): string =>
+  logs
+    .flatMap((values) => values)
+    .map((value) => {
+      if (value instanceof Error) {
+        return `${value.name}: ${value.message}\n${value.stack ?? ""}`;
+      }
+
+      return typeof value === "string" ? value : JSON.stringify(value);
+    })
+    .join("\n");
 
 const setStorageObjects = (objects: CallRecordingObject[]) => {
   const byPrefix = new Map<string, CallRecordingObject[]>();
@@ -101,6 +184,11 @@ setupIntegrationTestLifecycle();
 
 after(() => {
   resetCallRecordStorageForTesting();
+  resetCallRecordEventarcAuthForTesting();
+});
+
+afterEach(() => {
+  resetCallRecordEventarcAuthForTesting();
 });
 
 describe("call record routes", () => {
@@ -184,6 +272,320 @@ describe("call record routes", () => {
     assert.equal(record.customerInteraction?.occurredAt.toISOString(), object.timeCreated!.toISOString());
     assert.equal(record.customerInteraction?.ignored, false);
     assert.deepEqual(record.customerInteraction?.eventBookings, []);
+  });
+
+  it("imports a finalized storage object without scanning the bucket", async () => {
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const object = createImportedObject({ date: today, callId: "eventarc-call" });
+
+    const outcome = await importFinalizedCallRecord(object);
+
+    assert.deepEqual(outcome.result, {
+      scanned: 1,
+      created: 1,
+      alreadyImported: 0,
+      skipped: 0,
+    });
+    assert.equal(outcome.timings.transaction.count, 1);
+    assert.equal(outcome.timings.callRecordInsert.count, 1);
+    assert.ok(outcome.durationMs >= 0);
+    assert.ok(await prisma.callRecord.findUnique({ where: { id: "eventarc-call" } }));
+  });
+
+  it("authenticates and imports a valid HTTP CloudEvent without logging its phone numbers", async () => {
+    const signIdentityToken = await configureEventarcTestIdentity();
+    const token = await signIdentityToken();
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const object = createImportedObject({
+      date: today,
+      callId: "eventarc-http-call",
+      callerNumber: "9988776655",
+      receiverNumber: "8877665544",
+    });
+    const infoLogs: unknown[][] = [];
+    const originalInfo = console.info;
+    console.info = (...values: unknown[]) => {
+      infoLogs.push(values);
+    };
+
+    let response;
+    try {
+      response = await sendStorageFinalizedEvent(token, object);
+    } finally {
+      console.info = originalInfo;
+    }
+
+    assert.equal(response.status, 204);
+    assert.ok(
+      await prisma.callRecord.findUnique({ where: { id: "eventarc-http-call" } }),
+    );
+
+    const processedLog = infoLogs.find(
+      ([message]) =>
+        message === "[call-records/eventarc] finalized object processed",
+    );
+    assert.ok(processedLog);
+    assert.equal(typeof processedLog[1], "string");
+    const logDetails = JSON.parse(processedLog[1] as string) as {
+      objectId: string;
+      timings: {
+        authMs: number;
+        eventParsingMs: number;
+        importMs: number;
+        import: { transaction: { count: number } };
+      };
+    };
+    const serializedLog = processedLog[1] as string;
+    assert.equal(serializedLog.includes("9988776655"), false);
+    assert.equal(serializedLog.includes("8877665544"), false);
+    assert.match(logDetails.objectId, /^[a-f0-9]{16}$/);
+    assert.ok(logDetails.timings.authMs >= 0);
+    assert.ok(logDetails.timings.eventParsingMs >= 0);
+    assert.ok(logDetails.timings.importMs >= 0);
+    assert.equal(logDetails.timings.import.transaction.count, 1);
+  });
+
+  it("redacts object-derived identifiers when a finalized recording is skipped", async () => {
+    const signIdentityToken = await configureEventarcTestIdentity();
+    const token = await signIdentityToken();
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const sensitiveCallId = "private-call-9988776655";
+    const object = createImportedObject({
+      date: today,
+      callId: sensitiveCallId,
+      callerNumber: "9988776655",
+      receiverNumber: "8877665544",
+    });
+    await createCallRecordRecord({
+      id: sensitiveCallId,
+      callerNumber: "9000000001",
+      receiverNumber: "9000000002",
+      occurredAt: object.timeCreated!,
+    });
+    const warningLogs: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...values: unknown[]) => {
+      warningLogs.push(values);
+    };
+
+    let response;
+    try {
+      response = await sendStorageFinalizedEvent(token, object);
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    assert.equal(response.status, 204);
+    assert.ok(warningLogs.length > 0);
+    const serializedLogs = serializeCapturedLogs(warningLogs);
+    assert.equal(serializedLogs.includes(sensitiveCallId), false);
+    assert.equal(serializedLogs.includes("9988776655"), false);
+    assert.equal(serializedLogs.includes("8877665544"), false);
+  });
+
+  it("rejects missing, wrongly addressed, and unauthorized Eventarc identities", async () => {
+    const signIdentityToken = await configureEventarcTestIdentity();
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const object = createImportedObject({
+      date: today,
+      callId: "eventarc-invalid-identity",
+    });
+    const wrongAudienceToken = await signIdentityToken({
+      audience: "https://wrong.example/events",
+    });
+    const wrongServiceAccountToken = await signIdentityToken({
+      email: "other@example-project.iam.gserviceaccount.com",
+    });
+
+    const missing = await api
+      .post("/call-records/events/storage-finalized")
+      .set("ce-type", "google.cloud.storage.object.v1.finalized")
+      .send({});
+    const wrongAudience = await sendStorageFinalizedEvent(
+      wrongAudienceToken,
+      object,
+    );
+    const wrongServiceAccount = await sendStorageFinalizedEvent(
+      wrongServiceAccountToken,
+      object,
+    );
+
+    assert.equal(missing.status, 401);
+    assert.equal(wrongAudience.status, 401);
+    assert.equal(wrongServiceAccount.status, 401);
+    assert.equal(
+      await prisma.callRecord.findUnique({
+        where: { id: "eventarc-invalid-identity" },
+      }),
+      null,
+    );
+  });
+
+  it("validates the CloudEvent envelope after authenticating Eventarc", async () => {
+    const signIdentityToken = await configureEventarcTestIdentity();
+    const token = await signIdentityToken();
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const object = createImportedObject({
+      date: today,
+      callId: "eventarc-invalid-envelope",
+    });
+
+    const response = await sendStorageFinalizedEvent(
+      token,
+      object,
+      "google.cloud.storage.object.v1.deleted",
+    );
+
+    assert.equal(response.status, 400);
+    assert.equal(
+      await prisma.callRecord.findUnique({
+        where: { id: "eventarc-invalid-envelope" },
+      }),
+      null,
+    );
+  });
+
+  it("propagates finalized-object persistence failures so Eventarc can retry", async () => {
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const object = createImportedObject({ date: today, callId: "eventarc-db-failure" });
+    const originalTransaction = prisma.$transaction;
+
+    Object.defineProperty(prisma, "$transaction", {
+      configurable: true,
+      value: async () => {
+        throw new Error("database unavailable");
+      },
+    });
+
+    try {
+      await assert.rejects(importFinalizedCallRecord(object), /database unavailable/);
+    } finally {
+      Object.defineProperty(prisma, "$transaction", {
+        configurable: true,
+        value: originalTransaction,
+      });
+    }
+  });
+
+  it("returns 500 for a signed finalized event when persistence fails without logging object data", async () => {
+    const signIdentityToken = await configureEventarcTestIdentity();
+    const token = await signIdentityToken();
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const sensitiveCallId = "eventarc-private-failure";
+    const object = createImportedObject({
+      date: today,
+      callId: sensitiveCallId,
+      callerNumber: "9988776655",
+      receiverNumber: "8877665544",
+    });
+    const originalTransaction = prisma.$transaction;
+    const errorLogs: unknown[][] = [];
+    const originalError = console.error;
+
+    Object.defineProperty(prisma, "$transaction", {
+      configurable: true,
+      value: async () => {
+        throw new Error(`database rejected ${object.path}`);
+      },
+    });
+    console.error = (...values: unknown[]) => {
+      errorLogs.push(values);
+    };
+
+    let response;
+    try {
+      response = await sendStorageFinalizedEvent(token, object).set(
+        "x-cloud-trace-context",
+        "0123456789abcdef0123456789abcdef/123;o=1",
+      );
+    } finally {
+      console.error = originalError;
+      Object.defineProperty(prisma, "$transaction", {
+        configurable: true,
+        value: originalTransaction,
+      });
+    }
+
+    assert.equal(response.status, 500);
+    assert.equal(response.body.error, "Internal server error.");
+    assert.ok(errorLogs.length >= 2);
+    const serializedLogs = serializeCapturedLogs(errorLogs);
+    assert.equal(serializedLogs.includes(sensitiveCallId), false);
+    assert.equal(serializedLogs.includes("9988776655"), false);
+    assert.equal(serializedLogs.includes("8877665544"), false);
+    assert.equal(serializedLogs.includes(object.path!), false);
+
+    const globalLog = errorLogs.find(
+      ([message]) => message === "[http] unhandled request error",
+    );
+    assert.ok(globalLog);
+    assert.equal(typeof globalLog[1], "string");
+    const globalDetails = JSON.parse(globalLog[1] as string) as {
+      requestId: string;
+      traceId: string | null;
+      method: string;
+      route: string;
+      errorClass: string;
+      errorCode: string;
+      fingerprint: string;
+    };
+    assert.equal(response.headers["x-request-id"], globalDetails.requestId);
+    assert.match(globalDetails.requestId, /^[0-9a-f-]{36}$/);
+    assert.equal(
+      globalDetails.traceId,
+      "0123456789abcdef0123456789abcdef",
+    );
+    assert.equal(globalDetails.method, "POST");
+    assert.equal(globalDetails.route, "/events/storage-finalized");
+    assert.equal(globalDetails.errorClass, "Error");
+    assert.equal(globalDetails.errorCode, "unclassified");
+    assert.match(globalDetails.fingerprint, /^[a-f0-9]{16}$/);
+  });
+
+  it("imports incoming and outgoing recordings with their matching interaction types", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const incoming = createImportedObject({ date: today, callId: "incoming-call" });
+    const outgoing = createImportedObject({
+      date: today,
+      callId: "outgoing-call",
+      direction: "outgoing",
+    });
+    setStorageObjects([incoming, outgoing]);
+
+    const response = await api
+      .post("/call-records/sync")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ fromDate: formatCalendarDate(today) });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, { scanned: 2, created: 2, alreadyImported: 0, skipped: 0 });
+
+    const records = await prisma.callRecord.findMany({
+      where: {
+        id: {
+          in: ["incoming-call", "outgoing-call"],
+        },
+      },
+      select: {
+        id: true,
+        customerInteraction: {
+          select: {
+            interactionType: true,
+          },
+        },
+      },
+    });
+
+    assert.deepEqual(
+      Object.fromEntries(
+        records.map((record) => [record.id, record.customerInteraction?.interactionType]),
+      ),
+      {
+        "incoming-call": "PHONE_IN",
+        "outgoing-call": "PHONE_OUT",
+      },
+    );
   });
 
   it("skips object paths with trailing text", async () => {

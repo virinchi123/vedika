@@ -16,6 +16,7 @@ enum EventBookingMode {
 enum CustomerInteractionType {
   WALK_IN
   PHONE_IN
+  PHONE_OUT
   MISSED_CALL
 }
 

@@ -1,4 +1,5 @@
 import express from "express";
+import {createHash, randomUUID} from "node:crypto";
 
 import {authRouter} from "./auth/auth.router.js";
 import {calendarEventRouter} from "./calendar-event/calendar-event.router.js";
@@ -17,7 +18,79 @@ import {paymentRouter} from "./payment/payment.router.js";
 import {serviceRouter} from "./service/service.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
 
+const allowedUnexpectedErrorClasses = new Set([
+    "Error",
+    "TypeError",
+    "RangeError",
+    "ReferenceError",
+    "DriverAdapterError",
+    "PrismaClientKnownRequestError",
+    "PrismaClientUnknownRequestError",
+    "PrismaClientInitializationError",
+]);
+
+const getSafeErrorClass = (error: unknown): string =>
+    error instanceof Error && allowedUnexpectedErrorClasses.has(error.name)
+        ? error.name
+        : "Error";
+
+const getSafeErrorCode = (error: unknown): string => {
+    if (typeof error !== "object" || error === null || !("code" in error)) {
+        return "unclassified";
+    }
+
+    const code = error.code;
+    if (
+        typeof code === "string" &&
+        (/^P\d{4}$/.test(code) ||
+            ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"].includes(code))
+    ) {
+        return code;
+    }
+
+    return "unclassified";
+};
+
+const getStackFingerprint = (error: unknown, errorClass: string): string => {
+    const stackFrames =
+        error instanceof Error && typeof error.stack === "string"
+            ? error.stack
+                .split("\n")
+                .slice(1)
+                .map((line) => line.trim())
+                .filter((line) => line.startsWith("at "))
+                .join("\n")
+            : "";
+
+    return createHash("sha256")
+        .update(stackFrames || errorClass)
+        .digest("hex")
+        .slice(0, 16);
+};
+
+const getTraceId = (request: express.Request): string | null => {
+    const traceContext = request.header("x-cloud-trace-context");
+    const match =
+        traceContext === undefined
+            ? null
+            : /^([0-9a-f]{32})(?:\/\d+)?(?:;o=[01])?$/i.exec(traceContext);
+
+    return match?.[1]?.toLowerCase() ?? null;
+};
+
+const getRouteTemplate = (request: express.Request): string => {
+    const route = request.route as {path?: unknown} | undefined;
+    return typeof route?.path === "string" ? route.path : "unmatched";
+};
+
 export const app = express();
+
+app.use((_request, response, next) => {
+    const requestId = randomUUID();
+    response.locals.requestId = requestId;
+    response.setHeader("x-request-id", requestId);
+    next();
+});
 
 app.use(express.json());
 
@@ -42,7 +115,7 @@ app.use("/payments", paymentRouter);
 app.use("/services", serviceRouter);
 app.use("/service-providers", serviceProviderRouter);
 
-app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
+app.use((error: unknown, request: express.Request, response: express.Response, _next: express.NextFunction) => {
     if (isHttpError(error)) {
         response.status(error.statusCode).json({
             error: error.message,
@@ -57,7 +130,19 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
         return;
     }
 
-    console.error(error);
+    const errorClass = getSafeErrorClass(error);
+    console.error(
+        "[http] unhandled request error",
+        JSON.stringify({
+            requestId: response.locals.requestId,
+            traceId: getTraceId(request),
+            method: request.method,
+            route: getRouteTemplate(request),
+            errorClass,
+            errorCode: getSafeErrorCode(error),
+            fingerprint: getStackFingerprint(error, errorClass),
+        }),
+    );
 
     response.status(500).json({
         error: "Internal server error.",

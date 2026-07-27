@@ -1,17 +1,24 @@
+import { Router } from "express";
+import { performance } from "node:perf_hooks";
+
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import {
   getCallRecordById,
+  importFinalizedCallRecord,
   listCallRecords,
   syncImportedCallRecords,
 } from "./call-record.service.js";
+import { requireCallRecordEventarcAuth } from "./call-record-event-auth.middleware.js";
+import { parseStorageFinalizedEvent } from "./call-record-event.validation.js";
+import { getCallRecordingObjectLogId } from "./call-record-sync.js";
 import {
   parseCallRecordId,
   parseListCallRecordsInput,
   parseCallRecordSyncInput,
 } from "./call-record.validation.js";
 
-export const callRecordRouter = createCrudRouter({
+const authenticatedCallRecordRouter = createCrudRouter({
   list: {
     responseKey: "callRecords",
     parseInput: parseListCallRecordsInput,
@@ -24,10 +31,78 @@ export const callRecordRouter = createCrudRouter({
   },
 });
 
+export const callRecordRouter = Router();
+
 callRecordRouter.post(
+  "/events/storage-finalized",
+  requireCallRecordEventarcAuth,
+  asyncHandler(async (request, response) => {
+    const parsingStartedAt = performance.now();
+    const object = parseStorageFinalizedEvent(request.header("ce-type"), request.body);
+    const parsingDurationMs = performance.now() - parsingStartedAt;
+    const startedAt =
+      typeof response.locals.callRecordEventarcStartedAt === "number"
+        ? response.locals.callRecordEventarcStartedAt
+        : parsingStartedAt;
+    const authDurationMs =
+      typeof response.locals.callRecordEventarcAuthDurationMs === "number"
+        ? response.locals.callRecordEventarcAuthDurationMs
+        : 0;
+    const eventId = request.header("ce-id") ?? null;
+
+    if (object === null) {
+      console.info(
+        "[call-records/eventarc] finalized object ignored",
+        JSON.stringify({
+          eventId,
+          timings: {
+            totalMs: Math.round((performance.now() - startedAt) * 10) / 10,
+            authMs: Math.round(authDurationMs * 10) / 10,
+            eventParsingMs: Math.round(parsingDurationMs * 10) / 10,
+            importMs: 0,
+          },
+        }),
+      );
+      response.status(204).send();
+      return;
+    }
+
+    const importStartedAt = performance.now();
+    const outcome = await importFinalizedCallRecord(object);
+    const importDurationMs = performance.now() - importStartedAt;
+    console.info(
+      "[call-records/eventarc] finalized object processed",
+      JSON.stringify({
+        eventId,
+        objectId: getCallRecordingObjectLogId(object.path),
+        result: outcome.result,
+        timings: {
+          totalMs: Math.round((performance.now() - startedAt) * 10) / 10,
+          authMs: Math.round(authDurationMs * 10) / 10,
+          eventParsingMs: Math.round(parsingDurationMs * 10) / 10,
+          importMs: Math.round(importDurationMs * 10) / 10,
+          import: outcome.timings,
+        },
+      }),
+    );
+    response.status(204).send();
+  }),
+);
+
+callRecordRouter.use(authenticatedCallRecordRouter);
+
+authenticatedCallRecordRouter.post(
   "/sync",
   asyncHandler(async (request, response) => {
+    const startedAt = Date.now();
     const result = await syncImportedCallRecords(parseCallRecordSyncInput(request.body));
+    response.once("finish", () => {
+      console.info("[call-records/sync] response sent", {
+        status: response.statusCode,
+        durationMs: Date.now() - startedAt,
+        result,
+      });
+    });
     response.status(200).json(result);
   }),
 );

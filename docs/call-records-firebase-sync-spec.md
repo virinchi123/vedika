@@ -6,7 +6,7 @@ Introduce a synchronous, authenticated backend import that discovers call-record
 
 The backend is a metadata importer only. It lists Cloud Storage objects and reads their object metadata; it **must never download, decode, transcode, or otherwise inspect audio bytes**.
 
-This specification is intentionally limited to first-party call recording import. It creates one linked `PHONE_IN` customer interaction for each newly imported recording, but does not infer event bookings, voice notes, or any other customer association.
+This specification is intentionally limited to first-party call recording import. It creates one linked `PHONE_IN` or `PHONE_OUT` customer interaction for each newly imported recording, based on its folder, but does not infer event bookings, voice notes, or any other customer association.
 
 ## Scope and non-goals
 
@@ -15,7 +15,7 @@ This specification is intentionally limited to first-party call recording import
 - A `POST /call-records/sync` endpoint.
 - Scanning Firebase Storage objects from a date through the current day.
 - Validating an agreed object-path convention.
-- Atomically creating a `File`, a `PHONE_IN` `CustomerInteraction`, and a linked `CallRecord` for each newly discovered object.
+- Atomically creating a `File`, a direction-matched `PHONE_IN` or `PHONE_OUT` `CustomerInteraction`, and a linked `CallRecord` for each newly discovered object.
 - Safe repeat and concurrent execution through deterministic primary keys and database constraints.
 - Read-only CallRecord APIs that expose imported calls ordered by their occurrence time.
 
@@ -48,19 +48,20 @@ Do not use the Firebase Web SDK configuration for backend authentication. It is 
 Every importable object must use this exact relative path:
 
 ```text
-call-recordings/incoming/{YYYY}/{MM}/{DD}/{callId}__{caller10Digits}__{receiver10Digits}.{extension}
+call-recordings/{incoming|outgoing}/{YYYY}/{MM}/{DD}/{callId}__{caller10Digits}__{receiver10Digits}.{extension}
 ```
 
 Examples:
 
 ```text
 call-recordings/incoming/2026/07/20/a7d63079-a6c9-4a27-b6f3-29969eb4b53b__9876543210__9123456780.m4a
-call-recordings/incoming/2026/07/20/opaque_call_42__9876543210__9123456780.WAV
+call-recordings/outgoing/2026/07/20/opaque_call_42__9876543210__9123456780.WAV
 ```
 
 Rules:
 
 - `{YYYY}/{MM}/{DD}` is the `Asia/Kolkata` calendar date of the object's Firebase/Cloud Storage `timeCreated` value. The uploader guarantees this invariant.
+- `{incoming|outgoing}` determines whether the imported interaction is `PHONE_IN` or `PHONE_OUT`.
 - `callId` is an opaque, non-empty identifier. It is **not** UUID-validated, even though the uploader is expected to emit UUID v4 values.
 - Preserve the exact `callId`, including case. IDs which differ only by letter case are distinct.
 - `callId` may not contain `/` or `__`; this keeps the filename grammar unambiguous.
@@ -81,7 +82,7 @@ Change the model so imported calls have a caller-supplied primary key and an exp
 - Keep `createdAt` and `updatedAt` as database audit timestamps. They represent import/row lifecycle time, not call occurrence time.
 - Keep `fileId` as the imported File reference.
 - Require `customerInteractionId` to be unique, forming a one-to-one optional relation with `CustomerInteraction`.
-- For every newly imported record, create a distinct linked `PHONE_IN` interaction with `occurredAt` equal to the recording's `timeCreated`, `ignored: false`, and no event-booking links.
+- For every newly imported record, create a distinct linked `PHONE_IN` or `PHONE_OUT` interaction, determined by the recording folder, with `occurredAt` equal to the recording's `timeCreated`, `ignored: false`, and no event-booking links.
 
 There are no existing CallRecord rows, so no legacy backfill is needed.
 
@@ -168,10 +169,11 @@ List records newest-first by a stable composite ordering of `occurredAt DESC, id
 1. Parse and validate `fromDate` in `Asia/Kolkata`.
 2. Compute the inclusive threshold instant: `fromDate` at local midnight in `Asia/Kolkata`.
 3. Enumerate each local calendar date from `fromDate` through the current `Asia/Kolkata` date, inclusive.
-4. For each date, list the corresponding prefix:
+4. For each date, list both corresponding prefixes:
 
    ```text
    call-recordings/incoming/YYYY/MM/DD/
+   call-recordings/outgoing/YYYY/MM/DD/
    ```
 
 5. Use paginated Cloud Storage listing; never buffer an entire date range with `listAll`-style behavior. Process one object at a time and maintain counters only.

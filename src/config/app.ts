@@ -8,4 +8,6 @@ export const appConfig = {
   refreshTokenTtlDays: runtimeConfig.auth.refreshTokenTtlDays,
   authRateLimitWindowMs: runtimeConfig.auth.rateLimitWindowMs,
   authRateLimitMaxRequests: runtimeConfig.auth.rateLimitMaxRequests,
+  callRecordEventarcAudience: runtimeConfig.callRecordEvents.audience,
+  callRecordEventarcServiceAccountEmail: runtimeConfig.callRecordEvents.serviceAccountEmail,
 } as const;

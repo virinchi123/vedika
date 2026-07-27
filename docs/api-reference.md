@@ -62,7 +62,7 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
 ## Enums
 
 - `EventBookingMode`: `PHONE_IN`, `WALK_IN`
-- `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `MISSED_CALL`
+- `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
 - `PaymentMode`: `CASH`, `BANK_TRANSFER`, `UPI`
 - `CalendarEventType`: `event_booking`, `followup`
@@ -780,7 +780,7 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 
 ### POST /call-records/sync
 
-Synchronously imports Firebase call-recording metadata from the configured bucket. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` customer interaction with the same `occurredAt`, and the call record. `fromDate` is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
+Synchronously imports Firebase call-recording metadata from the configured bucket's incoming and outgoing recording folders. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder with the same `occurredAt`, and the call record. `fromDate` is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
 
 - Auth: bearer access token required
 - Request body:

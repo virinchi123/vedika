@@ -751,6 +751,25 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(storedCustomerInteraction.eventBookings, []);
   });
 
+  it("creates an outgoing phone customer interaction", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    const response = await api
+      .post("/customer-interactions")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(
+        buildCustomerInteractionPayload({
+          interactionType: CustomerInteractionType.PHONE_OUT,
+        }),
+      );
+
+    assert.equal(response.status, 201);
+    assert.equal(
+      response.body.customerInteraction.interactionType,
+      CustomerInteractionType.PHONE_OUT,
+    );
+  });
+
   it("creates a walk-in customer interaction with a voice note", async () => {
     const accessToken = await registerAndAuthenticate();
     const voiceNotePayload = buildVoiceNotePayload();
@@ -894,7 +913,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.status, 400);
     assert.equal(
       response.body.error,
-      "interactionType must be one of WALK_IN, PHONE_IN, MISSED_CALL.",
+      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
     );
   });
 

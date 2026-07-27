@@ -5,6 +5,10 @@ New call recordings are imported as soon as Cloud Storage emits an
 historical prefix scan for normal operation. `POST /call-records/sync` remains
 the reconciliation and backfill route.
 
+For release verification, incident response, IAM boundaries, and ongoing
+maintenance, start with
+[production-maintenance-handoff.md](./production-maintenance-handoff.md).
+
 ## Application configuration
 
 The Cloud Run service must receive these environment variables:
@@ -70,6 +74,23 @@ gcloud eventarc triggers create "$TRIGGER_NAME" \
   --event-filters="type=google.cloud.storage.object.v1.finalized" \
   --event-filters="bucket=vedika-494214.firebasestorage.app" \
   --service-account="$TRIGGER_SERVICE_ACCOUNT"
+
+# The generated transport topic now exists. Preserve publisher access on only
+# that topic, then remove the temporary project-wide provisioning grant.
+TRANSPORT_TOPIC="$(gcloud eventarc triggers describe "$TRIGGER_NAME" \
+  --project="$PROJECT_ID" \
+  --location="$EVENTARC_REGION" \
+  --format='value(transport.pubsub.topic)')"
+TRANSPORT_TOPIC_NAME="${TRANSPORT_TOPIC##*/}"
+
+gcloud pubsub topics add-iam-policy-binding "$TRANSPORT_TOPIC_NAME" \
+  --project="$PROJECT_ID" \
+  --member="serviceAccount:${STORAGE_SERVICE_ACCOUNT}" \
+  --role="roles/pubsub.publisher"
+
+gcloud projects remove-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${STORAGE_SERVICE_ACCOUNT}" \
+  --role="roles/pubsub.publisher"
 ```
 
 Before creating the trigger, deploy the service with the two application
@@ -77,9 +98,11 @@ variables above. The configured audience is the active Cloud Run service URL
 including `/call-records/events/storage-finalized`.
 
 The Cloud Storage service account must have `roles/pubsub.publisher` before a
-direct Cloud Storage trigger can be provisioned. On projects where the account
-has not been used before, request its Storage API resource once before adding
-the IAM binding:
+direct Cloud Storage trigger can be provisioned, but it must not retain that
+role across the whole project. The command sequence above narrows it to the
+generated transport topic immediately after provisioning. On projects where
+the account has not been used before, request its Storage API resource once
+before adding the temporary project binding:
 
 ```bash
 TOKEN="$(gcloud auth print-access-token)"

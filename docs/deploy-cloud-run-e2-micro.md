@@ -2,6 +2,12 @@
 
 This document captures the deployment shape that was worked through in the July 2026 deployment/debugging thread.
 
+> This is historical and implementation context. Use
+> [production-maintenance-handoff.md](./production-maintenance-handoff.md) for
+> the current release, migration, verification, rollback, security, and
+> maintenance procedure. If the documents conflict, follow the maintenance
+> handoff and verify live state.
+
 It is meant to answer:
 
 - how this backend is intended to be deployed
@@ -33,14 +39,14 @@ These values may have changed after this document was written. Check live state 
 
 ## Application Runtime Assumptions
 
-The app now resolves configuration directly from environment variables at runtime via [`src/config/env.ts`](/Users/raokrishnavirinchi/dev/vedika/src/config/env.ts:1).
+The app now resolves configuration directly from environment variables at runtime via [`src/config/env.ts`](../src/config/env.ts).
 
 Production requires:
 
 - `DATABASE_URL`
 - `JWT_SECRET`
 
-Cloud Run also injects `PORT`, which the app reads and binds in [`src/server.ts`](/Users/raokrishnavirinchi/dev/vedika/src/server.ts:1).
+Cloud Run also injects `PORT`, which the app reads and binds in [`src/server.ts`](../src/server.ts).
 
 Use Secret Manager references for `DATABASE_URL` and `JWT_SECRET`; do not put
 their literal values in a Cloud Run revision. The active service uses the
@@ -51,15 +57,15 @@ Non-production still has local development defaults in `env.ts`, including the d
 
 ## Build And Containerization
 
-Cloud Run is expected to build this repo using the checked-in [`Dockerfile`](/Users/raokrishnavirinchi/dev/vedika/Dockerfile:1), not inferred buildpacks.
+Cloud Run is expected to build this repo using the checked-in [`Dockerfile`](../Dockerfile), not inferred buildpacks.
 
 Important related files:
 
-- [`Dockerfile`](/Users/raokrishnavirinchi/dev/vedika/Dockerfile:1)
-- [`.dockerignore`](/Users/raokrishnavirinchi/dev/vedika/.dockerignore:1)
-- [`.gcloudignore`](/Users/raokrishnavirinchi/dev/vedika/.gcloudignore:1)
-- [`package.json`](/Users/raokrishnavirinchi/dev/vedika/package.json:1)
-- [`prisma.config.runtime.ts`](/Users/raokrishnavirinchi/dev/vedika/prisma.config.runtime.ts:1)
+- [`Dockerfile`](../Dockerfile)
+- [`.dockerignore`](../.dockerignore)
+- [`.gcloudignore`](../.gcloudignore)
+- [`package.json`](../package.json)
+- [`prisma.config.runtime.ts`](../prisma.config.runtime.ts)
 
 The Docker image:
 
@@ -110,7 +116,7 @@ That conflicted with the Dockerfile, which does:
 COPY .yarn ./.yarn
 ```
 
-The fix was to make [`.gcloudignore`](/Users/raokrishnavirinchi/dev/vedika/.gcloudignore:1) explicit, so local junk and secrets are excluded without stripping required Docker build inputs.
+The fix was to make [`.gcloudignore`](../.gcloudignore) explicit, so local junk and secrets are excluded without stripping required Docker build inputs.
 
 ## Database Setup Assumptions
 
@@ -146,18 +152,24 @@ are correct. Keep the rule limited to the application database, application
 role, and Cloud Run subnet.
 
 Use a short-lived Cloud Run job for `prisma migrate deploy`, configured with the
-same VPC network and subnet as the service. Delete that job afterwards if its
-database URL was supplied as a plain environment variable. Prefer Secret
-Manager for both the application and migration-job database credentials.
+same VPC network and subnet as the service. Supply `DATABASE_URL` only through a
+pinned Secret Manager reference. Never place the URL in `--set-env-vars`, a
+command argument, or a copied local value: Cloud Audit logs can retain the job
+configuration after the job is deleted.
 
-## Canonical Deploy Command Shape
+## Historical Direct Deploy Command Shape
 
-The thread converged on this Cloud Run deploy shape:
+The thread converged on the following direct deployment shape. It is retained
+to explain the live revision's settings; new releases should use the
+no-traffic candidate and explicit promotion workflow in
+[production-maintenance-handoff.md](./production-maintenance-handoff.md).
 
 ```bash
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
 gcloud run deploy vedika \
   --project vedika-494214 \
-  --source /Users/raokrishnavirinchi/dev/vedika \
+  --source "$REPO_ROOT" \
   --region us-central1 \
   --clear-base-image \
   --allow-unauthenticated \

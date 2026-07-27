@@ -109,7 +109,9 @@ In production, both `DATABASE_URL` and `JWT_SECRET` are required.
 
 `User.passwordHash` stores a versioned scrypt hash. Do not store plaintext passwords in the database.
 
-Prisma CLI reads the same connection settings through [`prisma.config.ts`](/Users/raokrishnavirinchi/dev/vedika/prisma.config.ts:1), while runtime queries use the generated Prisma client in `src/generated/prisma` plus the PostgreSQL adapter.
+Prisma CLI reads the same connection settings through
+[`prisma.config.ts`](prisma.config.ts), while runtime queries use the generated
+Prisma client in `src/generated/prisma` plus the PostgreSQL adapter.
 
 Create a development migration after schema changes:
 
@@ -131,4 +133,6 @@ yarn prisma:migrate:deploy
 
 ## Deployment Docs
 
-- [`docs/deploy-cloud-run-e2-micro.md`](/Users/raokrishnavirinchi/dev/vedika/docs/deploy-cloud-run-e2-micro.md:1)
+- [Production deployment and maintenance handoff](docs/production-maintenance-handoff.md)
+- [Cloud Run and e2-micro deployment context](docs/deploy-cloud-run-e2-micro.md)
+- [Eventarc call-record ingestion](docs/call-record-eventarc.md)

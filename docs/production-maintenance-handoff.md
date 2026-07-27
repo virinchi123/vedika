@@ -1,0 +1,884 @@
+# Production Deployment and Maintenance Handoff
+
+This is the starting point for anyone taking responsibility for Vedika
+production. It explains what is deployed, why it has this shape, how releases
+and migrations should be performed, how to roll back, and which operational
+risks still need an owner.
+
+The live deployment is the source of truth. Resource names and revision numbers
+in this document are a snapshot verified on **2026-07-28**; run the verification
+commands before every maintenance session.
+
+This document never contains secret payloads. Do not add database URLs,
+passwords, JWT secrets, access tokens, private keys, or copied environment
+variable values to this repository, shell history, tickets, or logs.
+
+## Read this first
+
+The production model is currently:
+
+- one manually deployed Express API on Cloud Run
+- one self-managed PostgreSQL server on a Compute Engine `e2-micro`
+- Direct VPC egress from Cloud Run to PostgreSQL's private address
+- Secret Manager references for the database URL and JWT secret
+- Eventarc delivery from the Firebase Storage bucket to an internal application
+  route on the otherwise public Cloud Run service
+- no checked-in infrastructure as code
+- no checked-in CI/CD deployment workflow
+- no persistent migration job
+
+The detailed history of how this shape was reached is in
+[deploy-cloud-run-e2-micro.md](./deploy-cloud-run-e2-micro.md). The Eventarc
+application contract is in [call-record-eventarc.md](./call-record-eventarc.md).
+This document is the operational handoff; those documents contain supporting
+implementation and debugging context.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Mobile["Mobile/API clients"] -->|"HTTPS + application bearer token"| Run["Cloud Run: vedika<br/>us-central1"]
+    Run -->|"Direct VPC egress<br/>TCP 5432"| DB["Compute Engine: vedika-db<br/>PostgreSQL, us-central1-a"]
+    Run -->|"Secret references"| Secrets["Secret Manager<br/>DATABASE_URL + JWT_SECRET"]
+    Run -->|"List call-record metadata"| Bucket["Firebase Storage bucket<br/>asia-south1"]
+    Bucket -->|"object finalized"| Eventarc["Eventarc trigger<br/>asia-south1"]
+    Eventarc -->|"OIDC push"| EventRoute["POST /call-records/events/storage-finalized"]
+    EventRoute --> Run
+    Source["Operator checkout"] -->|"gcloud run deploy --source"| Build["Cloud Build + Artifact Registry"]
+    Build --> Run
+```
+
+The API is public at the Cloud Run IAM layer because it serves mobile clients.
+Application routes enforce their own authentication. The Eventarc route uses a
+separate Google OIDC check: both the exact audience and the Eventarc service
+account email must match.
+
+## Current resource inventory
+
+| Concern | Current resource |
+| --- | --- |
+| GCP project | `vedika-494214` |
+| Primary application region | `us-central1` |
+| Cloud Run service | `vedika` |
+| Verified active revision | `vedika-00012-sdd`, 100% traffic |
+| Canonical service URL | `https://vedika-xrqo2njjla-uc.a.run.app` |
+| Runtime service account | `vedika-runtime@vedika-494214.iam.gserviceaccount.com` |
+| Container repository | `us-central1-docker.pkg.dev/vedika-494214/cloud-run-source-deploy/vedika` |
+| VPC | `vedika-net` |
+| Cloud Run subnet | `vedika-run-us-central1`, `10.10.0.0/26` |
+| Database VM | `vedika-db`, `us-central1-a`, `e2-micro`, Debian 12 |
+| Database VM subnet | `vedika-db-us-central1` |
+| Database private address | `10.10.1.2` |
+| Database boot disk | `vedika-db`, 20 GiB `pd-standard` |
+| Firebase Storage bucket | `vedika-494214.firebasestorage.app`, `asia-south1` |
+| Eventarc trigger | `call-record-storage-finalized`, `asia-south1` |
+| Eventarc identity | `eventarc-call-records@vedika-494214.iam.gserviceaccount.com` |
+| Eventarc destination | Cloud Run `vedika` in `us-central1`, path `/call-records/events/storage-finalized` |
+| Database secret | `vedika-runtime-database-url`, active deployment pinned to version `2` |
+| JWT secret | `vedika-runtime-jwt-secret`, active deployment pinned to version `1` |
+
+The bucket and Eventarc trigger are in `asia-south1` because Eventarc direct
+Cloud Storage triggers must be created in the bucket's location. The
+application remains in `us-central1`, where its VPC and database live.
+
+Do not copy the current revision or secret versions blindly into a future
+deployment. Inspect the live service and select the intended versions.
+
+## Current Cloud Run shape
+
+The active revision was verified with:
+
+- 1 vCPU
+- 256 MiB memory
+- concurrency 4
+- request timeout 300 seconds
+- revision minimum instances 0
+- revision maximum instances 1
+- startup CPU boost enabled
+- Direct VPC egress through `vedika-net` / `vedika-run-us-central1`
+- private-ranges-only VPC routing
+- `NODE_ENV=production`
+- `DATABASE_URL` and `JWT_SECRET` supplied as pinned Secret Manager references
+- Eventarc audience and service-account email supplied as ordinary environment
+  variables
+
+There are two scaling layers in the live service:
+
+- the service-level maximum currently reports `20`
+- the active revision maximum is `1`
+
+With one active revision, the revision limit is the effective cap. This mismatch
+is easy to misread and could matter during traffic splits. Reconcile it
+deliberately if the intended cost/concurrency policy is a strict service-wide
+maximum of one instance.
+
+Minimum instances is zero, so cold starts are expected. Recent Eventarc request
+latency was below two seconds, but that is an observation rather than a
+guarantee.
+
+## Repository deployment inputs
+
+The production container comes from:
+
+- [Dockerfile](../Dockerfile)
+- [.gcloudignore](../.gcloudignore)
+- [.dockerignore](../.dockerignore)
+- [package.json](../package.json)
+- [prisma.config.runtime.ts](../prisma.config.runtime.ts)
+- [prisma/schema.prisma](../prisma/schema.prisma)
+- [prisma/migrations](../prisma/migrations)
+
+The Docker build installs the pinned Yarn dependencies, builds TypeScript, and
+copies `dist`, `prisma`, and the runtime Prisma configuration into the runtime
+image. Production starts with `node dist/server.js`.
+
+Do not use `yarn start` as the production container entrypoint. It currently
+sets localhost Eventarc values for local testing. The Dockerfile intentionally
+bypasses that script.
+
+`gcloud run deploy --source` uploads the operator's local filesystem according
+to `.gcloudignore`; it does not mean "deploy the current remote Git commit."
+Deploy only from a reviewed, clean checkout and record the exact commit SHA.
+
+## Access prerequisites
+
+The maintainer needs:
+
+1. access to this repository
+2. a Google identity with only the roles required for the maintenance task
+3. `gcloud`, Node.js 22, Corepack, Yarn 4, and Git
+4. permission to inspect Cloud Run, Compute Engine, Eventarc, Pub/Sub, Secret
+   Manager metadata, Cloud Logging, and Artifact Registry
+5. separate approval for secret access, IAM changes, production writes,
+   migration execution, traffic promotion, rollback, or deletion
+6. IAP SSH access for database-host maintenance
+
+Authenticate and pin the project explicitly:
+
+```bash
+gcloud auth login
+gcloud config set project vedika-494214
+gcloud config set run/region us-central1
+gcloud auth list
+gcloud config list project run/region
+```
+
+Do not rely on an old global `gcloud` project or region. Every command in this
+runbook still names the project and region to make the target visible.
+
+## First-hour takeover checklist
+
+Before changing anything:
+
+1. Read this document, [deploy-cloud-run-e2-micro.md](./deploy-cloud-run-e2-micro.md),
+   [call-record-eventarc.md](./call-record-eventarc.md), and
+   [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md).
+2. Confirm the active identity and project.
+3. Run the read-only snapshot commands below.
+4. Confirm `/health` and inspect recent error logs.
+5. Confirm the active revision, traffic allocation, image digest, runtime
+   service account, VPC settings, environment variable names, and secret
+   references.
+6. Confirm the database VM is running.
+7. Confirm the Eventarc trigger and Pub/Sub subscription are active.
+8. Locate the latest database backup and the last documented restore test.
+9. Identify the previous known-good Cloud Run revision.
+10. Record who can approve production traffic, migrations, secret rotation, IAM
+    changes, database-host work, and destructive cleanup.
+
+If steps 8 or 10 have no answer, stop and assign ownership before treating the
+deployment as safely maintainable.
+
+## Read-only production snapshot
+
+```bash
+gcloud run services describe vedika \
+  --project=vedika-494214 \
+  --region=us-central1
+
+gcloud compute instances describe vedika-db \
+  --project=vedika-494214 \
+  --zone=us-central1-a
+
+gcloud eventarc triggers describe call-record-storage-finalized \
+  --project=vedika-494214 \
+  --location=asia-south1
+
+gcloud secrets versions list vedika-runtime-database-url \
+  --project=vedika-494214
+
+gcloud secrets versions list vedika-runtime-jwt-secret \
+  --project=vedika-494214
+
+gcloud run jobs list \
+  --project=vedika-494214 \
+  --region=us-central1
+```
+
+These commands show secret metadata, not secret payloads.
+
+Check health and logs:
+
+```bash
+curl --fail --silent --show-error \
+  https://vedika-xrqo2njjla-uc.a.run.app/health
+
+gcloud run services logs read vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --limit=100
+
+gcloud logging read \
+  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND severity>=ERROR' \
+  --project=vedika-494214 \
+  --freshness=24h \
+  --limit=100 \
+  --order=desc
+```
+
+## Normal release procedure
+
+### 1. Prepare and validate the checkout
+
+```bash
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+git status --short
+git rev-parse HEAD
+gcloud meta list-files-for-upload
+
+yarn install --immutable
+yarn typecheck
+yarn test
+yarn build
+```
+
+Do not deploy if:
+
+- the checkout contains unexplained changes
+- required Docker build inputs are missing from the upload list
+- tests, type checking, or the build fail
+- the release contains an unreviewed destructive migration
+- no rollback revision or database recovery point has been recorded
+
+### 2. Capture the current rollback target
+
+```bash
+PREVIOUS_REVISION="$(gcloud run services describe vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --format='value(status.traffic[0].revisionName)')"
+
+printf '%s\n' "$PREVIOUS_REVISION"
+```
+
+If traffic is split, inspect the full traffic map instead of assuming element
+zero is the rollback target.
+
+### 3. Choose pinned secret versions
+
+```bash
+gcloud secrets versions list vedika-runtime-database-url \
+  --project=vedika-494214
+
+gcloud secrets versions list vedika-runtime-jwt-secret \
+  --project=vedika-494214
+```
+
+Set local variables to the approved enabled versions:
+
+```bash
+DB_SECRET_VERSION="<approved-database-secret-version>"
+JWT_SECRET_VERSION="<approved-jwt-secret-version>"
+```
+
+Never use `latest` in production. A pinned version makes rollback behavior
+repeatable.
+
+### 4. Deploy a candidate revision with no traffic
+
+```bash
+gcloud run deploy vedika \
+  --project=vedika-494214 \
+  --source="$REPO_ROOT" \
+  --region=us-central1 \
+  --clear-base-image \
+  --allow-unauthenticated \
+  --no-traffic \
+  --tag=candidate \
+  --min-instances=0 \
+  --max-instances=1 \
+  --concurrency=4 \
+  --memory=256Mi \
+  --cpu=1 \
+  --timeout=300 \
+  --service-account=vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --update-env-vars="NODE_ENV=production,CALL_RECORD_EVENTARC_AUDIENCE=https://vedika-xrqo2njjla-uc.a.run.app/call-records/events/storage-finalized,CALL_RECORD_EVENTARC_SERVICE_ACCOUNT_EMAIL=eventarc-call-records@vedika-494214.iam.gserviceaccount.com" \
+  --update-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}"
+```
+
+The Eventarc audience must remain the canonical service URL plus the exact
+route, not the candidate tag URL.
+
+Capture the candidate revision and immutable image:
+
+```bash
+NEW_REVISION="$(gcloud run services describe vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --format='value(status.latestCreatedRevisionName)')"
+
+NEW_IMAGE="$(gcloud run revisions describe "$NEW_REVISION" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --format='value(spec.containers[0].image)')"
+
+printf '%s\n%s\n' "$NEW_REVISION" "$NEW_IMAGE"
+```
+
+Confirm the new revision is ready and inspect its candidate URL:
+
+```bash
+gcloud run services describe vedika \
+  --project=vedika-494214 \
+  --region=us-central1
+```
+
+Call `/health` on the candidate-tag URL. When possible, also perform an
+authenticated, read-only application request that reaches PostgreSQL; `/health`
+only proves the process is serving HTTP.
+
+## Database migrations
+
+Prisma migrations must run from the same image that will receive traffic.
+Migration compatibility must be reviewed before deployment:
+
+- Prefer expand/contract changes.
+- The old and new application revisions must both tolerate the schema during a
+  traffic transition and rollback window.
+- Do not remove or rename a column in the same release that stops old code from
+  using it.
+- Prisma does not automatically roll back a production migration.
+
+Never pass `DATABASE_URL` with `--set-env-vars`, in a command argument, or via a
+copied local value. Earlier maintenance created Cloud Audit records containing
+a plaintext migration URL. Those locked records are retained even though the
+job was deleted. The active database secret differs from the exposed value, but
+the old database password must also have been revoked at PostgreSQL.
+
+Deploy a temporary, secret-backed migration job using the candidate image:
+
+```bash
+MIGRATION_JOB="vedika-prisma-migrate"
+
+gcloud run jobs deploy "$MIGRATION_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account=vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION}" \
+  --command=/app/node_modules/.bin/prisma \
+  --args=migrate,deploy,--config=prisma.config.runtime.ts \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+```
+
+Execute it and wait for completion:
+
+```bash
+gcloud run jobs execute "$MIGRATION_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --wait
+
+gcloud run jobs executions list \
+  --job="$MIGRATION_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1
+```
+
+Do not promote traffic unless the migration execution succeeded. Preserve the
+execution name and result in the release record. The temporary job may be
+deleted after the release is confirmed; because it uses a Secret Manager
+reference, keeping it briefly does not expose the secret payload.
+
+The job needs the same Direct VPC path as the API. If it reports
+`no pg_hba.conf entry`, verify both:
+
+- the job uses `vedika-run-us-central1`
+- PostgreSQL permits the `10.10.0.0/26` Cloud Run subnet for the application
+  database and role
+
+## Promote and verify
+
+Promote only the explicit candidate revision:
+
+```bash
+gcloud run services update-traffic vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --to-revisions="${NEW_REVISION}=100"
+```
+
+Then verify:
+
+```bash
+gcloud run services describe vedika \
+  --project=vedika-494214 \
+  --region=us-central1
+
+curl --fail --silent --show-error \
+  https://vedika-xrqo2njjla-uc.a.run.app/health
+
+gcloud run services logs read vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --limit=100
+```
+
+Release verification should include:
+
+- canonical `/health`
+- an authenticated read-only database-backed endpoint
+- no new 5xx spike
+- no database connection or Prisma initialization errors
+- Eventarc authentication still succeeds
+- a finalized recording is processed or acknowledged as already imported
+- the traffic map points only to the intended revision
+- the active revision still has pinned secret references and the intended VPC
+  settings
+
+Remove the candidate tag after the rollout:
+
+```bash
+gcloud run services update-traffic vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --remove-tags=candidate
+```
+
+## Application rollback
+
+Traffic rollback is immediate and does not rebuild:
+
+```bash
+gcloud run services update-traffic vedika \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --to-revisions="${PREVIOUS_REVISION}=100"
+```
+
+After rollback, verify health, a database-backed read, and logs.
+
+Traffic rollback does **not** undo migrations. If the new migration is not
+backward compatible with the previous revision, stop and use the migration's
+reviewed recovery plan. Never improvise destructive SQL during an incident.
+
+## Secret rotation
+
+Add new secret payloads through standard input or an approved secure workflow,
+not command-line values:
+
+```bash
+gcloud secrets versions add vedika-runtime-jwt-secret \
+  --project=vedika-494214 \
+  --data-file=-
+```
+
+For database credential rotation:
+
+1. create or rotate the PostgreSQL credential using an approved database
+   procedure
+2. create a new `vedika-runtime-database-url` version containing the matching
+   URL
+3. deploy a no-traffic candidate pinned to that version
+4. validate database connectivity
+5. promote the candidate
+6. verify all active revisions use the new version
+7. revoke the old credential in PostgreSQL
+8. disable the old Secret Manager version
+
+Disabling a Secret Manager version does not invalidate a database password.
+
+JWT rotation invalidates existing access tokens signed by the old secret.
+Coordinate the user impact and refresh-token behavior before promotion.
+
+## Eventarc call-record ingestion
+
+Normal call-record operation is event-driven:
+
+1. a recording is finalized in the Firebase Storage bucket
+2. the regional Eventarc trigger publishes through its generated Pub/Sub topic
+3. the push subscription sends a Google OIDC token whose audience is the exact
+   production endpoint
+4. the application validates audience and Eventarc service-account email
+5. the importer creates the File, CustomerInteraction, and CallRecord
+   transactionally
+6. duplicates are acknowledged as already imported
+7. persistence failures return 5xx so Eventarc retries
+
+The generated resources currently use:
+
+- topic `eventarc-asia-south1-call-record-storage-finalized-220`
+- subscription `eventarc-asia-south1-call-record-storage-finalized-sub-094`
+- 24-hour message retention
+- retry backoff from 10 to 600 seconds
+
+The 24-hour retention and lack of a dead-letter queue are accepted constraints.
+`POST /call-records/sync` is the reconciliation/backfill path after a longer
+outage.
+
+The Cloud Storage service agent has Pub/Sub Publisher only on the generated
+Eventarc topic. Do not replace this with a permanent project-wide Publisher
+grant. If trigger creation temporarily requires the project role, remove it
+after provisioning and preserve the exact-topic binding.
+
+Verify the flow:
+
+```bash
+gcloud eventarc triggers describe call-record-storage-finalized \
+  --project=vedika-494214 \
+  --location=asia-south1
+
+gcloud pubsub subscriptions describe \
+  eventarc-asia-south1-call-record-storage-finalized-sub-094 \
+  --project=vedika-494214
+
+gcloud pubsub topics get-iam-policy \
+  eventarc-asia-south1-call-record-storage-finalized-220 \
+  --project=vedika-494214
+
+gcloud logging read \
+  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND textPayload:"[call-records/eventarc]"' \
+  --project=vedika-494214 \
+  --freshness=24h \
+  --limit=100 \
+  --order=desc
+```
+
+The repository's local fixture script is ignored by Git and is not part of a
+clean checkout. Do not make production maintenance depend on that untracked
+helper until it is deliberately versioned and reviewed.
+
+## Database host maintenance
+
+The database is self-managed PostgreSQL, not Cloud SQL. The maintainer owns:
+
+- operating-system security updates and reboots
+- PostgreSQL updates
+- database backups and restore testing
+- disk-capacity monitoring
+- PostgreSQL logs and performance
+- `pg_hba.conf`
+- role and password rotation
+- vacuum/analyze health
+- recovery from VM, disk, or data loss
+
+SSH ingress is limited to Google's IAP range and the `vedika-db` network tag.
+PostgreSQL ingress is limited to the Cloud Run subnet on TCP 5432. The VM
+currently also has external NAT, but there is no broad public ingress firewall
+rule in `vedika-net`.
+
+Use IAP rather than opening SSH or PostgreSQL to the internet:
+
+```bash
+gcloud compute ssh vedika-db \
+  --project=vedika-494214 \
+  --zone=us-central1-a \
+  --tunnel-through-iap
+```
+
+Host-level commands may require `sudo`; follow the organization's access and
+change-control policy.
+
+## Backups and recovery
+
+As of the verified snapshot:
+
+- no Compute Engine snapshots of `vedika-db` were found
+- no snapshot resource policy was attached
+- VM deletion protection was disabled
+- the boot disk is configured to auto-delete with the VM
+
+This is the most important unowned operational risk. Before routine maintenance
+is considered safe:
+
+1. choose a PostgreSQL-aware backup method
+2. store backups outside the VM's boot disk
+3. define retention and encryption
+4. automate backup-failure alerting
+5. document recovery time and recovery point objectives
+6. perform and record a restore test
+7. decide whether to enable VM deletion protection and/or detach disk lifecycle
+   from VM deletion
+
+Disk snapshots alone are not a substitute for a tested PostgreSQL backup, but
+they can be one layer of recovery.
+
+Do not claim a backup exists merely because Storage soft delete is enabled; that
+policy applies to objects in the Firebase Storage bucket, not PostgreSQL.
+
+## Storage maintenance
+
+The Firebase Storage bucket was verified with:
+
+- regional location `asia-south1`
+- seven-day soft delete
+- uniform bucket-level access disabled
+- legacy ACLs still present
+- runtime service account restricted to a custom metadata-listing role
+
+The call-record importer reads metadata and never downloads audio. Review
+bucket ACLs, uniform access, object lifecycle, retention, and soft-delete costs
+before changing them because Firebase client behavior may depend on the current
+configuration.
+
+## IAM and identity boundaries
+
+Current intended boundaries:
+
+- Cloud Run is invokable by `allUsers`; application authentication protects
+  normal API routes.
+- `vedika-runtime` runs the container and can access only the two runtime
+  secrets plus the bucket metadata-listing role needed by reconciliation.
+- `eventarc-call-records` has Eventarc Event Receiver and is the identity
+  expected by the ingestion route.
+- the Cloud Storage service agent publishes only to the generated Eventarc
+  topic.
+- neither application service account has a user-managed key.
+- an operator identity currently has Token Creator on the Eventarc service
+  account for exact local OIDC replay.
+
+Token Creator is a standing ability to mint tokens accepted by the production
+Eventarc route. Remove that binding when exact local replay is no longer
+needed. Do not create service-account keys for local testing.
+
+Review IAM by resource; project-only IAM output does not include secret,
+bucket, topic, or service-account policies.
+
+## Observability
+
+Useful application log markers:
+
+- `[call-records/sync] started`
+- `[call-records/sync] prefix completed`
+- `[call-records/sync] completed`
+- `[call-records/sync] failed`
+- `[call-records/eventarc] finalized object processed`
+- `[call-records/eventarc] finalized object persistence failed`
+- `[http] unhandled request error`
+
+Call-record logs contain timing breakdowns and hashed object identifiers rather
+than paths or phone numbers. Request errors include a request ID, trace ID when
+present, safe error class/code, and a stack fingerprint.
+
+At minimum, alert on:
+
+- Cloud Run 5xx rate and latency
+- instance startup failures
+- database connection failures
+- Eventarc push failures or growing undelivered-message age
+- database VM stopped/unhealthy
+- disk utilization
+- PostgreSQL backup failures
+- absence of expected backups
+- secret access anomalies
+
+No alerting configuration is defined in this repository. Verify the live
+Monitoring project separately and assign ownership.
+
+## Incident playbooks
+
+### API is unavailable or returning 5xx
+
+1. Check Cloud Run service readiness and traffic allocation.
+2. Inspect revision logs and the `[http] unhandled request error` fingerprint.
+3. Check whether failures began with a deployment or secret change.
+4. Confirm the database VM is running.
+5. Confirm the active revision still has Direct VPC egress and pinned secrets.
+6. If a new revision caused the incident, route traffic to the recorded
+   previous revision.
+7. If a migration caused incompatibility, use its reviewed database recovery
+   procedure.
+
+### Database connection failures
+
+1. Confirm `vedika-db` is running.
+2. Confirm Cloud Run/job network and subnet.
+3. Confirm the TCP 5432 firewall rule still accepts `10.10.0.0/26`.
+4. Check PostgreSQL service status and `pg_hba.conf` through IAP.
+5. Confirm the secret version is enabled and the active revision references it.
+6. Do not print or paste the URL while diagnosing.
+
+### Eventarc imports stop
+
+1. Confirm the trigger and subscription are active.
+2. Confirm the push audience, service-account email, endpoint, and application
+   environment variables are identical.
+3. Search Cloud Run logs for Eventarc authentication, validation, and
+   persistence failures.
+4. Check Pub/Sub delivery metrics and retry age.
+5. Confirm the Storage service agent still publishes to the generated topic.
+6. After recovery, run the authenticated reconciliation endpoint for the
+   affected date range.
+
+### Deployment builds but candidate does not start
+
+1. Keep traffic on the old revision.
+2. Inspect candidate revision logs.
+3. Confirm `Dockerfile`, `.gcloudignore`, `.yarn`, `dist`, Prisma schema, and
+   runtime Prisma configuration were included correctly.
+4. Confirm the candidate has secret references and VPC configuration.
+5. Abandon the failed candidate; do not promote it.
+
+### Database disk is near capacity
+
+1. Stop nonessential writes if data integrity is at risk.
+2. Create and verify a recovery point.
+3. Inspect PostgreSQL tables, indexes, WAL, logs, and temporary files.
+4. Resize the persistent disk if required.
+5. Expand the filesystem and verify PostgreSQL health.
+6. Record the cause and add an alert threshold.
+
+## Known deployment history and traps
+
+The following failures already occurred:
+
+- A source/buildpack deployment produced an image without `dist/server.js`.
+- The service retained an old base-image setting; `--clear-base-image` was
+  required when moving to the checked-in Dockerfile.
+- An earlier `.gcloudignore` inherited `.gitignore` and excluded `.yarn`,
+  breaking the Docker build context.
+- A migration job was configured once with a plaintext database URL. Cloud
+  Audit logs retain that value even after deleting the job. Always use
+  `--set-secrets`.
+- The first local fixture helper read the wrong `gcloud storage objects
+  describe` field (`timeCreated` instead of `creation_time`).
+- The helper initially discovered impersonation failure only after uploading a
+  production fixture. Preflight all non-mutating checks before production
+  writes.
+
+Do not "simplify" the deployment by removing the Dockerfile, Direct VPC
+settings, pinned secrets, exact Eventarc audience, or runtime service accounts
+without replacing the behavior intentionally.
+
+## Routine maintenance cadence
+
+### Every deployment
+
+- validate checkout, tests, build, and upload manifest
+- record commit, previous revision, candidate revision, image digest, migration
+  execution, and secret versions
+- deploy without traffic first
+- run secret-backed migrations
+- verify before and after promotion
+- retain a rollback target
+
+### Weekly
+
+- review Cloud Run and Eventarc errors
+- review database disk capacity and PostgreSQL logs
+- verify the latest backup completed
+- investigate unexpected secret access
+
+### Monthly
+
+- patch Debian and PostgreSQL through an approved maintenance window
+- test backup restoration
+- review IAM at project and resource level
+- review enabled secret versions
+- remove unneeded Token Creator access
+- review Artifact Registry growth and retention
+- review Firebase Storage soft-delete and lifecycle costs
+- verify Eventarc reconciliation readiness
+
+### Quarterly
+
+- perform a rollback exercise
+- perform a database restore exercise
+- review recovery objectives
+- review Cloud Run sizing, min/max scaling, and costs
+- review whether self-managed PostgreSQL on `e2-micro` is still appropriate
+- review container vulnerability scanning and dependency posture
+
+## Current operational risks
+
+1. **Database recovery:** no automated snapshot policy or verified backup was
+   found; deletion protection is off and the boot disk auto-deletes.
+2. **Manual releases:** no CI/CD or infrastructure-as-code definition is
+   checked in, so configuration drift and operator error are possible.
+3. **Scaling ambiguity:** service maximum 20 versus active revision maximum 1.
+4. **Cold starts:** minimum instances is zero.
+5. **Migration history:** old plaintext credentials remain in locked audit logs;
+   verify the corresponding PostgreSQL password was revoked.
+6. **Artifact hygiene:** the source-deploy repository was about 1.17 GB and
+   container vulnerability scanning was disabled at verification time.
+7. **Bucket controls:** uniform bucket-level access is disabled and legacy ACLs
+   remain.
+8. **Local replay access:** a human operator retains Token Creator on the
+   production Eventarc identity.
+9. **Local fixture tooling:** the upload/replay helper is ignored by Git and not
+   part of the maintainable repository.
+
+These are documented risks, not authorization to change production. Each needs
+an owner, approved remediation, and a rollback/recovery plan.
+
+## Release record template
+
+For each production change, record:
+
+```text
+Date/time:
+Operator:
+Approved by:
+Git commit:
+Change summary:
+Previous revision:
+Candidate/new revision:
+Image digest:
+Database migration(s):
+Migration execution:
+Database recovery point:
+Database secret version:
+JWT secret version:
+Pre-promotion checks:
+Traffic promotion time:
+Post-promotion checks:
+Rollback result, if used:
+Follow-up actions:
+```
+
+Do not include secret payloads or customer data.
+
+## Documentation map
+
+- [README.md](../README.md): local development and repository entrypoint
+- [deploy-cloud-run-e2-micro.md](./deploy-cloud-run-e2-micro.md): deployment
+  history and original Cloud Run/VM debugging context
+- [call-record-eventarc.md](./call-record-eventarc.md): Eventarc ingestion
+  application contract and trigger context
+- [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md):
+  reconciliation importer contract
+- [api-reference.md](./api-reference.md): human-readable API reference
+- [openapi.yaml](./openapi.yaml): machine-readable public API contract
+
+When live state changes, update this handoff in the same change as the
+deployment whenever practical. Preserve history in Git; do not leave stale
+resource names presented as current facts.
+
+## Suggested skills for future Codex maintenance sessions
+
+- Use `review` before a production release to compare the change against
+  repository standards and the originating requirement.
+- Use `diagnose` for deployment, Eventarc, database, or performance incidents.
+- Use `handoff` at the end of a maintenance session to preserve decisions,
+  evidence, remaining risks, and exact next steps without copying secrets.
+

@@ -1261,8 +1261,8 @@ paths:
     patch:
       tags: [Customer Interactions]
       operationId: updateCustomerInteractionIgnored
-      summary: Toggle ignored state
-      description: Updates only the `ignored` flag on a customer interaction.
+      summary: Update ignored state
+      description: Updates only the ignored state. Setting `ignored` to true records the current server timestamp in Asia/Kolkata; setting it to false clears `ignoredOn`.
       security:
         - bearerAuth: []
       parameters:
@@ -2416,7 +2416,7 @@ components:
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignored, eventBookingIds, gcsPath, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteId]
       properties:
         id:
           type: string
@@ -2431,8 +2431,11 @@ components:
         occurredAt:
           type: string
           format: date-time
-        ignored:
-          type: boolean
+        ignoredOn:
+          type: string
+          format: date-time
+          nullable: true
+          description: Timestamp when the interaction was last ignored, expressed in Asia/Kolkata with a `+05:30` offset.
         eventBookingIds:
           type: array
           items:

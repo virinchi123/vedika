@@ -163,7 +163,7 @@ const createCustomerInteractionRecord = async (
   interactionType: CustomerInteractionType;
   occurredAt: string;
   createdAt: string;
-  ignored: boolean;
+  ignoredOn: Date | null;
   eventBookingIds: string[];
   voiceNote: Partial<{
     gcsPath: string;
@@ -175,7 +175,7 @@ const createCustomerInteractionRecord = async (
   const {
     interactionType = CustomerInteractionType.PHONE_IN,
     createdAt = "2026-04-19T11:15:00.000Z",
-    ignored = false,
+    ignoredOn = null,
     eventBookingIds = [],
     voiceNote,
   } = overrides;
@@ -186,7 +186,7 @@ const createCustomerInteractionRecord = async (
       interactionType,
       occurredAt: new Date(occurredAt),
       createdAt: new Date(createdAt),
-      ignored,
+      ignoredOn,
       eventBookings: {
         connect: eventBookingIds.map((id) => ({ id })),
       },
@@ -230,7 +230,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       response.body.customerInteraction.occurredAt,
       "2026-04-22T08:00:00.000Z",
     );
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
     assert.equal(response.body.customerInteraction.gcsPath, null);
     assert.equal(response.body.customerInteraction.voiceNoteId, voiceNote.id);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
@@ -300,7 +300,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.pageInfo.limit, 2);
     assert.equal(response.body.pageInfo.hasNextPage, true);
     assert.ok(typeof response.body.pageInfo.nextCursor === "string");
-    assert.equal(response.body.customerInteractions[0].ignored, false);
+    assert.equal(response.body.customerInteractions[0].ignoredOn, null);
     assert.equal(response.body.customerInteractions[0].gcsPath, callRecording.gcsPath);
     assert.equal(response.body.customerInteractions[0].voiceNoteId, null);
     assert.deepEqual(response.body.customerInteractions[0].eventBookingIds, []);
@@ -382,7 +382,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     await createCustomerInteractionRecord({
       occurredAt: "2026-07-20T12:30:00.000Z",
       eventBookingIds: [targetEventBooking.id],
-      ignored: true,
+      ignoredOn: new Date("2026-07-20T12:00:00.000Z"),
     });
 
     const firstPage = await api
@@ -547,17 +547,17 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.WALK_IN,
       createdAt: "2026-04-10T10:00:00.000Z",
-      ignored: false,
+      ignoredOn: null,
     });
     await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.PHONE_IN,
       createdAt: "2026-04-11T10:00:00.000Z",
-      ignored: true,
+      ignoredOn: new Date("2026-04-11T12:00:00.000Z"),
     });
     await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.MISSED_CALL,
       createdAt: "2026-04-12T10:00:00.000Z",
-      ignored: true,
+      ignoredOn: new Date("2026-04-12T12:00:00.000Z"),
     });
 
     const response = await api
@@ -572,20 +572,20 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       response.body.customerInteractions.map(
         (customerInteraction: {
           interactionType: CustomerInteractionType;
-          ignored: boolean;
+          ignoredOn: string | null;
         }) => ({
           interactionType: customerInteraction.interactionType,
-          ignored: customerInteraction.ignored,
+          ignoredOn: customerInteraction.ignoredOn,
         }),
       ),
       [
         {
           interactionType: CustomerInteractionType.MISSED_CALL,
-          ignored: true,
+          ignoredOn: "2026-04-12T12:00:00.000+05:30",
         },
         {
           interactionType: CustomerInteractionType.PHONE_IN,
-          ignored: true,
+          ignoredOn: "2026-04-11T12:00:00.000+05:30",
         },
       ],
     );
@@ -596,17 +596,17 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.WALK_IN,
       createdAt: "2026-04-10T10:00:00.000Z",
-      ignored: true,
+      ignoredOn: new Date("2026-04-10T12:00:00.000Z"),
     });
     await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.PHONE_IN,
       createdAt: "2026-04-11T10:00:00.000Z",
-      ignored: false,
+      ignoredOn: null,
     });
     await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.MISSED_CALL,
       createdAt: "2026-04-12T10:00:00.000Z",
-      ignored: false,
+      ignoredOn: null,
     });
 
     const response = await api
@@ -621,20 +621,20 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       response.body.customerInteractions.map(
         (customerInteraction: {
           interactionType: CustomerInteractionType;
-          ignored: boolean;
+          ignoredOn: string | null;
         }) => ({
           interactionType: customerInteraction.interactionType,
-          ignored: customerInteraction.ignored,
+          ignoredOn: customerInteraction.ignoredOn,
         }),
       ),
       [
         {
           interactionType: CustomerInteractionType.MISSED_CALL,
-          ignored: false,
+          ignoredOn: null,
         },
         {
           interactionType: CustomerInteractionType.PHONE_IN,
-          ignored: false,
+          ignoredOn: null,
         },
       ],
     );
@@ -727,7 +727,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       response.body.customerInteraction.occurredAt,
       "2026-04-19T11:15:00.000Z",
     );
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
     assert.equal(response.body.customerInteraction.voiceNoteId, null);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, []);
 
@@ -841,7 +841,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       response.body.customerInteraction.interactionType,
       CustomerInteractionType.WALK_IN,
     );
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
       firstEventBooking.id,
       secondEventBooking.id,
@@ -1051,7 +1051,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
       replacementEventBooking.id,
     ]);
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
   });
 
   it("clears event booking ids on update when an empty array is provided", async () => {
@@ -1081,7 +1081,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, []);
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
   });
 
   it("adds a voice note on update when none exists", async () => {
@@ -1360,7 +1360,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.status, 200);
     assert.equal(response.body.customerInteraction.id, existingCustomerInteraction.id);
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
   });
 
   it("replaces event bookings with multiple bookings", async () => {
@@ -1478,9 +1478,13 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ].sort());
   });
 
-  it("updates a customer interaction ignored state to true", async () => {
+  it("sets an IST ignored-on timestamp when ignoring a customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
-    const existingCustomerInteraction = await createCustomerInteractionRecord();
+    const previousIgnoredOn = new Date("2026-04-19T12:00:00.000Z");
+    const existingCustomerInteraction = await createCustomerInteractionRecord({
+      ignoredOn: previousIgnoredOn,
+    });
+    const minimumIgnoredOn = Date.now() + 5.5 * 60 * 60 * 1_000;
 
     const response = await api
       .patch(`/customer-interactions/${existingCustomerInteraction.id}/ignore`)
@@ -1489,24 +1493,34 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(response.status, 200);
     assert.equal(response.body.customerInteraction.id, existingCustomerInteraction.id);
-    assert.equal(response.body.customerInteraction.ignored, true);
+    assert.match(
+      response.body.customerInteraction.ignoredOn,
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+05:30$/,
+    );
+    assert.equal(response.body.customerInteraction.ignored, undefined);
 
     const storedCustomerInteraction = await prisma.customerInteraction.findUnique({
       where: {
         id: existingCustomerInteraction.id,
       },
       select: {
-        ignored: true,
+        ignoredOn: true,
       },
     });
 
-    assert.deepEqual(storedCustomerInteraction, { ignored: true });
+    assert.ok(storedCustomerInteraction?.ignoredOn !== null);
+    assert.ok(storedCustomerInteraction.ignoredOn.getTime() >= minimumIgnoredOn);
+    assert.notEqual(storedCustomerInteraction.ignoredOn.getTime(), previousIgnoredOn.getTime());
+    assert.equal(
+      `${storedCustomerInteraction.ignoredOn.toISOString().slice(0, -1)}+05:30`,
+      response.body.customerInteraction.ignoredOn,
+    );
   });
 
-  it("updates a customer interaction ignored state back to false", async () => {
+  it("clears ignoredOn when unignoring a customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord({
-      ignored: true,
+      ignoredOn: new Date("2026-04-19T12:00:00.000Z"),
     });
 
     const response = await api
@@ -1515,18 +1529,18 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       .send(buildIgnoreCustomerInteractionPayload(false));
 
     assert.equal(response.status, 200);
-    assert.equal(response.body.customerInteraction.ignored, false);
+    assert.equal(response.body.customerInteraction.ignoredOn, null);
 
     const storedCustomerInteraction = await prisma.customerInteraction.findUnique({
       where: {
         id: existingCustomerInteraction.id,
       },
       select: {
-        ignored: true,
+        ignoredOn: true,
       },
     });
 
-    assert.deepEqual(storedCustomerInteraction, { ignored: false });
+    assert.deepEqual(storedCustomerInteraction, { ignoredOn: null });
   });
 
   it("returns not found when ignoring an unknown customer interaction", async () => {

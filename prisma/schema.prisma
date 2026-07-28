@@ -195,7 +195,7 @@ model CustomerInteraction {
   updatedAt       DateTime                @updatedAt
   interactionType CustomerInteractionType
   occurredAt      DateTime
-  ignored         Boolean                 @default(false)
+  ignoredOn       DateTime?
   callRecord      CallRecord?
   eventBookings   EventBooking[]
   followups       Followup[]

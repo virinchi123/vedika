@@ -1350,7 +1350,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
       "updatedAt": "2026-04-12T10:00:00.000Z",
       "interactionType": "PHONE_IN",
       "occurredAt": "2026-04-19T11:15:00.000Z",
-      "ignored": false,
+      "ignoredOn": null,
       "gcsPath": null,
       "voiceNoteId": null,
       "eventBookingIds": [
@@ -1388,7 +1388,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
     "updatedAt": "2026-04-12T10:00:00.000Z",
     "interactionType": "MISSED_CALL",
     "occurredAt": "2026-04-22T08:00:00.000Z",
-    "ignored": false,
+    "ignoredOn": null,
     "gcsPath": null,
     "voiceNoteId": "uuid",
     "eventBookingIds": [
@@ -1429,7 +1429,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
     "updatedAt": "2026-04-12T10:00:00.000Z",
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
-    "ignored": false,
+    "ignoredOn": null,
     "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
@@ -1473,7 +1473,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "updatedAt": "2026-04-12T10:05:00.000Z",
     "interactionType": "MISSED_CALL",
     "occurredAt": "2026-04-21T09:00:00.000Z",
-    "ignored": false,
+    "ignoredOn": null,
     "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
@@ -1527,7 +1527,7 @@ Replaces the event bookings associated with an existing interaction. The supplie
     "updatedAt": "2026-04-12T10:05:00.000Z",
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
-    "ignored": false,
+    "ignoredOn": null,
     "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
@@ -1544,7 +1544,8 @@ Replaces the event bookings associated with an existing interaction. The supplie
 
 ### PATCH /customer-interactions/{id}/ignore
 
-Toggles the ignored state on a customer interaction. This route only updates the `ignored` flag.
+Updates the ignored state on a customer interaction. Sending `true` records the current
+server timestamp in Asia/Kolkata; sending `false` clears it.
 
 - Auth: bearer access token required
 - Path params:
@@ -1567,7 +1568,7 @@ Toggles the ignored state on a customer interaction. This route only updates the
     "updatedAt": "2026-04-12T10:05:00.000Z",
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
-    "ignored": true,
+    "ignoredOn": "2026-04-19T16:45:00.000+05:30",
     "gcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": []

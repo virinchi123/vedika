@@ -270,7 +270,7 @@ describe("call record routes", () => {
     assert.equal(record.file?.eventBookingId, null);
     assert.equal(record.customerInteraction?.interactionType, "PHONE_IN");
     assert.equal(record.customerInteraction?.occurredAt.toISOString(), object.timeCreated!.toISOString());
-    assert.equal(record.customerInteraction?.ignored, false);
+    assert.equal(record.customerInteraction?.ignoredOn, null);
     assert.deepEqual(record.customerInteraction?.eventBookings, []);
   });
 

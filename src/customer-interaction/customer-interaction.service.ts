@@ -23,7 +23,7 @@ const customerInteractionSelect = {
   updatedAt: true,
   interactionType: true,
   occurredAt: true,
-  ignored: true,
+  ignoredOn: true,
   voiceNote: {
     select: {
       id: true,
@@ -98,10 +98,11 @@ export type CustomerInteractionEventBookingReplacementInput = {
 
 export type CustomerInteractionResponse = Omit<
   CustomerInteractionRecord,
-  "callRecord" | "eventBookings" | "voiceNote"
+  "callRecord" | "eventBookings" | "ignoredOn" | "voiceNote"
 > & {
   eventBookingIds: string[];
   gcsPath: string | null;
+  ignoredOn: string | null;
   voiceNoteId: string | null;
 };
 
@@ -130,6 +131,15 @@ const clearVoiceNoteRequiredError = () =>
     "clearVoiceNote must be true when changing a walk-in with a voice note away from WALK_IN.",
   );
 
+const indiaUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1_000;
+
+// CustomerInteraction.ignoredOn is a PostgreSQL TIMESTAMP without timezone. Its UTC
+// date components intentionally hold the Asia/Kolkata wall-clock time.
+const getCurrentIndiaTimestamp = (): Date => new Date(Date.now() + indiaUtcOffsetMilliseconds);
+
+const formatIndiaTimestamp = (value: Date): string =>
+  `${value.toISOString().slice(0, -1)}+05:30`;
+
 const isForeignKeyError = (error: unknown): boolean => {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
 };
@@ -151,12 +161,14 @@ const throwFileConflictError = (error: unknown): never => {
 const serializeCustomerInteraction = (
   customerInteraction: CustomerInteractionRecord,
 ): CustomerInteractionResponse => {
-  const { callRecord, eventBookings, voiceNote, ...customerInteractionData } = customerInteraction;
+  const { callRecord, eventBookings, ignoredOn, voiceNote, ...customerInteractionData } =
+    customerInteraction;
 
   return {
     ...customerInteractionData,
     eventBookingIds: eventBookings.map((eventBooking) => eventBooking.id),
     gcsPath: callRecord?.file?.gcsPath ?? null,
+    ignoredOn: ignoredOn === null ? null : formatIndiaTimestamp(ignoredOn),
     voiceNoteId: voiceNote?.id ?? null,
   };
 };
@@ -369,7 +381,7 @@ export const listCustomerInteractions = async ({
 
   if (ignored !== null) {
     whereConditions.push({
-      ignored,
+      ignoredOn: ignored ? { not: null } : null,
     });
   }
 
@@ -484,7 +496,7 @@ export const updateCustomerInteractionIgnored = async (
         id,
       },
       data: {
-        ignored: data.ignored,
+        ignoredOn: data.ignored ? getCurrentIndiaTimestamp() : null,
       },
       select: customerInteractionSelect,
     });

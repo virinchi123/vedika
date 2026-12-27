@@ -87,6 +87,34 @@ const getRouteTemplate = (request: express.Request): string => {
     return typeof route?.path === "string" ? route.path : "unmatched";
 };
 
+type BodyFault = {statusCode: number; message: string};
+
+// The types that Express's body parser gives to faults of the caller.
+const bodyFaultsByType: ReadonlyMap<unknown, BodyFault> = new Map([
+    ["entity.too.large", {statusCode: 413, message: "Request body is too large."}],
+    ["charset.unsupported", {statusCode: 415, message: "Request body must use a supported charset, such as UTF-8."}],
+    ["encoding.unsupported", {statusCode: 415, message: "Request body must use a supported content encoding."}],
+    ["request.aborted", {statusCode: 400, message: "Request body is incomplete."}],
+]);
+
+// What zlib reports for corrupt or truncated data. The last pattern is for Brotli. Running out of memory isn't here.
+const corruptDataCodePattern = /^(?:Z_DATA_ERROR|Z_BUF_ERROR|Z_NEED_DICT|ERR_\w*_ERROR_FORMAT_\w+)$/;
+
+const getBodyFault = (error: unknown): BodyFault | null => {
+    if (!(error instanceof Error)) {
+        return null;
+    }
+
+    const {type, code, status} = error as Error & {type?: unknown; code?: unknown; status?: unknown};
+
+    // The body parser adds the status, so decompression elsewhere doesn't match.
+    if (status === 400 && typeof code === "string" && corruptDataCodePattern.test(code)) {
+        return {statusCode: 400, message: "Request body could not be decompressed."};
+    }
+
+    return bodyFaultsByType.get(type) ?? null;
+};
+
 export const app = express();
 
 // Decides which X-Forwarded-For entry request.ip is, and so which address the sign-in limits count.
@@ -140,16 +168,10 @@ app.use((error: unknown, request: express.Request, response: express.Response, _
         return;
     }
 
-    if (error instanceof Error && "type" in error && error.type === "entity.too.large") {
-        response.status(413).json({
-            error: "Request body is too large.",
-        });
-        return;
-    }
-
-    if (error instanceof Error && "type" in error && error.type === "charset.unsupported") {
-        response.status(415).json({
-            error: "Request body must use a supported charset, such as UTF-8.",
+    const bodyFault = getBodyFault(error);
+    if (bodyFault !== null) {
+        response.status(bodyFault.statusCode).json({
+            error: bodyFault.message,
         });
         return;
     }

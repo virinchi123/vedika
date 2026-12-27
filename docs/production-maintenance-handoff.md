@@ -436,6 +436,107 @@ The job needs the same Direct VPC path as the API. If it reports
 - PostgreSQL permits the `10.10.0.0/26` Cloud Run subnet for the application
   database and role
 
+## First Admin
+
+Public registration is closed and only an Admin can add users, so a command
+creates the first Admin. The release that introduces roles needs this order:
+
+1. Run the migrations with the job above.
+2. Run this command.
+3. Promote the new revision.
+
+If the new revision is promoted first, nobody has a role, so everyone is denied
+until the command has run.
+
+The command takes this JSON. Replace every placeholder:
+
+```json
+{"name":"<full name>","phoneNumber":"<10-digit mobile number>","password":"<new password>","existingEmail":"<email address of their account>"}
+```
+
+- With `existingEmail`, that account becomes the Admin. It keeps its id and other
+  roles, gets this name, number and password, and is signed out everywhere.
+- Leave `existingEmail` out to create a new account.
+- Once an Admin exists, the command refuses anyone else. For an existing Admin,
+  found by `phoneNumber` or `existingEmail`, it resets the password and signs
+  them out everywhere. Their name and number stay as they were, even if the JSON
+  has different ones.
+
+Put the JSON in a temporary secret. The command below waits for input: paste the
+JSON, press Enter, then Ctrl-D. That keeps it out of the shell history. Never put
+it in a command argument, an ordinary environment variable or a file.
+
+```bash
+ADMIN_SECRET="vedika-bootstrap-admin"
+ADMIN_JOB="vedika-bootstrap-admin"
+
+gcloud secrets create "$ADMIN_SECRET" \
+  --project=vedika-494214 \
+  --replication-policy=automatic \
+  --data-file=-
+```
+
+Let the runtime service account read only this secret:
+
+```bash
+gcloud secrets add-iam-policy-binding "$ADMIN_SECRET" \
+  --project=vedika-494214 \
+  --member=serviceAccount:vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+```
+
+Run a one-off job from the candidate image, with the migration job's network
+settings:
+
+```bash
+gcloud run jobs deploy "$ADMIN_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account=vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION},BOOTSTRAP_ADMIN_JSON=${ADMIN_SECRET}:1" \
+  --command=node \
+  --args=dist/commands/bootstrap-admin.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute "$ADMIN_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --wait
+```
+
+The job's log shows only the Admin's user id or, if it failed, the reason:
+
+```bash
+gcloud logging read \
+  "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"${ADMIN_JOB}\"" \
+  --project=vedika-494214 \
+  --freshness=1h \
+  --limit=20
+```
+
+Then delete the job, its access and the secret, whether or not it succeeded. To
+try again, start over with a new secret.
+
+```bash
+gcloud run jobs delete "$ADMIN_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1
+
+gcloud secrets remove-iam-policy-binding "$ADMIN_SECRET" \
+  --project=vedika-494214 \
+  --member=serviceAccount:vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+
+gcloud secrets delete "$ADMIN_SECRET" \
+  --project=vedika-494214
+```
+
 ## Promote and verify
 
 Promote only the explicit candidate revision:

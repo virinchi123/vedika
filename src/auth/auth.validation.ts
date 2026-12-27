@@ -29,11 +29,11 @@ export const normalizeEmailAddress = (emailAddress: string): string => {
   return emailAddress.trim().toLowerCase();
 };
 
-export const parseEmailAddress = (value: unknown): string => {
-  const emailAddress = normalizeEmailAddress(ensureString(value, "emailAddress"));
+export const parseEmailAddress = (value: unknown, fieldName = "emailAddress"): string => {
+  const emailAddress = normalizeEmailAddress(ensureString(value, fieldName));
 
   if (emailAddress.length > maxEmailAddressLength || !emailPattern.test(emailAddress)) {
-    throw new HttpError(400, "emailAddress must be a valid email address.");
+    throw new HttpError(400, `${fieldName} must be a valid email address.`);
   }
 
   return emailAddress;

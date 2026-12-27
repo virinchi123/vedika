@@ -178,7 +178,7 @@ export const listUsers = async ({
   return { users: items, total, pageInfo };
 };
 
-const toAuditActor = ({ id, name, phoneNumber, emailAddress }: PublicUser): { id: string; name: string } => ({
+export const toAuditActor = ({ id, name, phoneNumber, emailAddress }: PublicUser): { id: string; name: string } => ({
   id,
   name: name ?? phoneNumber ?? emailAddress ?? id,
 });

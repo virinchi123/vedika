@@ -22,6 +22,7 @@ import {
 import type { StaffRole } from "../src/generated/prisma/client.js";
 import { createCrudRouter } from "../src/lib/crud-router.js";
 import { prisma } from "../src/lib/prisma.js";
+import { roleAssignmentRouter } from "../src/role-assignment/role-assignment.router.js";
 import { serviceCategoryRouter } from "../src/service-category/service-category.router.js";
 import { userRouter } from "../src/user/user.router.js";
 import {
@@ -328,6 +329,11 @@ describe("business routes", () => {
         continue;
       }
 
+      if ((layer.handle as unknown) === roleAssignmentRouter) {
+        otherRoutes.push(...listRoutes(roleAssignmentRouter.stack as unknown as RouterLayer[], "/role-assignments"));
+        continue;
+      }
+
       const matchingPrefixes = [...uncoveredPrefixes].filter((path) => layer.match(path));
 
       assert.equal(
@@ -346,7 +352,7 @@ describe("business routes", () => {
     // The request id, the JSON body parser and the error handler, as name/number of parameters.
     assert.deepEqual(pathlessHandlers, ["<anonymous>/3", "jsonParser/3", "<anonymous>/4"]);
 
-    // None of these gives access to business data. /auth, /users and /service-categories have their own tests.
+    // None of these gives access to business data. Apart from /health, each has its own tests.
     assert.deepEqual(
       otherRoutes.sort(),
       [
@@ -361,6 +367,12 @@ describe("business routes", () => {
         "GET /service-categories",
         "POST /service-categories",
         "PUT /service-categories/:id",
+        "GET /role-assignments",
+        "POST /role-assignments/staff",
+        "DELETE /role-assignments/staff/:role/:userId",
+        "POST /role-assignments/vendors",
+        "PATCH /role-assignments/vendors/:id",
+        "DELETE /role-assignments/vendors/:id",
       ].sort(),
     );
 

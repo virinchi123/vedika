@@ -1,9 +1,11 @@
+import type { Prisma } from "../generated/prisma/client.js";
 import type {
   ServiceCategoryGetPayload,
   ServiceCategorySelect,
 } from "../generated/prisma/models/ServiceCategory.js";
 import { createCreatedAtCrudService } from "../lib/crud-service.js";
 import { prisma } from "../lib/prisma.js";
+import { lockUserAdministration } from "../user/user-admin-lock.js";
 
 const serviceCategorySelect = {
   id: true,
@@ -27,17 +29,23 @@ const serviceCategoryConflictMessages = {
   "lower(name": "A service category with this name already exists.",
 } as const;
 
-const serviceCategoryCrud = createCreatedAtCrudService<
-  ServiceCategoryPayload,
-  typeof serviceCategorySelect,
-  ServiceCategoryResponse
->({
-  delegate: prisma.serviceCategory,
-  select: serviceCategorySelect,
-  notFoundMessage: "Service category not found.",
-  uniqueConstraintMessages: serviceCategoryConflictMessages,
-});
+const createServiceCategoryCrud = (delegate: Prisma.TransactionClient["serviceCategory"]) =>
+  createCreatedAtCrudService<ServiceCategoryPayload, typeof serviceCategorySelect, ServiceCategoryResponse>({
+    delegate,
+    select: serviceCategorySelect,
+    notFoundMessage: "Service category not found.",
+    uniqueConstraintMessages: serviceCategoryConflictMessages,
+  });
+
+const serviceCategoryCrud = createServiceCategoryCrud(prisma.serviceCategory);
 
 export const listServiceCategories = serviceCategoryCrud.list;
 export const createServiceCategory = serviceCategoryCrud.create;
-export const updateServiceCategory = serviceCategoryCrud.update;
+
+// Under the lock that role changes take, so a category can't be disabled halfway through an assignment.
+export const updateServiceCategory = (id: string, data: ServiceCategoryPayload): Promise<ServiceCategoryResponse> =>
+  prisma.$transaction(async (transactionClient) => {
+    await lockUserAdministration(transactionClient);
+
+    return createServiceCategoryCrud(transactionClient.serviceCategory).update(id, data);
+  });

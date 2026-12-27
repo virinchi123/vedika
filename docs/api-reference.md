@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `52` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, and `41` protected business routes.
+Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `41` protected business routes.
 
 ## Shared Conventions
 
@@ -18,11 +18,11 @@ Vedika exposes `52` JSON endpoints: `1` health check, `4` auth routes, `3` user 
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
-  - Every `/users` and `/service-categories` endpoint needs Admin.
+  - Every `/users`, `/service-categories` and `/role-assignments` endpoint needs Admin.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, or one over the size limit, with `413`, is rejected earlier.
 - A request body over 100 KB returns `413` with `Request body is too large.`, on every endpoint.
-- List endpoints sort by `createdAt` descending, then `id` descending.
+- List endpoints sort by `createdAt` descending, then `id` descending, unless they say otherwise.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
   - Default `limit`: `20`
@@ -440,6 +440,187 @@ Renames, enables or disables a service category. This is a full update, so `name
   - `403` the user isn't an Admin
   - `404` with `Service category not found.`
   - `409` with `A service category with this name already exists.` Changing only the capitals of its own name is allowed.
+
+## Role Assignments
+
+Only an Admin can use these endpoints. Admin, Manager and Viewer are staff roles. A Vendor always has a service category: someone holds the Vendor role while they have at least one vendor assignment, and has one for each category.
+
+Each change is saved completely or not at all, together with an audit record for every role or category it adds or removes. It applies to the person's existing tokens from their next request.
+
+### GET /role-assignments
+
+Lists the people in every role. It isn't paginated.
+
+- Auth: bearer access token required
+- Request: no query params or body
+- Success `200`:
+
+```json
+{
+  "roles": [
+    {
+      "role": "ADMIN",
+      "userCount": 1,
+      "users": [
+        {
+          "id": "uuid",
+          "name": "Asha Nair",
+          "phoneNumber": "9876543210",
+          "emailAddress": null
+        }
+      ]
+    },
+    {
+      "role": "MANAGER",
+      "userCount": 0,
+      "users": []
+    },
+    {
+      "role": "VENDOR",
+      "userCount": 1,
+      "assignments": [
+        {
+          "id": "uuid",
+          "user": {
+            "id": "uuid",
+            "name": "Satish Rao",
+            "phoneNumber": "9876543211",
+            "emailAddress": null
+          },
+          "serviceCategory": {
+            "id": "uuid",
+            "name": "Lighting",
+            "enabled": true
+          }
+        }
+      ]
+    },
+    {
+      "role": "VIEWER",
+      "userCount": 0,
+      "users": []
+    }
+  ]
+}
+```
+
+- All four roles are always present, in this order.
+- People are sorted by name, ignoring capitals. One person's vendor assignments are sorted by category name.
+- `userCount` counts people, so a Vendor with two categories counts once.
+- A category that was disabled after it was assigned is still listed, with `enabled: false`.
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+
+### POST /role-assignments/staff
+
+Gives one staff role to 1 to 100 people. People who already hold it stay as they are, and a repeated id counts as one person.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "role": "MANAGER",
+  "userIds": ["uuid"]
+}
+```
+
+- `role` is `ADMIN`, `MANAGER` or `VIEWER`.
+- Success `200`: every role assignment, as in `GET /role-assignments`
+- Common errors:
+  - `400` with `role must be ADMIN, MANAGER or VIEWER.`
+  - `400` with `userIds must be an array.` or `Select between 1 and 100 users.`
+  - `400` with `userId must be a string.`, `userId is required.` or `userId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `One of the selected users no longer exists.` Nobody is assigned.
+
+### DELETE /role-assignments/staff/{role}/{userId}
+
+Removes one staff role from one person. The account and its other roles stay. Admins can remove their own Admin role while another Admin remains.
+
+- Auth: bearer access token required
+- Path params:
+  - `role: ADMIN | MANAGER | VIEWER`
+  - `userId: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `role must be ADMIN, MANAGER or VIEWER.`
+  - `400` with `userId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Role assignment not found.` when the person doesn't hold the role
+  - `409` with `At least one Admin is required.`
+
+### POST /role-assignments/vendors
+
+Assigns 1 to 100 pairs of a person and a service category. Pairs that already exist stay as they are, even if the category is disabled, and a repeated pair counts as one.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "assignments": [
+    {
+      "userId": "uuid",
+      "serviceCategoryId": "uuid"
+    }
+  ]
+}
+```
+
+- Success `200`: every role assignment, as in `GET /role-assignments`
+- Common errors, none of which assigns anybody:
+  - `400` with `Select a service category for every Vendor.`
+  - `400` with `assignments must be an array.`, `Select between 1 and 100 Vendor assignments.` or `assignment must be an object.`
+  - `400` with `userId must be a string.`, `userId is required.` or `userId must not contain control characters.`
+  - `400` with `serviceCategoryId must be a string.` or `serviceCategoryId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `One of the selected users no longer exists.` or `Service category not found.`
+  - `409` with `This service category is disabled. Choose another.`
+
+### PATCH /role-assignments/vendors/{id}
+
+Changes the service category of one vendor assignment, which keeps its id. Sending its current category changes nothing, even if that category is disabled.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body:
+
+```json
+{
+  "serviceCategoryId": "uuid"
+}
+```
+
+- Success `200`: every role assignment, as in `GET /role-assignments`
+- Common errors:
+  - `400` with `Select a service category for every Vendor.`
+  - `400` with `serviceCategoryId must be a string.` or `serviceCategoryId must not contain control characters.`
+  - `400` with `vendorAssignmentId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Role assignment not found.` or `Service category not found.`
+  - `409` with `This service category is disabled. Choose another.`
+  - `409` with `This user is already assigned to that service category.`
+
+### DELETE /role-assignments/vendors/{id}
+
+Removes one vendor assignment. Removing someone's last one removes their Vendor role. The account and its other roles stay.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `vendorAssignmentId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Role assignment not found.`
 
 ## Event Statuses
 

@@ -102,6 +102,24 @@ The active revision was verified with:
 - Eventarc audience and service-account email supplied as ordinary environment
   variables
 
+`TRUST_PROXY_HOPS` doesn't need to be set. Its production default of `1` fits
+this setup: clients call the `run.app` URL directly, and Google's front end adds
+the caller's address as the last `X-Forwarded-For` entry. Change it if a load
+balancer or another proxy is put in front of the service.
+
+To confirm this on the live service, send 11 empty sign-in requests within a
+minute, each with a made-up address. The first 10 print `400` and the last
+prints `429`. If the last also prints `400`, the made-up address was believed.
+
+```bash
+for i in $(seq 1 11); do
+  curl --silent --output /dev/null --write-out '%{http_code}\n' \
+    --header "X-Forwarded-For: 198.51.100.$i" \
+    --header 'Content-Type: application/json' --data '{}' \
+    https://vedika-xrqo2njjla-uc.a.run.app/auth/login
+done
+```
+
 There are two scaling layers in the live service:
 
 - the service-level maximum currently reports `20`
@@ -110,7 +128,8 @@ There are two scaling layers in the live service:
 With one active revision, the revision limit is the effective cap. This mismatch
 is easy to misread and could matter during traffic splits. Reconcile it
 deliberately if the intended cost/concurrency policy is a strict service-wide
-maximum of one instance.
+maximum of one instance. The limits on password guessing are counted in each
+instance's memory, so they also rely on there being only one.
 
 Minimum instances is zero, so cold starts are expected. Recent Eventarc request
 latency was below two seconds, but that is an observation rather than a

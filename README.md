@@ -74,11 +74,19 @@ yarn typecheck
 
 The API uses short-lived bearer access tokens and opaque rotating refresh tokens.
 
-- `POST /auth/register` with `{ emailAddress, password, deviceName? }`
-- `POST /auth/login` with `{ emailAddress, password, deviceName? }`
+- `POST /auth/login` with `{ phoneNumber, password, deviceName? }` or `{ emailAddress, password, deviceName? }`
 - `POST /auth/refresh` with `{ refreshToken, deviceName? }`
 - `POST /auth/logout` with `{ refreshToken }`
 - `GET /auth/me` with `Authorization: Bearer <accessToken>`
+
+There is no public registration.
+
+Password guessing is limited in two ways, both answered with `429`:
+
+- 10 sign-in requests a minute from one network address. `/auth/refresh` has its own count of 10. `AUTH_RATE_LIMIT_WINDOW_MS` and `AUTH_RATE_LIMIT_MAX_REQUESTS` change this limit.
+- 10 failed sign-ins in 15 minutes for one phone number or email address, from any address and whether or not the account exists. A successful sign-in clears the count. Sessions that are already open keep working.
+
+These counts are held in memory. They reset when the server restarts, and they assume one running instance, which is today's production setting. With more instances, each would count separately.
 
 For React Native:
 
@@ -106,6 +114,8 @@ When `NODE_ENV=test`, the app intentionally switches to a separate test database
 - the integration test suite refuses to run destructive cleanup unless the connected database or schema name contains `test`
 
 In production, both `DATABASE_URL` and `JWT_SECRET` are required.
+
+`TRUST_PROXY_HOPS` is the number of proxies in front of the server. It decides which `X-Forwarded-For` entry counts as the caller's address for the sign-in limits. The default is `1` in production, because Cloud Run adds the caller's address as the last entry, and `0` elsewhere, which ignores the header. Raise it only when another proxy, such as a load balancer, is added: if it is too high, callers can invent their address. The server doesn't start unless it is a non-negative integer.
 
 `User.passwordHash` stores a versioned scrypt hash. Do not store plaintext passwords in the database.
 

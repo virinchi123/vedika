@@ -28,11 +28,8 @@ const deriveKey = async (password: string, salt: string, parameters: ScryptParam
   });
 };
 
-export const hashPassword = async (password: string): Promise<string> => {
-  const salt = randomBytes(16).toString("base64url");
-  const derivedKey = await deriveKey(password, salt, scryptParameters);
-
-  return [
+const serializeHash = (salt: string, derivedKey: Buffer): string =>
+  [
     algorithm,
     version,
     scryptParameters.N,
@@ -41,7 +38,17 @@ export const hashPassword = async (password: string): Promise<string> => {
     salt,
     derivedKey.toString("base64url"),
   ].join("$");
+
+const generateSalt = (): string => randomBytes(16).toString("base64url");
+
+export const hashPassword = async (password: string): Promise<string> => {
+  const salt = generateSalt();
+
+  return serializeHash(salt, await deriveKey(password, salt, scryptParameters));
 };
+
+// Matches no password. Checking against it takes as long as checking a real hash.
+export const unmatchablePasswordHash = serializeHash(generateSalt(), randomBytes(keyLength));
 
 export const verifyPassword = async (password: string, serializedHash: string): Promise<boolean> => {
   const [serializedAlgorithm, serializedVersion, rawN, rawR, rawP, salt, rawHash] = serializedHash.split("$");
@@ -70,6 +77,11 @@ export const verifyPassword = async (password: string, serializedHash: string): 
 
   const expectedHash = Buffer.from(rawHash, "base64url");
   const derivedKey = await deriveKey(password, salt, parameters);
+
+  // Older hashes use a lower p. Doing the remaining work keeps timing from showing that such an account exists.
+  if (parameters.p < scryptParameters.p) {
+    await deriveKey(password, salt, { ...parameters, p: scryptParameters.p - parameters.p });
+  }
 
   if (expectedHash.length !== derivedKey.length) {
     return false;

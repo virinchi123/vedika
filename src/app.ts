@@ -4,6 +4,7 @@ import {createHash, randomUUID} from "node:crypto";
 import {authRouter} from "./auth/auth.router.js";
 import {calendarEventRouter} from "./calendar-event/calendar-event.router.js";
 import {callRecordRouter} from "./call-record/call-record.router.js";
+import {appConfig} from "./config/app.js";
 import {customerInteractionRouter} from "./customer-interaction/customer-interaction.router.js";
 import {
     defaultBookingConfigurationRouter
@@ -84,6 +85,9 @@ const getRouteTemplate = (request: express.Request): string => {
 };
 
 export const app = express();
+
+// Decides which X-Forwarded-For entry request.ip is, and so which address the sign-in limits count.
+app.set("trust proxy", appConfig.trustProxyHops);
 
 app.use((_request, response, next) => {
     const requestId = randomUUID();

@@ -12,7 +12,7 @@
     "start": "CALL_RECORD_EVENTARC_AUDIENCE=http://localhost:3000/call-records/events/storage-finalized CALL_RECORD_EVENTARC_SERVICE_ACCOUNT_EMAIL=eventarc-call-records@vedika-494214.iam.gserviceaccount.com node dist/server.js",
     "typecheck": "yarn prisma:generate && tsc -p tsconfig.json --noEmit && tsc -p tests/tsconfig.json --noEmit",
     "test": "yarn prisma:generate && yarn prisma:migrate:test && yarn test:unit && yarn test:integration",
-    "test:unit": "node --import tsx --test tests/auth.validation.test.ts",
+    "test:unit": "node --import tsx --test tests/auth.validation.test.ts tests/env.test.ts tests/rate-limit.test.ts",
     "test:integration": "NODE_ENV=test TEST_DATABASE_NAME=vedika_test node --import tsx --test --test-concurrency=1 tests/*.integration.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",

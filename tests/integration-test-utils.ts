@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { once } from "node:events";
 import { after, beforeEach } from "node:test";
 
@@ -22,21 +21,6 @@ export const api = request(server);
 export const defaultPassword = "password123";
 
 let hasValidatedTestDatabase = false;
-
-type RegistrationPayloadOverrides = Partial<{
-  emailAddress: string;
-  password: string;
-  deviceName: string;
-}>;
-
-export const buildRegistrationPayload = (
-  overrides: RegistrationPayloadOverrides = {},
-) => ({
-  emailAddress: "person@example.com",
-  password: defaultPassword,
-  deviceName: "Pixel 9",
-  ...overrides,
-});
 
 export const assertSafeTestDatabase = async (): Promise<void> => {
   if (hasValidatedTestDatabase) {
@@ -183,18 +167,6 @@ export const resetDatabase = async () => {
   await prisma.user.deleteMany();
 };
 
-// Registers an Admin, so tests that aren't about access can use every route.
-export const registerAndAuthenticate = async (
-  registrationPayload = buildRegistrationPayload(),
-): Promise<string> => {
-  const registration = await api.post("/auth/register").send(registrationPayload);
-
-  assert.equal(registration.status, 201);
-  await prisma.userRole.create({ data: { userId: registration.body.user.id, role: "ADMIN" } });
-
-  return registration.body.accessToken as string;
-};
-
 let createdTestUserCount = 0;
 
 const nextTestPhoneNumber = (): string => {
@@ -242,6 +214,9 @@ export const authenticateAs = async (...roles: StaffRole[]): Promise<string> => 
 
   return signAccessToken({ userId: user.id, sessionId: session.id, issuedAtMs, expiresAtMs });
 };
+
+// An Admin, so tests that aren't about access can use every route.
+export const registerAndAuthenticate = (): Promise<string> => authenticateAs("ADMIN");
 
 export const setupIntegrationTestLifecycle = () => {
   beforeEach(async () => {

@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
-import {describe, it} from "node:test";
+import crypto, {randomUUID, scryptSync, type ScryptOptions} from "node:crypto";
+import {syncBuiltinESMExports} from "node:module";
+import {afterEach, beforeEach, describe, it, type TestContext} from "node:test";
 
 import pg from "pg";
 
 import {appConfig} from "../src/config/app.js";
 import {hashPassword} from "../src/auth/password.js";
 import {signAccessToken} from "../src/auth/tokens.js";
+import {app} from "../src/app.js";
 import {prisma} from "../src/lib/prisma.js";
 import {
     api,
     authenticateAs,
-    buildRegistrationPayload,
     createTestUser,
     defaultPassword,
     setupIntegrationTestLifecycle,
@@ -22,59 +23,30 @@ setupIntegrationTestLifecycle();
 const accessTokenTtlMs = appConfig.accessTokenTtlMinutes * 60 * 1000;
 const accessTokenClockSkewMs = 1000;
 
+const tooManyAttempts = { error: "Too many authentication attempts. Please try again later." };
+const invalidDetails = { error: "Invalid sign-in details." };
+
+const signIn = ({ phoneNumber, password }: { phoneNumber: string; password: string }) =>
+  api.post("/auth/login").send({ phoneNumber, password });
+
+// Lists the scrypt parameters of every password check.
+const spyOnPasswordChecks = (context: TestContext): ScryptOptions[] => {
+  const checks: ScryptOptions[] = [];
+  const { scrypt } = crypto;
+  const spy = context.mock.method(crypto, "scrypt", (...args: Parameters<typeof scrypt>) => {
+    checks.push(args[3]);
+    scrypt(...args);
+  });
+  syncBuiltinESMExports();
+  context.after(() => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  return checks;
+};
+
 describe("auth routes", () => {
-  it("registers a user and creates a session", async () => {
-    const startedAt = Date.now();
-    const response = await api.post("/auth/register").send(
-      buildRegistrationPayload({
-        emailAddress: " Person@Example.com ",
-      }),
-    );
-
-    assert.equal(response.status, 201);
-    assert.equal(response.body.user.emailAddress, "person@example.com");
-    assert.equal(typeof response.body.accessToken, "string");
-    assert.equal(typeof response.body.accessTokenExpiresAtMs, "number");
-    assert.equal(typeof response.body.refreshToken, "string");
-    assert.equal(typeof response.body.refreshTokenExpiresAtMs, "number");
-    assert.ok(response.body.accessTokenExpiresAtMs > startedAt);
-    assert.ok(response.body.refreshTokenExpiresAtMs > startedAt);
-    assert.equal(response.body.accessTokenExpiresAtMs % 1000, 0);
-    assert.ok(response.body.accessTokenExpiresAtMs - startedAt <= accessTokenTtlMs + accessTokenClockSkewMs);
-
-    const user = await prisma.user.findUnique({
-      where: {
-        emailAddress: "person@example.com",
-      },
-    });
-
-    assert.ok(user);
-    assert.notEqual(user.passwordHash, defaultPassword);
-
-    const session = await prisma.session.findFirst({
-      where: {
-        userId: user.id,
-      },
-    });
-
-    assert.ok(session);
-    assert.notEqual(session.refreshTokenHash, response.body.refreshToken);
-    assert.equal(session.deviceName, "Pixel 9");
-    assert.equal(session.expiresAt.getTime(), response.body.refreshTokenExpiresAtMs);
-  });
-
-  it("rejects duplicate email registration", async () => {
-    await api.post("/auth/register").send(buildRegistrationPayload());
-
-    const response = await api.post("/auth/register").send({
-      emailAddress: "person@example.com",
-      password: defaultPassword,
-    });
-
-    assert.equal(response.status, 409);
-    assert.equal(response.body.error, "An account with that email already exists.");
-  });
-
   it("logs in with valid credentials", async () => {
     const user = await prisma.user.create({
       data: {
@@ -85,7 +57,7 @@ describe("auth routes", () => {
 
     const startedAt = Date.now();
     const response = await api.post("/auth/login").send({
-      emailAddress: "PERSON@example.com",
+      emailAddress: " PERSON@Example.com ",
       password: defaultPassword,
       deviceName: "iPhone 16",
     });
@@ -111,6 +83,7 @@ describe("auth routes", () => {
     });
 
     assert.ok(session);
+    assert.notEqual(session.refreshTokenHash, response.body.refreshToken);
     assert.equal(session.deviceName, "iPhone 16");
     assert.equal(session.expiresAt.getTime(), response.body.refreshTokenExpiresAtMs);
   });
@@ -129,15 +102,17 @@ describe("auth routes", () => {
     });
 
     assert.equal(response.status, 401);
-    assert.equal(response.body.error, "Invalid email or password.");
+    assert.equal(response.body.error, "Invalid sign-in details.");
   });
 
   it("returns the current user for a valid access token", async () => {
-    const registration = await api.post("/auth/register").send(buildRegistrationPayload());
+    const user = await createTestUser();
+    await prisma.user.update({ where: { id: user.id }, data: { emailAddress: "person@example.com" } });
+    const signedIn = await signIn(user);
 
     const response = await api
       .get("/auth/me")
-      .set("Authorization", `Bearer ${registration.body.accessToken}`);
+      .set("Authorization", `Bearer ${signedIn.body.accessToken}`);
 
     assert.equal(response.status, 200);
     assert.equal(response.body.user.emailAddress, "person@example.com");
@@ -205,16 +180,18 @@ describe("auth routes", () => {
   });
 
   it("rotates refresh tokens and rejects reuse of the old token", async () => {
-    const registration = await api.post("/auth/register").send(buildRegistrationPayload());
+    const signedIn = await signIn(await createTestUser({ roles: ["MANAGER"] }));
     const refreshStartedAt = Date.now();
 
     const refreshResponse = await api.post("/auth/refresh").send({
-      refreshToken: registration.body.refreshToken,
+      refreshToken: signedIn.body.refreshToken,
       deviceName: "Updated Device",
     });
 
     assert.equal(refreshResponse.status, 200);
-    assert.notEqual(refreshResponse.body.refreshToken, registration.body.refreshToken);
+    assert.deepEqual(refreshResponse.body.user.roles, ["MANAGER"]);
+    assert.equal(refreshResponse.text.includes("passwordHash"), false);
+    assert.notEqual(refreshResponse.body.refreshToken, signedIn.body.refreshToken);
     assert.equal(typeof refreshResponse.body.accessToken, "string");
     assert.equal(typeof refreshResponse.body.accessTokenExpiresAtMs, "number");
     assert.equal(typeof refreshResponse.body.refreshTokenExpiresAtMs, "number");
@@ -224,11 +201,11 @@ describe("auth routes", () => {
     assert.ok(
       refreshResponse.body.accessTokenExpiresAtMs - refreshStartedAt <= accessTokenTtlMs + accessTokenClockSkewMs,
     );
-    assert.ok(refreshResponse.body.refreshTokenExpiresAtMs >= registration.body.refreshTokenExpiresAtMs);
+    assert.ok(refreshResponse.body.refreshTokenExpiresAtMs >= signedIn.body.refreshTokenExpiresAtMs);
 
     const session = await prisma.session.findFirstOrThrow({
       where: {
-        userId: registration.body.user.id,
+        userId: signedIn.body.user.id,
       },
     });
 
@@ -236,7 +213,7 @@ describe("auth routes", () => {
     assert.equal(session.expiresAt.getTime(), refreshResponse.body.refreshTokenExpiresAtMs);
 
     const reusedRefreshResponse = await api.post("/auth/refresh").send({
-      refreshToken: registration.body.refreshToken,
+      refreshToken: signedIn.body.refreshToken,
     });
 
     assert.equal(reusedRefreshResponse.status, 401);
@@ -253,16 +230,16 @@ describe("auth routes", () => {
   });
 
   it("revokes the current session on logout", async () => {
-    const registration = await api.post("/auth/register").send(buildRegistrationPayload());
+    const signedIn = await signIn(await createTestUser({ roles: ["MANAGER"] }));
 
     const logoutResponse = await api.post("/auth/logout").send({
-      refreshToken: registration.body.refreshToken,
+      refreshToken: signedIn.body.refreshToken,
     });
 
     assert.equal(logoutResponse.status, 204);
 
     const refreshResponse = await api.post("/auth/refresh").send({
-      refreshToken: registration.body.refreshToken,
+      refreshToken: signedIn.body.refreshToken,
     });
 
     assert.equal(refreshResponse.status, 401);
@@ -270,9 +247,235 @@ describe("auth routes", () => {
 
     const meResponse = await api
       .get("/auth/me")
-      .set("Authorization", `Bearer ${registration.body.accessToken}`);
+      .set("Authorization", `Bearer ${signedIn.body.accessToken}`);
 
     assert.equal(meResponse.status, 401);
     assert.equal(meResponse.body.error, "Invalid or expired access token.");
+  });
+});
+
+describe("POST /auth/login", () => {
+  it("signs in by phone, however the number is written", async () => {
+    const user = await createTestUser({ phoneNumber: "9876543210", roles: ["MANAGER"] });
+    const response = await signIn({ ...user, phoneNumber: "+91 98765 43210" });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.user.id, user.id);
+    assert.equal(response.body.user.phoneNumber, "9876543210");
+    assert.deepEqual(response.body.user.roles, ["MANAGER"]);
+    assert.equal(response.text.includes("passwordHash"), false);
+  });
+
+  it("answers a wrong password and an unknown account alike", async () => {
+    const { phoneNumber } = await createTestUser();
+
+    for (const identifier of [{ phoneNumber }, { phoneNumber: "9999999999" }, { emailAddress: "nobody@example.com" }]) {
+      const response = await api.post("/auth/login").send({ ...identifier, password: "wrong-pass-1" });
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(response.body, invalidDetails);
+    }
+  });
+
+  it("needs exactly one of phoneNumber and emailAddress", async () => {
+    const { phoneNumber, password } = await createTestUser();
+
+    for (const identifiers of [
+      { phoneNumber, emailAddress: "person@example.com" },
+      { phoneNumber: null, emailAddress: null },
+      {},
+    ]) {
+      const response = await api.post("/auth/login").send({ ...identifiers, password });
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: "Provide either phoneNumber or emailAddress." });
+    }
+
+    assert.equal((await api.post("/auth/login").send({ phoneNumber, emailAddress: null, password })).status, 200);
+  });
+
+  it("rejects a phone number that isn't an Indian mobile number", async () => {
+    const response = await signIn({ phoneNumber: "12345", password: defaultPassword });
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(response.body, { error: "Enter a valid 10-digit Indian mobile number." });
+  });
+
+  it("does the same password work whether or not the account exists", async (context) => {
+    const salt = "legacy-salt";
+    const legacyKey = scryptSync(defaultPassword, salt, 64, { N: 16_384, r: 8, p: 1 }).toString("base64url");
+    const current = await createTestUser();
+    const legacy = await createTestUser();
+    await prisma.user.update({
+      where: { id: legacy.id },
+      data: { passwordHash: `scrypt$v1$16384$8$1$${salt}$${legacyKey}` },
+    });
+    const checks = spyOnPasswordChecks(context);
+
+    for (const phoneNumber of [current.phoneNumber, legacy.phoneNumber, "9999999999"]) {
+      checks.length = 0;
+      assert.equal((await signIn({ phoneNumber, password: "wrong-pass-1" })).status, 401);
+      assert.ok(checks.every(({ N, r }) => N === 16_384 && r === 8), phoneNumber);
+      assert.equal(checks.reduce((total, { p = 0 }) => total + p, 0), 5, phoneNumber);
+    }
+
+    assert.equal((await signIn({ phoneNumber: legacy.phoneNumber, password: defaultPassword })).status, 200);
+  });
+});
+
+describe("closed registration", () => {
+  it("returns 404 and creates nobody", async () => {
+    const response = await api
+      .post("/auth/register")
+      .send({ emailAddress: "person@example.com", password: defaultPassword });
+
+    assert.equal(response.status, 404);
+    assert.equal(await prisma.user.count(), 0);
+  });
+});
+
+describe("limit per network address", () => {
+  it("covers every spelling of the path", async () => {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      assert.equal((await api.post("/auth/login").send({})).status, 400);
+    }
+
+    for (const path of ["/auth/login", "/auth/LOGIN", "/auth/login/"]) {
+      const response = await api.post(path).send({});
+
+      assert.equal(response.status, 429, path);
+      assert.deepEqual(response.body, tooManyAttempts);
+    }
+
+    // Refreshing a session has its own count.
+    assert.equal((await api.post("/auth/refresh").send({})).status, 400);
+  });
+
+  it("ignores X-Forwarded-For unless a proxy is trusted", async () => {
+    assert.equal(app.get("trust proxy"), 0);
+
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await api.post("/auth/login").set("X-Forwarded-For", `198.51.100.${attempt}`).send({});
+
+      assert.equal(response.status, attempt < 10 ? 400 : 429);
+    }
+  });
+});
+
+describe("limits behind one trusted proxy", () => {
+  let originalTrustProxy: unknown;
+  let addressCount = 0;
+
+  beforeEach(() => {
+    originalTrustProxy = app.get("trust proxy");
+    app.set("trust proxy", 1);
+  });
+
+  afterEach(() => {
+    app.set("trust proxy", originalTrustProxy);
+  });
+
+  // Each call comes from another network address, so only the limit per account applies.
+  const signInFromAnywhere = (identifier: { phoneNumber: string } | { emailAddress: string }, password: string) => {
+    addressCount += 1;
+
+    return api
+      .post("/auth/login")
+      .set("X-Forwarded-For", `198.51.${Math.floor(addressCount / 250)}.${addressCount % 250}`)
+      .send({ ...identifier, password });
+  };
+
+  const failToSignIn = async (identifier: { phoneNumber: string } | { emailAddress: string }, times: number) => {
+    for (let attempt = 0; attempt < times; attempt += 1) {
+      const response = await signInFromAnywhere(identifier, "wrong-pass-1");
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(response.body, invalidDetails);
+    }
+  };
+
+  it("counts the address the proxy saw, not one the caller made up", async () => {
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await api
+        .post("/auth/login")
+        .set("X-Forwarded-For", `198.51.100.${attempt}, 203.0.113.7`)
+        .send({});
+
+      assert.equal(response.status, attempt < 10 ? 400 : 429);
+    }
+  });
+
+  it("stops password checks for a number after 10 failures from different addresses", async () => {
+    const user = await createTestUser({ phoneNumber: "9876543210" });
+    const otherUser = await createTestUser();
+    const session = await signInFromAnywhere(user, user.password);
+
+    assert.equal(session.status, 200);
+    await failToSignIn({ phoneNumber: "9876543210" }, 5);
+    await failToSignIn({ phoneNumber: "+91 98765-43210" }, 5);
+
+    for (const phoneNumber of ["9876543210", "09876543210"]) {
+      const response = await signInFromAnywhere({ phoneNumber }, user.password);
+
+      assert.equal(response.status, 429);
+      assert.deepEqual(response.body, tooManyAttempts);
+    }
+
+    assert.equal((await signInFromAnywhere(otherUser, otherUser.password)).status, 200);
+
+    const me = await api.get("/auth/me").set("Authorization", `Bearer ${session.body.accessToken}`);
+
+    assert.equal(me.status, 200);
+  });
+
+  it("treats an unknown number and an email address the same way", async () => {
+    const { id, password } = await createTestUser();
+    await prisma.user.update({ where: { id }, data: { emailAddress: "person@example.com" } });
+
+    await failToSignIn({ phoneNumber: "9999999999" }, 10);
+    assert.deepEqual((await signInFromAnywhere({ phoneNumber: "9999999999" }, password)).body, tooManyAttempts);
+
+    await failToSignIn({ emailAddress: "person@example.com" }, 10);
+    const response = await signInFromAnywhere({ emailAddress: " PERSON@example.com" }, password);
+
+    assert.equal(response.status, 429);
+  });
+
+  it("starts counting again after a successful sign-in", async () => {
+    const user = await createTestUser();
+
+    for (let round = 0; round < 2; round += 1) {
+      await failToSignIn({ phoneNumber: user.phoneNumber }, 9);
+      assert.equal((await signInFromAnywhere(user, user.password)).status, 200);
+    }
+  });
+
+  it("checks no more than 10 of many simultaneous guesses", async (context) => {
+    const { phoneNumber } = await createTestUser();
+    const checks = spyOnPasswordChecks(context);
+
+    for (const number of [phoneNumber, "9999999999"]) {
+      checks.length = 0;
+      const responses = await Promise.all(
+        Array.from({ length: 30 }, () => signInFromAnywhere({ phoneNumber: number }, "wrong-pass-1")),
+      );
+
+      assert.equal(responses.filter(({ status }) => status === 401).length, 10);
+      assert.equal(responses.filter(({ status }) => status === 429).length, 20);
+      assert.equal(checks.length, 10);
+    }
+  });
+
+  it("doesn't count attempts that failed because the database was down", async (context) => {
+    const user = await createTestUser();
+    context.mock.method(console, "error", () => undefined);
+    const outage = context.mock.method(pg.Pool.prototype, "query", () => Promise.reject(new Error("unreachable")));
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      assert.equal((await signInFromAnywhere(user, user.password)).status, 500);
+    }
+
+    outage.mock.restore();
+    assert.equal((await signInFromAnywhere(user, user.password)).status, 200);
   });
 });

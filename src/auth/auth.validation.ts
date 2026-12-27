@@ -37,6 +37,21 @@ export const parseEmailAddress = (value: unknown): string => {
   return emailAddress;
 };
 
+export type LoginIdentifier = { phoneNumber: string } | { emailAddress: string };
+
+export const parseLoginIdentifier = (phoneNumber: unknown, emailAddress: unknown): LoginIdentifier => {
+  const hasPhoneNumber = phoneNumber !== undefined && phoneNumber !== null;
+  const hasEmailAddress = emailAddress !== undefined && emailAddress !== null;
+
+  if (hasPhoneNumber === hasEmailAddress) {
+    throw new HttpError(400, "Provide either phoneNumber or emailAddress.");
+  }
+
+  return hasPhoneNumber
+    ? { phoneNumber: parseIndianMobileNumber(phoneNumber) }
+    : { emailAddress: parseEmailAddress(emailAddress) };
+};
+
 export const parsePassword = (value: unknown): string => {
   const password = ensureString(value, "password", false);
 

@@ -3,49 +3,41 @@ import { Router } from "express";
 import { appConfig } from "../config/app.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import { requireAuth } from "./auth.middleware.js";
-import { loginUser, refreshAuthSession, registerUser, revokeAuthSession, serializeUser } from "./auth.service.js";
+import { loginUser, refreshAuthSession, revokeAuthSession, serializeUser } from "./auth.service.js";
 import {
-  parseEmailAddress,
+  parseLoginIdentifier,
   parseOptionalString,
   parsePassword,
   parseRefreshToken,
 } from "./auth.validation.js";
-import { createRateLimitMiddleware } from "./rate-limit.js";
+import { createRateLimitMiddleware, loginFailures } from "./rate-limit.js";
 
 export const authRouter = Router();
 
-const authRateLimit = createRateLimitMiddleware({
+const loginRateLimit = createRateLimitMiddleware({
+  name: "login",
+  windowMs: appConfig.authRateLimitWindowMs,
+  maxRequests: appConfig.authRateLimitMaxRequests,
+});
+
+const refreshRateLimit = createRateLimitMiddleware({
+  name: "refresh",
   windowMs: appConfig.authRateLimitWindowMs,
   maxRequests: appConfig.authRateLimitMaxRequests,
 });
 
 export const resetAuthRateLimit = (): void => {
-  authRateLimit.reset();
+  loginRateLimit.reset();
+  refreshRateLimit.reset();
+  loginFailures.reset();
 };
 
 authRouter.post(
-  "/register",
-  authRateLimit,
-  asyncHandler(async (request, response) => {
-    const result = await registerUser({
-      emailAddress: parseEmailAddress(request.body?.emailAddress),
-      password: parsePassword(request.body?.password),
-      deviceName: parseOptionalString(request.body?.deviceName, {
-        fieldName: "deviceName",
-        maxLength: 120,
-      }),
-    });
-
-    response.status(201).json(result);
-  }),
-);
-
-authRouter.post(
   "/login",
-  authRateLimit,
+  loginRateLimit,
   asyncHandler(async (request, response) => {
     const result = await loginUser({
-      emailAddress: parseEmailAddress(request.body?.emailAddress),
+      identifier: parseLoginIdentifier(request.body?.phoneNumber, request.body?.emailAddress),
       password: parsePassword(request.body?.password),
       deviceName: parseOptionalString(request.body?.deviceName, {
         fieldName: "deviceName",
@@ -59,7 +51,7 @@ authRouter.post(
 
 authRouter.post(
   "/refresh",
-  authRateLimit,
+  refreshRateLimit,
   asyncHandler(async (request, response) => {
     const result = await refreshAuthSession({
       refreshToken: parseRefreshToken(request.body?.refreshToken),

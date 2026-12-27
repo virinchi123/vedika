@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` protected business routes.
+Vedika exposes `49` JSON endpoints: `1` health check, `4` auth routes, and `44` protected business routes.
 
 ## Shared Conventions
 
@@ -96,56 +96,18 @@ Returns a simple liveness payload with the current server timestamp.
 
 ## Auth
 
-### POST /auth/register
-
-Creates a new user account and immediately opens an authenticated session. The response includes both tokens, their epoch-millisecond expiry timestamps, and the public user record.
-
-- Auth: none
-- Request body:
-
-```json
-{
-  "emailAddress": "person@example.com",
-  "password": "password123",
-  "deviceName": "Pixel 9"
-}
-```
-
-- Success `201`:
-
-```json
-{
-  "accessToken": "jwt",
-  "accessTokenExpiresAtMs": 1776593700000,
-  "refreshToken": "opaque-refresh-token",
-  "refreshTokenExpiresAtMs": 1779184800000,
-  "user": {
-    "id": "uuid",
-    "name": null,
-    "emailAddress": "person@example.com",
-    "phoneNumber": null,
-    "roles": [],
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:00:00.000Z"
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid email, password, or string field types
-  - `409` duplicate email address
-  - `429` too many authentication attempts
-
 ### POST /auth/login
 
-Authenticates an existing user and creates a new session. The response shape matches registration.
+Authenticates an existing user and creates a new session. The response includes both tokens, their epoch-millisecond expiry timestamps, and the public user record.
+
+Send exactly one of `phoneNumber` and `emailAddress`. The phone number may include spaces, `+91` or a leading `0`.
 
 - Auth: none
 - Request body:
 
 ```json
 {
-  "emailAddress": "person@example.com",
+  "phoneNumber": "9876543210",
   "password": "password123",
   "deviceName": "iPhone 16"
 }
@@ -163,7 +125,7 @@ Authenticates an existing user and creates a new session. The response shape mat
     "id": "uuid",
     "name": null,
     "emailAddress": "person@example.com",
-    "phoneNumber": null,
+    "phoneNumber": "9876543210",
     "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
@@ -172,9 +134,11 @@ Authenticates an existing user and creates a new session. The response shape mat
 ```
 
 - Common errors:
+  - `400` with `Provide either phoneNumber or emailAddress.` when both or neither are sent
+  - `400` with `Enter a valid 10-digit Indian mobile number.` when `phoneNumber` isn't one
   - `400` invalid email, password, or string field types
-  - `401` invalid email or password
-  - `429` too many authentication attempts
+  - `401` with `Invalid sign-in details.` when the password is wrong or no such account exists
+  - `429` too many requests from one network address, or 10 failed sign-ins in 15 minutes for one phone number or email address, even if the password is now right
 
 ### POST /auth/refresh
 

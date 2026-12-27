@@ -10,6 +10,20 @@ const parseNumber = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(parsedValue) ? parsedValue : fallback;
 };
 
+const parseNonNegativeInteger = (name: string, value: string | undefined, fallback: number): number => {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  const parsedValue = Number(value);
+
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsedValue)) {
+    throw new Error(`${name} must be a non-negative integer.`);
+  }
+
+  return parsedValue;
+};
+
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const isTestEnvironment = nodeEnv === "test";
 const isProductionEnvironment = nodeEnv === "production";
@@ -64,6 +78,11 @@ export const runtimeConfig = {
   nodeEnv,
   app: {
     port: parseNumber(process.env.PORT, 3000),
+    trustProxyHops: parseNonNegativeInteger(
+      "TRUST_PROXY_HOPS",
+      process.env.TRUST_PROXY_HOPS,
+      isProductionEnvironment ? 1 : 0,
+    ),
   },
   database: {
     host: parsedDatabaseUrl.hostname,

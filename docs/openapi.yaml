@@ -44,38 +44,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/Health'
 
-  /auth/register:
-    post:
-      tags: [Auth]
-      operationId: registerUser
-      summary: Register a user
-      description: Creates a new user account and immediately issues access and refresh tokens.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AuthCredentialsRequest'
-      responses:
-        '201':
-          description: User registered successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '409':
-          $ref: '#/components/responses/ConflictResponse'
-        '429':
-          $ref: '#/components/responses/TooManyRequestsResponse'
-
   /auth/login:
     post:
       tags: [Auth]
       operationId: loginUser
       summary: Log in
-      description: Authenticates an existing user and creates a new session.
+      description: |
+        Authenticates an existing user and creates a new session. Send exactly one of `phoneNumber` and `emailAddress`.
+
+        A wrong password and an unknown account both return 401 with `Invalid sign-in details.`. After 10 failed
+        sign-ins in 15 minutes for one phone number or email address, every attempt for it returns 429, even with the
+        right password. A successful sign-in clears the count.
       requestBody:
         required: true
         content:
@@ -1655,8 +1634,15 @@ components:
 
     AuthCredentialsRequest:
       type: object
-      required: [emailAddress, password]
+      required: [password]
+      oneOf:
+        - required: [phoneNumber]
+        - required: [emailAddress]
       properties:
+        phoneNumber:
+          type: string
+          description: An Indian mobile number. Spaces, `+91` and a leading `0` are allowed; anything else returns 400.
+          example: '9876543210'
         emailAddress:
           type: string
           format: email

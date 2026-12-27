@@ -1,12 +1,13 @@
 import { Prisma } from "../generated/prisma/client.js";
 
 import { appConfig } from "../config/app.js";
-import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { publicUserSelect, toPublicUser, type PublicUserRecord } from "../user/user.service.js";
 import type { AuthenticatedRequestUser, PublicUser } from "./auth.types.js";
+import type { LoginIdentifier } from "./auth.validation.js";
 import { HttpError } from "./http-error.js";
-import { hashPassword, verifyPassword } from "./password.js";
+import { unmatchablePasswordHash, verifyPassword } from "./password.js";
+import { loginFailures } from "./rate-limit.js";
 import { generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
 
 const loginUserSelect = {
@@ -96,68 +97,34 @@ const buildAuthResponse = async ({
   };
 };
 
-const registerUserConflictMessages = {
-  emailAddress: "An account with that email already exists.",
-} as const;
-
-export const registerUser = async ({
-  emailAddress,
-  password,
-  deviceName,
-}: {
-  emailAddress: string;
-  password: string;
-  deviceName: string | null;
-}): Promise<AuthResponse> => {
-  const passwordHash = await hashPassword(password);
-
-  try {
-    const result = await prisma.$transaction(async (transactionClient) => {
-      const user = await transactionClient.user.create({
-        data: {
-          emailAddress,
-          passwordHash,
-        },
-        select: publicUserSelect,
-      });
-      const session = await issueSessionForUser(transactionClient, user.id, deviceName);
-
-      return {
-        user: toPublicUser(user),
-        ...session,
-      };
-    });
-
-    return buildAuthResponse(result);
-  } catch (error) {
-    const conflictMessage = findUniqueConstraintMessage(error, registerUserConflictMessages);
-    if (conflictMessage !== null) {
-      throw new HttpError(409, conflictMessage);
-    }
-
-    throw error;
-  }
-};
-
 export const loginUser = async ({
-  emailAddress,
+  identifier,
   password,
   deviceName,
 }: {
-  emailAddress: string;
+  identifier: LoginIdentifier;
   password: string;
   deviceName: string | null;
 }): Promise<AuthResponse> => {
   const user = await prisma.user.findUnique({
-    where: {
-      emailAddress,
-    },
+    where: identifier,
     select: loginUserSelect,
   });
+  const failureKey = "phoneNumber" in identifier ? identifier.phoneNumber : identifier.emailAddress;
 
-  if (!user || !(await verifyPassword(password, user.passwordHash))) {
-    throw new HttpError(401, "Invalid email or password.");
+  // Counted before the slow check, with nothing awaited in between, so simultaneous guesses can't
+  // slip past the limit. Counted after the query, so a database failure doesn't use up attempts.
+  loginFailures.assertAllowed(failureKey);
+  loginFailures.recordFailure(failureKey);
+
+  // Unknown accounts get the same work and the same answer as known ones.
+  const isPasswordCorrect = await verifyPassword(password, user?.passwordHash ?? unmatchablePasswordHash);
+
+  if (!user || !isPasswordCorrect) {
+    throw new HttpError(401, "Invalid sign-in details.");
   }
+
+  loginFailures.clear(failureKey);
 
   const session = await prisma.$transaction((transactionClient) => {
     return issueSessionForUser(transactionClient, user.id, deviceName);

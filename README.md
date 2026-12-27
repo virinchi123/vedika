@@ -119,7 +119,7 @@ Create a development migration after schema changes:
 yarn prisma:migrate:dev --name init
 ```
 
-Regenerate the Prisma client after schema changes and before running `yarn dev`, `yarn typecheck`, `yarn build`, or `yarn test`:
+`yarn dev`, `yarn typecheck`, `yarn build`, and `yarn test` generate the Prisma client themselves. To regenerate it on its own, for example after a schema change:
 
 ```bash
 yarn prisma:generate

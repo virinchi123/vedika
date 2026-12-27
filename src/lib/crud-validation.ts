@@ -5,7 +5,6 @@ type CreateCrudValidatorsOptions<TPayload, TCursor> = {
   idFieldName: string;
   parseCursor: (value: string) => TCursor;
   parseCreateBody: (body: Record<string, unknown>) => TPayload;
-  parseUpdateBody?: (body: Record<string, unknown>) => TPayload;
 };
 
 export const ensureObject = (value: unknown, fieldName: string): Record<string, unknown> => {
@@ -34,7 +33,6 @@ export const createCrudValidators = <TPayload, TCursor>({
   idFieldName,
   parseCursor,
   parseCreateBody,
-  parseUpdateBody = parseCreateBody,
 }: CreateCrudValidatorsOptions<TPayload, TCursor>) => {
   return {
     parseId: (value: unknown): string => {
@@ -52,7 +50,7 @@ export const createCrudValidators = <TPayload, TCursor>({
     },
 
     parseUpdateInput: (value: unknown): TPayload => {
-      return parseUpdateBody(ensureObject(value, "body"));
+      return parseCreateBody(ensureObject(value, "body"));
     },
   };
 };

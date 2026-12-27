@@ -43,7 +43,9 @@ Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user 
   - `fromDate` and `toDate` filters use `YYYY-MM-DD`
   - `defaultStartTime` responses use `HH:mm:ss`
   - `defaultStartTime` updates accept `HH:mm` or `HH:mm:ss`
-- `PUT` endpoints are full replacements, not partial updates.
+- `PUT` endpoints are full replacements, except those that say they keep omitted fields:
+  - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
+  - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create

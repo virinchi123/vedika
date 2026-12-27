@@ -19,7 +19,7 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
-  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up.
+  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON is rejected earlier, with `400`.
 - List endpoints sort by `createdAt` descending, then `id` descending.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`

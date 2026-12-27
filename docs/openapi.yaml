@@ -1532,7 +1532,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ForbiddenResponse:
-      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up.
+      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that isn't valid JSON returns 400 first.
       content:
         application/json:
           schema:

@@ -7,6 +7,7 @@ import request from "supertest";
 
 import { isAllowed, type Permission } from "../src/access/permissions.js";
 import { app } from "../src/app.js";
+import { authRouter } from "../src/auth/auth.router.js";
 import type { Role } from "../src/auth/auth.types.js";
 import type { CallRecordingObject } from "../src/call-record/call-record-storage.js";
 import {
@@ -243,9 +244,10 @@ const assertDenied = async (response: Promise<{ status: number; body: unknown }>
 };
 
 type RouterLayer = {
+  name: string;
   slash: boolean;
   match: (path: string) => boolean;
-  handle: { stack?: RouterLayer[] };
+  handle: { length: number; stack?: RouterLayer[] };
   route?: { path: string; methods: Record<string, boolean> };
 };
 
@@ -293,29 +295,61 @@ describe("permissions", () => {
 describe("business routes", () => {
   it("are all covered by the tests below", async () => {
     const expectedRoutes = Object.keys(buildRequests(await createRecords()));
-    const prefixes = new Set(expectedRoutes.map((route) => `/${splitRoute(route).template.split("/")[1]}`));
-    const mountedRoutes: string[] = [];
+    const uncoveredPrefixes = new Set(expectedRoutes.map((route) => `/${splitRoute(route).template.split("/")[1]}`));
+    const pathlessHandlers: string[] = [];
+    const otherRoutes: string[] = [];
+    const businessRoutes: string[] = [];
 
     for (const layer of (app.router as unknown as { stack: RouterLayer[] }).stack) {
       if (layer.slash) {
-        assert.equal(layer.handle.stack, undefined, "a router is mounted without a path");
+        pathlessHandlers.push(`${layer.name}/${layer.handle.length}`);
         continue;
       }
 
-      // Neither gives access to business data. /auth has its own tests.
-      if (layer.route?.path === "/health" || layer.match("/auth")) {
+      if (layer.route !== undefined) {
+        otherRoutes.push(...listRoutes([layer], ""));
         continue;
       }
 
-      const prefix = [...prefixes].find((path) => layer.route === undefined && layer.match(path));
+      if ((layer.handle as unknown) === authRouter) {
+        otherRoutes.push(...listRoutes(authRouter.stack as unknown as RouterLayer[], "/auth"));
+        continue;
+      }
 
-      assert.ok(prefix, "src/app.ts mounts something these tests don't cover: add its routes to buildRequests");
-      mountedRoutes.push(...listRoutes(layer.handle.stack ?? [], prefix));
+      const matchingPrefixes = [...uncoveredPrefixes].filter((path) => layer.match(path));
+
+      assert.equal(
+        matchingPrefixes.length,
+        1,
+        "each router in src/app.ts needs one path of its own, with its routes in buildRequests",
+      );
+
+      const prefix = matchingPrefixes[0]!;
+
+      assert.ok(layer.handle.stack, `${prefix} has a handler that isn't a router, which this test can't read`);
+      uncoveredPrefixes.delete(prefix);
+      businessRoutes.push(...listRoutes(layer.handle.stack, prefix));
     }
 
-    // Cloud Storage calls this one, with its own authentication.
+    // The request id, the JSON body parser and the error handler, as name/number of parameters.
+    assert.deepEqual(pathlessHandlers, ["<anonymous>/3", "jsonParser/3", "<anonymous>/4"]);
+
+    // None of these gives access to business data. /auth has its own tests.
     assert.deepEqual(
-      mountedRoutes.sort(),
+      otherRoutes.sort(),
+      [
+        "GET /health",
+        "POST /auth/register",
+        "POST /auth/login",
+        "POST /auth/refresh",
+        "POST /auth/logout",
+        "GET /auth/me",
+      ].sort(),
+    );
+
+    // Cloud Storage calls the last one, with its own authentication.
+    assert.deepEqual(
+      businessRoutes.sort(),
       [...expectedRoutes, "POST /call-records/events/storage-finalized"].sort(),
     );
   });

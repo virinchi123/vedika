@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { after, beforeEach } from "node:test";
 
 import request from "supertest";
@@ -8,7 +9,13 @@ import { Prisma } from "../src/generated/prisma/client.js";
 import { app } from "../src/app.js";
 import { prisma } from "../src/lib/prisma.js";
 
-export const api = request(app);
+// Given an app, supertest opens a server on a wildcard address for every request, and other
+// programs can answer on the same port. One loopback server per test file avoids that.
+const server = app.listen(0, "127.0.0.1");
+await once(server, "listening");
+server.unref();
+
+export const api = request(server);
 export const defaultPassword = "password123";
 
 let hasValidatedTestDatabase = false;

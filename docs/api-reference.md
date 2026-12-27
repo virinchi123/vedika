@@ -20,7 +20,7 @@ Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user 
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - Every `/users`, `/service-categories` and `/role-assignments` endpoint needs Admin.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
-  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, or one over the size limit, with `413`, is rejected earlier.
+  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, one over the size limit, with `413`, or one in an unsupported charset, with `415`, is rejected earlier.
 - A request body over 100 KB returns `413` with `Request body is too large.`, on every endpoint.
 - List endpoints sort by `createdAt` descending, then `id` descending, unless they say otherwise.
 - Cursor pagination:

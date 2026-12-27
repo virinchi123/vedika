@@ -147,6 +147,21 @@ app.use((error: unknown, request: express.Request, response: express.Response, _
         return;
     }
 
+    if (error instanceof Error && "type" in error && error.type === "charset.unsupported") {
+        response.status(415).json({
+            error: "Request body must use a supported charset, such as UTF-8.",
+        });
+        return;
+    }
+
+    // Express sets this status when it can't decode a path parameter. Other URIErrors are faults of ours.
+    if (error instanceof URIError && "status" in error && error.status === 400) {
+        response.status(400).json({
+            error: "Request path must be correctly encoded.",
+        });
+        return;
+    }
+
     const errorClass = getSafeErrorClass(error);
     console.error(
         "[http] unhandled request error",

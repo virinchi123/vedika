@@ -1909,7 +1909,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ForbiddenResponse:
-      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that isn't valid JSON returns 400 first and one over the size limit returns 413 first.
+      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that isn't valid JSON returns 400 first, one over the size limit returns 413 first and one in an unsupported charset returns 415 first.
       content:
         application/json:
           schema:

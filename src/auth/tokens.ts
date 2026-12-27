@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT, errors, jwtVerify, type JWTPayload } from "jose";
 
 import { appConfig } from "../config/app.js";
 import { HttpError } from "./http-error.js";
 
+const signingAlgorithm = "HS256";
 const secretKey = new TextEncoder().encode(appConfig.jwtSecret);
 
 type AccessTokenPayload = {
@@ -33,11 +34,26 @@ export const signAccessToken = async ({
     sid: sessionId,
     type: "access",
   } satisfies AccessTokenPayload)
-    .setProtectedHeader({ alg: "HS256" })
+    .setProtectedHeader({ alg: signingAlgorithm })
     .setSubject(userId)
     .setIssuedAt(Math.floor(issuedAtMs / 1000))
     .setExpirationTime(Math.floor(expiresAtMs / 1000))
     .sign(secretKey);
+};
+
+const readAccessToken = async (token: string): Promise<JWTPayload> => {
+  try {
+    // Without the list, a token naming another algorithm fails as a TypeError, not as an invalid token.
+    const { payload } = await jwtVerify(token, secretKey, { algorithms: [signingAlgorithm] });
+
+    return payload;
+  } catch (error) {
+    if (error instanceof errors.JOSEError) {
+      throw new HttpError(401, "Invalid or expired access token.");
+    }
+
+    throw error;
+  }
 };
 
 export const verifyAccessToken = async (
@@ -46,7 +62,7 @@ export const verifyAccessToken = async (
   userId: string;
   sessionId: string;
 }> => {
-  const { payload } = await jwtVerify(token, secretKey);
+  const payload = await readAccessToken(token);
   const userId = payload.sub;
   const sessionId = payload.sid;
 

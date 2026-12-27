@@ -22,20 +22,7 @@ const extractBearerToken = (authorizationHeader: string | undefined): string => 
 export const requireAuth: RequestHandler = asyncHandler(async (request, _response, next) => {
   const accessToken = extractBearerToken(request.header("authorization"));
 
-  try {
-    const payload = await verifyAccessToken(accessToken);
-
-    request.user = await getAuthenticatedUser({
-      sessionId: payload.sessionId,
-      userId: payload.userId,
-    });
-  } catch (error) {
-    if (error instanceof HttpError) {
-      throw error;
-    }
-
-    throw new HttpError(401, "Invalid or expired access token.");
-  }
+  request.user = await getAuthenticatedUser(await verifyAccessToken(accessToken));
 
   next();
 });

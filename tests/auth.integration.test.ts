@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
 import {describe, it} from "node:test";
+
+import pg from "pg";
 
 import {appConfig} from "../src/config/app.js";
 import {hashPassword} from "../src/auth/password.js";
+import {signAccessToken} from "../src/auth/tokens.js";
 import {prisma} from "../src/lib/prisma.js";
 import {
     api,
+    authenticateAs,
     buildRegistrationPayload,
+    createTestUser,
     defaultPassword,
     setupIntegrationTestLifecycle,
 } from "./integration-test-utils.js";
@@ -150,6 +156,52 @@ describe("auth routes", () => {
 
     assert.equal(response.status, 401);
     assert.equal(response.body.error, "Invalid or expired access token.");
+  });
+
+  it("rejects access tokens that are expired or signed another way", async () => {
+    const user = await createTestUser();
+    const claims = { userId: user.id, sessionId: randomUUID() };
+    const issuedAtMs = Date.now() - 60_000;
+    const expired = await signAccessToken({ ...claims, issuedAtMs, expiresAtMs: issuedAtMs + 1000 });
+    const valid = await signAccessToken({ ...claims, issuedAtMs, expiresAtMs: Date.now() + 60_000 });
+    const [, payload, signature] = valid.split(".");
+    const withHeader = (header: object) =>
+      [Buffer.from(JSON.stringify(header)).toString("base64url"), payload, signature].join(".");
+
+    for (const accessToken of [
+      expired,
+      valid.slice(0, -4),
+      withHeader({ alg: "RS256" }),
+      withHeader({ alg: "HS512" }),
+      withHeader({ alg: "none" }),
+      withHeader({ alg: "HS256", crit: ["b64"], b64: false }),
+      withHeader({}),
+      "a.b.c",
+      // Its session doesn't exist.
+      valid,
+    ]) {
+      const response = await api.get("/auth/me").set("Authorization", `Bearer ${accessToken}`);
+
+      assert.equal(response.status, 401, accessToken);
+      assert.equal(response.body.error, "Invalid or expired access token.");
+    }
+  });
+
+  it("reports a database failure as a server error, not an expired session", async (context) => {
+    const accessToken = await authenticateAs();
+    const logError = context.mock.method(console, "error", () => undefined);
+    context.mock.method(pg.Pool.prototype, "query", () => Promise.reject(new Error("vedika-db is unreachable")));
+
+    const response = await api.get("/auth/me").set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(response.status, 500);
+    assert.deepEqual(response.body, { error: "Internal server error." });
+    assert.equal(logError.mock.callCount(), 1);
+
+    const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
+
+    assert.equal(logged.includes(accessToken), false);
+    assert.equal(logged.includes("vedika-db"), false);
   });
 
   it("rotates refresh tokens and rejects reuse of the old token", async () => {

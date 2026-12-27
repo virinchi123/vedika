@@ -367,9 +367,11 @@ gcloud run services describe vedika \
   --region=us-central1
 ```
 
-Call `/health` on the candidate-tag URL. When possible, also perform an
-authenticated, read-only application request that reaches PostgreSQL; `/health`
-only proves the process is serving HTTP.
+Call `/health` on the candidate-tag URL. It only proves the process is serving
+HTTP, so when possible also perform an authenticated, read-only application
+request that reaches PostgreSQL. If the release has migrations,
+[run them](#database-migrations), and the [first Admin](#first-admin) job if
+needed, before trying that request. Use an account that has a role.
 
 ## Database migrations
 
@@ -443,16 +445,20 @@ creates the first Admin. The release that introduces roles needs this order:
 
 1. Run the migrations with the job above.
 2. Run this command.
-3. Promote the new revision.
-4. Once the new revision has all traffic, run the same job again. Only then
+3. Have the Admin sign in through the candidate address and assign a role to
+   everyone who needs access.
+4. Promote the new revision.
+5. Once the new revision has all traffic, run the same job again. Only then
    delete the job, its access and the secret.
 
 The second run is needed because the old revision can still store a session for a
 sign-in that checked the old password just before the first run changed it. The
 second run ends any such session.
 
-If the new revision is promoted first, nobody has a role, so everyone is denied
-until the command has run.
+Existing accounts start without a role, and this command gives access to one
+account only. Everyone else is denied until an Admin assigns them a role. Don't
+promote a build that has no user and role management (Phases 1b to 1d): the
+Admin couldn't give anyone else access.
 
 The command takes this JSON. Replace every placeholder:
 
@@ -526,10 +532,18 @@ gcloud logging read \
   --limit=20
 ```
 
-If it failed, delete the job, its access and the secret with the commands below,
-then start over with a new secret.
+If it failed, the reason decides what to do:
 
-If it succeeded, keep them and [promote the new revision](#promote-and-verify).
+- If the message says to try again, run the same job again with the
+  `gcloud run jobs execute` command above.
+- If the JSON was wrong, delete the job, its access and the secret with the
+  commands below, then start over with a new secret.
+- Otherwise, fix what the message names, such as a migration that hasn't run or
+  a wrong database secret version, and run the job again with the same secret.
+  If one of the job's own settings was wrong, deploy the job again first.
+
+If it succeeded, keep them. Have the Admin assign the other roles through the
+candidate address, then [promote the new revision](#promote-and-verify).
 Once it has all traffic, run the job a second time with the same
 `gcloud run jobs execute` command and check its log again. It prints the same
 user id. This also signs the Admin out, so they should sign in after it.
@@ -551,6 +565,9 @@ gcloud secrets delete "$ADMIN_SECRET" \
 ```
 
 ## Promote and verify
+
+If this release introduces roles, first finish steps 1 to 3 under
+[First Admin](#first-admin). Otherwise everyone without a role is locked out.
 
 Promote only the explicit candidate revision:
 
@@ -583,7 +600,8 @@ gcloud run services logs read vedika \
 Release verification should include:
 
 - canonical `/health`
-- an authenticated read-only database-backed endpoint
+- an authenticated read-only database-backed endpoint, with an account that has a
+  role
 - no new 5xx spike
 - no database connection or Prisma initialization errors
 - Eventarc authentication still succeeds
@@ -591,6 +609,8 @@ Release verification should include:
 - the traffic map points only to the intended revision
 - the active revision still has pinned secret references and the intended VPC
   settings
+- the [11-request check](#current-cloud-run-shape) that sign-in limits count the
+  caller's real address
 
 Remove the candidate tag after the rollout:
 
@@ -602,6 +622,17 @@ gcloud run services update-traffic vedika \
 ```
 
 ## Application rollback
+
+**Don't roll back past the release that introduced roles if you can fix forward.**
+Revisions from before it reopen public registration and give every account full
+access. They also accept only an email address at sign-in, so anyone without one
+can't sign in, including an Admin created without `existingEmail`. The roles
+migration itself is compatible with them.
+
+If you must roll back that far, return to the new revision as soon as possible.
+Then review every account created in the meantime and, if the
+[first Admin](#first-admin) job still exists, run it again, for the same reason as
+its second run.
 
 Traffic rollback is immediate and does not rebuild:
 
@@ -840,8 +871,9 @@ Monitoring project separately and assign ownership.
 3. Check whether failures began with a deployment or secret change.
 4. Confirm the database VM is running.
 5. Confirm the active revision still has Direct VPC egress and pinned secrets.
-6. If a new revision caused the incident, route traffic to the recorded
-   previous revision.
+6. If a new revision caused the incident, read the warning under
+   [Application rollback](#application-rollback), then route traffic to the
+   recorded previous revision if rolling back is still the right choice.
 7. If a migration caused incompatibility, use its reviewed database recovery
    procedure.
 

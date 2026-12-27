@@ -35,6 +35,18 @@
    yarn prisma:generate
    ```
 
+5. Create a local Admin, because there is no public registration and accounts without a role get `403` on business routes. The values here are made up:
+
+   ```bash
+   yarn build
+   BOOTSTRAP_ADMIN_JSON='{"name":"Local Admin","phoneNumber":"9876543210","password":"local-pass-1"}' \
+     node dist/commands/bootstrap-admin.js
+   ```
+
+   The last line it prints is the Admin's user id. Sign in with that number and password. To upgrade an account that is already in your local database instead, add `"existingEmail":"<email address of that account>"` to the JSON; the account gets this name, number and password.
+
+   This is for local databases only. In production, follow [First Admin](docs/production-maintenance-handoff.md#first-admin) in the handoff.
+
 ## Development
 
 Start the API in watch mode:

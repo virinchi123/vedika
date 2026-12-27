@@ -97,6 +97,32 @@ describe("user roles", () => {
   });
 });
 
+describe("deleting a user", () => {
+  it("removes their roles, vendor assignments and sessions but keeps their audit events", async () => {
+    await authenticateAs("MANAGER", "VIEWER");
+    const { id: userId } = await prisma.user.findFirstOrThrow();
+
+    await prisma.vendorAssignment.create({
+      data: { user: { connect: { id: userId } }, serviceCategory: { create: { name: "Lighting" } } },
+    });
+    const auditEvent = await prisma.userAuditEvent.create({
+      data: { action: "USER_CREATED", actorUserId: userId, actorName: "Test User", targetUserId: userId },
+    });
+
+    assert.equal(await prisma.userRole.count({ where: { userId } }), 2);
+    assert.equal(await prisma.vendorAssignment.count({ where: { userId } }), 1);
+    assert.equal(await prisma.session.count({ where: { userId } }), 1);
+
+    await prisma.user.delete({ where: { id: userId } });
+
+    assert.equal(await prisma.userRole.count(), 0);
+    assert.equal(await prisma.vendorAssignment.count(), 0);
+    assert.equal(await prisma.session.count(), 0);
+    assert.equal(await prisma.serviceCategory.count(), 1);
+    assert.deepEqual(await prisma.userAuditEvent.findMany(), [auditEvent]);
+  });
+});
+
 describe("service categories", () => {
   it("rejects names that differ only by case", async () => {
     await prisma.serviceCategory.create({ data: { name: "Lighting" } });
@@ -106,5 +132,16 @@ describe("service categories", () => {
       return true;
     });
     assert.equal(await prisma.serviceCategory.count(), 1);
+  });
+
+  it("can't be deleted while assigned to a vendor", async () => {
+    const { id: userId } = await createTestUser();
+    const { serviceCategoryId } = await prisma.vendorAssignment.create({
+      data: { user: { connect: { id: userId } }, serviceCategory: { create: { name: "Lighting" } } },
+    });
+
+    await assert.rejects(prisma.serviceCategory.delete({ where: { id: serviceCategoryId } }), { code: "P2003" });
+    assert.equal(await prisma.serviceCategory.count(), 1);
+    assert.equal(await prisma.vendorAssignment.count(), 1);
   });
 });

@@ -90,13 +90,26 @@ describe("parseDeviceName", () => {
 
 describe("parseIndianMobileNumber", () => {
   it("returns the 10 digits without a country code or leading zero", () => {
-    for (const raw of ["9876543210", "+91 98765 43210", "09876543210"]) {
+    for (const raw of ["9876543210", "+91 98765 43210", " +91-98765-43210 ", "919876543210", "09876543210"]) {
       assert.equal(parseIndianMobileNumber(raw), "9876543210");
     }
   });
 
   it("rejects anything that is not an Indian mobile number", () => {
-    for (const raw of ["1234567890", "5876543210", "98765", "+1 555 521 5570", "", undefined, null, 9876543210]) {
+    for (const raw of [
+      "1234567890",
+      "5876543210",
+      "98765",
+      "+1 555 521 5570",
+      // Without the plus sign, these would be 10 digits starting with 6 or 9.
+      "+65 9123 4567",
+      " +65 9123 4567",
+      "+91 2345 6789",
+      "",
+      undefined,
+      null,
+      9876543210,
+    ]) {
       assertBadRequest(() => parseIndianMobileNumber(raw), "Enter a valid 10-digit Indian mobile number.");
     }
   });

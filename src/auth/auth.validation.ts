@@ -96,8 +96,11 @@ const toCanonicalPhoneNumber = (value: unknown): string | null => {
 
 export const parseIndianMobileNumber = (value: unknown): string => {
   const phoneNumber = toCanonicalPhoneNumber(value);
+  // toCanonicalPhoneNumber drops the plus sign, so a foreign or incomplete number could pass as 10 digits.
+  const hasWrongCountryCode =
+    typeof value === "string" && value.trim().startsWith("+") && !/^91\d{10}$/.test(value.replace(/\D/g, ""));
 
-  if (phoneNumber === null || !indianMobileNumberPattern.test(phoneNumber)) {
+  if (phoneNumber === null || hasWrongCountryCode || !indianMobileNumberPattern.test(phoneNumber)) {
     throw new HttpError(400, "Enter a valid 10-digit Indian mobile number.");
   }
 

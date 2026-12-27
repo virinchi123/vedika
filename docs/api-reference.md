@@ -20,8 +20,18 @@ Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user 
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - Every `/users`, `/service-categories` and `/role-assignments` endpoint needs Admin.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
-  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, one over the size limit, with `413`, or one in an unsupported charset, with `415`, is rejected earlier.
-- A request body over 100 KB returns `413` with `Request body is too large.`, on every endpoint.
+  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
+- On every endpoint, a request body that can't be read is rejected before authentication and any other check:
+  - `400` with `Request body must be valid JSON.`
+  - `400` with `Request body could not be decompressed.` when it is corrupt or cut short
+  - `400` with `Request body is incomplete.` when the connection closes before all of it arrives
+  - `413` with `Request body is too large.` when it is over 100 KB, after decompression
+  - `415` with `Request body must use a supported charset, such as UTF-8.`
+  - `415` with `Request body must use a supported content encoding.` The supported ones are `gzip`, `deflate` and `br`.
+- After the permission check, these return `400` on every endpoint they apply to:
+  - `Request path must be correctly encoded.` when an id or role in the path has invalid percent-encoding, such as `%zz`
+  - `body must be an object.` when the body is missing or is an array, except on the `/auth` endpoints, which report the missing field instead
+  - A message naming the id, such as `serviceCategoryId is required.`, when an id in the path is blank, such as `%20`
 - List endpoints sort by `createdAt` descending, then `id` descending, unless they say otherwise.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`

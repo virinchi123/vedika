@@ -77,6 +77,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
@@ -105,6 +107,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
@@ -127,6 +131,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /auth/me:
     get:
@@ -225,6 +231,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /users/{id}:
     delete:
@@ -314,6 +322,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /service-categories/{id}:
     put:
@@ -352,6 +362,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /role-assignments:
     get:
@@ -407,6 +419,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /role-assignments/staff/{role}/{userId}:
     delete:
@@ -491,6 +505,8 @@ paths:
                 error: This service category is disabled. Choose another.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /role-assignments/vendors/{id}:
     patch:
@@ -541,6 +557,8 @@ paths:
                     error: This user is already assigned to that service category.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Role Assignments]
       operationId: removeVendorAssignment
@@ -618,6 +636,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-statuses/{id}:
     put:
@@ -654,6 +674,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Event Statuses]
       operationId: deleteEventStatus
@@ -731,6 +753,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-types/{id}:
     put:
@@ -767,6 +791,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Event Types]
       operationId: deleteEventType
@@ -840,6 +866,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /service-providers/{id}:
     put:
@@ -876,6 +904,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Service Providers]
       operationId: deleteServiceProvider
@@ -970,6 +1000,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
         '502':
           description: Firebase Storage could not be reached
           content:
@@ -1012,6 +1044,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /call-records/{id}:
     get:
@@ -1141,6 +1175,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /payments/{id}:
     get:
@@ -1197,6 +1233,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /services/{id}:
     get:
@@ -1257,6 +1295,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /default-booking-configurations:
     get:
@@ -1324,6 +1364,8 @@ paths:
           $ref: '#/components/responses/ConflictResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-bookings:
     get:
@@ -1409,6 +1451,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-bookings/{id}:
     get:
@@ -1474,6 +1518,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Event Bookings]
       operationId: deleteEventBooking
@@ -1587,6 +1633,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /customer-interactions/{id}:
     get:
@@ -1649,6 +1697,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Customer Interactions]
       operationId: deleteCustomerInteraction
@@ -1704,6 +1754,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /customer-interactions/{id}/ignore:
     patch:
@@ -1738,6 +1790,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /followups:
     get:
@@ -1820,6 +1874,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /followups/{id}:
     get:
@@ -1909,7 +1965,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ForbiddenResponse:
-      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that isn't valid JSON returns 400 first, one over the size limit returns 413 first and one in an unsupported charset returns 415 first.
+      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that can't be read returns 400, 413 or 415 first. It returns 400 when it is incomplete, can't be decompressed or isn't valid JSON, 413 when it is over the size limit and 415 when its charset or content encoding is unsupported.
       content:
         application/json:
           schema:
@@ -1936,6 +1992,19 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: Request body is too large.
+    UnsupportedMediaTypeResponse:
+      description: The request body uses an unsupported charset or content encoding. Returned before authentication and any other check.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            charset:
+              value:
+                error: Request body must use a supported charset, such as UTF-8.
+            contentEncoding:
+              value:
+                error: Request body must use a supported content encoding.
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:

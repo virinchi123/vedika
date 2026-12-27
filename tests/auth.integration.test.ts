@@ -351,6 +351,22 @@ describe("POST /auth/login", () => {
     assert.equal(await prisma.session.count(), 0);
   });
 
+  it("answers 401 when the password changes during the password check", async (context) => {
+    const user = await createTestUser();
+    const { scrypt } = crypto;
+    replaceScrypt(context, (...args) => {
+      void prisma.user
+        .update({ where: { id: user.id }, data: { passwordHash: "changed" } })
+        .then(() => scrypt(...args));
+    });
+
+    const response = await signIn(user);
+
+    assert.equal(response.status, 401);
+    assert.deepEqual(response.body, invalidDetails);
+    assert.equal(await prisma.session.count(), 0);
+  });
+
   it("does the same password work whether or not the account exists", async (context) => {
     const salt = "legacy-salt";
     const legacyKey = scryptSync(defaultPassword, salt, 64, { N: 16_384, r: 8, p: 1 }).toString("base64url");
@@ -568,6 +584,41 @@ describe("limits behind one trusted proxy", () => {
     const user = await createTestUser();
     context.mock.method(console, "error", () => undefined);
     const outage = context.mock.method(pg.Pool.prototype, "query", () => Promise.reject(new Error("unreachable")));
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      assert.equal((await signInFromAnywhere(user, user.password)).status, 500);
+    }
+
+    outage.mock.restore();
+    assert.equal((await signInFromAnywhere(user, user.password)).status, 200);
+  });
+
+  it("counts a sign-in refused because the password just changed, like any wrong password", async (context) => {
+    const user = await createTestUser();
+    const { scrypt } = crypto;
+    await failToSignIn(user, 9);
+
+    let changesPassword = true;
+    replaceScrypt(context, (...args) => {
+      const change = changesPassword
+        ? prisma.user.update({ where: { id: user.id }, data: { passwordHash: "changed" } })
+        : Promise.resolve();
+      changesPassword = false;
+      void change.then(() => scrypt(...args));
+    });
+
+    assert.equal((await signInFromAnywhere(user, user.password)).status, 401);
+    assert.equal((await signInFromAnywhere(user, user.password)).status, 429);
+  });
+
+  it("doesn't count a right password whose session couldn't be stored", async (context) => {
+    const user = await createTestUser();
+    const { connect } = pg.Pool.prototype;
+    context.mock.method(console, "error", () => undefined);
+    // Prisma calls it without a callback for transactions only.
+    const outage = context.mock.method(pg.Pool.prototype, "connect", function (this: pg.Pool, ...args: unknown[]) {
+      return args.length === 0 ? Promise.reject(new Error("unreachable")) : Reflect.apply(connect, this, args);
+    });
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
       assert.equal((await signInFromAnywhere(user, user.password)).status, 500);

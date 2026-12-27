@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 
 import { HttpError } from "../src/auth/http-error.js";
 import { databaseConfig } from "../src/config/database.js";
@@ -9,7 +8,12 @@ import { prisma } from "../src/lib/prisma.js";
 import { bootstrapAdmin } from "../src/user/bootstrap-admin.js";
 import { lockUserAdministration, withUserAdminLock } from "../src/user/user-admin-lock.js";
 import { recordUserAudit } from "../src/user/user-audit.js";
-import { api, createTestUser, setupIntegrationTestLifecycle } from "./integration-test-utils.js";
+import {
+  api,
+  createTestUser,
+  setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
+} from "./integration-test-utils.js";
 
 setupIntegrationTestLifecycle();
 
@@ -232,6 +236,108 @@ describe("bootstrapAdmin with an Admin", () => {
   }
 });
 
+describe("bootstrapAdmin while the same person signs in or refreshes", () => {
+  // Statements as Prisma and src/auth write them.
+  const insertAuditEvent = 'INSERT INTO "public"."UserAuditEvent"';
+  const insertSession = 'INSERT INTO "public"."Session"';
+  const updateSession = 'UPDATE "public"."Session"';
+  const updateUser = 'UPDATE "public"."User"';
+  const deleteSessions = 'DELETE FROM "public"."Session"';
+  const recheckPassword = 'SELECT 1 FROM "User" WHERE';
+
+  // Pauses the command after it has changed the password and deleted the sessions, but before it commits.
+  const whileCommandIsUncommitted = async (work: () => Promise<void>): Promise<void> => {
+    let command: Promise<unknown> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.$executeRaw`LOCK TABLE "UserAuditEvent" IN SHARE MODE`;
+      command = bootstrapAdmin(newAdmin);
+      await waitForBlockedStatement(insertAuditEvent);
+      await work();
+    });
+    await command;
+  };
+
+  it("refuses a sign-in that checked the old password before the command committed", async () => {
+    const admin = await createTestUser({ phoneNumber: newAdmin.phoneNumber, roles: ["ADMIN"] });
+    let response: Promise<Awaited<ReturnType<typeof signIn>>> | undefined;
+
+    await whileCommandIsUncommitted(async () => {
+      response = signIn(admin).then((result) => result);
+      await waitForBlockedStatement(recheckPassword);
+    });
+
+    const { status, body } = await response!;
+
+    assert.equal(status, 401);
+    assert.deepEqual(body, { error: "Invalid sign-in details." });
+    assert.equal(await prisma.session.count(), 0);
+    assert.equal((await signIn(newAdmin)).status, 200);
+  });
+
+  it("waits for a sign-in that is creating its session, then deletes that session", async () => {
+    const admin = await createTestUser({ phoneNumber: newAdmin.phoneNumber, roles: ["ADMIN"] });
+    let response: Promise<Awaited<ReturnType<typeof signIn>>> | undefined;
+    let command: Promise<unknown> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.$executeRaw`LOCK TABLE "Session" IN SHARE MODE`;
+      response = signIn(admin).then((result) => result);
+      await waitForBlockedStatement(insertSession);
+      command = bootstrapAdmin(newAdmin);
+      await waitForBlockedStatement(updateUser);
+    });
+    await command;
+
+    const { status, body } = await response!;
+
+    assert.equal(status, 200);
+    await assertSessionEnded(body);
+    assert.equal(await prisma.session.count(), 0);
+  });
+
+  it("leaves no session when a refresh read it before the command deleted it", async (context) => {
+    const admin = await createTestUser({ phoneNumber: newAdmin.phoneNumber, roles: ["ADMIN"] });
+    const { body: session } = await signIn(admin);
+    let response: Promise<Awaited<ReturnType<typeof signIn>>> | undefined;
+    context.mock.method(console, "error", () => undefined);
+
+    await whileCommandIsUncommitted(async () => {
+      response = api.post("/auth/refresh").send({ refreshToken: session.refreshToken }).then((result) => result);
+      await waitForBlockedStatement(updateSession);
+    });
+
+    const { status, body } = await response!;
+
+    assert.notEqual(status, 200);
+    assert.deepEqual(Object.keys(body), ["error"]);
+    await assertSessionEnded(session);
+    assert.equal(await prisma.session.count(), 0);
+  });
+
+  it("deletes a session that a refresh renewed just before", async () => {
+    const admin = await createTestUser({ phoneNumber: newAdmin.phoneNumber, roles: ["ADMIN"] });
+    const { body: session } = await signIn(admin);
+    let response: Promise<Awaited<ReturnType<typeof signIn>>> | undefined;
+    let command: Promise<unknown> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.$executeRaw`SELECT 1 FROM "Session" FOR UPDATE`;
+      response = api.post("/auth/refresh").send({ refreshToken: session.refreshToken }).then((result) => result);
+      await waitForBlockedStatement(updateSession);
+      command = bootstrapAdmin(newAdmin);
+      await waitForBlockedStatement(deleteSessions);
+    });
+    await command;
+
+    const { status, body } = await response!;
+
+    assert.equal(status, 200);
+    await assertSessionEnded(body);
+    assert.equal(await prisma.session.count(), 0);
+  });
+});
+
 describe("withUserAdminLock", () => {
   const forbidden = { statusCode: 403, message: "You are not authorized to perform this action." };
 
@@ -275,18 +381,7 @@ describe("withUserAdminLock", () => {
         withUserAdminLock(id, async () => assert.fail("must not run")),
         forbidden,
       );
-
-      let waitingCount = 0;
-      for (let attempt = 0; attempt < 100 && waitingCount === 0; attempt += 1) {
-        await delay(20);
-        waitingCount = await prisma.$queryRaw<Array<{ count: number }>>`
-          SELECT count(*)::int AS count FROM pg_locks
-          WHERE locktype = 'advisory' AND NOT granted
-            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        `.then(([row]) => row!.count);
-      }
-      assert.equal(waitingCount, 1);
-
+      await waitForBlockedStatement("SELECT pg_advisory_xact_lock");
       await transactionClient.userRole.deleteMany({ where: { userId: id } });
     });
 

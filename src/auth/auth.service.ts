@@ -1,4 +1,4 @@
-import { Prisma } from "../generated/prisma/client.js";
+import type { Prisma } from "../generated/prisma/client.js";
 
 import { appConfig } from "../config/app.js";
 import { prisma } from "../lib/prisma.js";
@@ -134,25 +134,32 @@ export const loginUser = async ({
     throw invalidSignInDetails();
   }
 
+  const session = await prisma
+    .$transaction(async (transactionClient) => {
+      // Refuses the sign-in if the password changed or the account was deleted during the check. The row
+      // lock makes a password change wait for this session, so that it can delete it.
+      const unchangedUsers = await transactionClient.$queryRaw<unknown[]>`
+        SELECT 1 FROM "User" WHERE id = ${credentials.id} AND "passwordHash" = ${credentials.passwordHash} FOR SHARE
+      `;
+
+      return unchangedUsers.length === 0
+        ? null
+        : issueSessionForUser(transactionClient, credentials.id, deviceName);
+    })
+    .catch((error: unknown) => {
+      // The password was right, so a database failure doesn't use up attempts.
+      loginFailures.clear(failureKey);
+      throw error;
+    });
+
+  // Still counted as a failure, like any other wrong password.
+  if (session === null) {
+    throw invalidSignInDetails();
+  }
+
   loginFailures.clear(failureKey);
 
-  try {
-    const { user, ...session } = await prisma.$transaction((transactionClient) => {
-      return issueSessionForUser(transactionClient, credentials.id, deviceName);
-    });
-
-    return await buildAuthResponse({
-      user: toPublicUser(user),
-      ...session,
-    });
-  } catch (error) {
-    // The account was deleted while its password was being checked.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
-      throw invalidSignInDetails();
-    }
-
-    throw error;
-  }
+  return buildAuthResponse({ ...session, user: toPublicUser(session.user) });
 };
 
 const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionRecord | null> => {

@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { after, beforeEach } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import request from "supertest";
 
@@ -165,6 +166,24 @@ export const resetDatabase = async () => {
   await prisma.userAuditEvent.deleteMany();
   await prisma.serviceCategory.deleteMany();
   await prisma.user.deleteMany();
+};
+
+// Resolves when a statement starting with this text waits for a lock that another transaction holds.
+export const waitForBlockedStatement = async (statementStart: string): Promise<void> => {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const [row] = await prisma.$queryRaw<Array<{ count: number }>>`
+      SELECT count(*)::int AS count FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND starts_with(ltrim(query, E' \\n'), ${statementStart})
+    `;
+
+    if (row!.count > 0) {
+      return;
+    }
+
+    await delay(20);
+  }
+
+  throw new Error(`No statement starting with ${statementStart} is waiting for a lock.`);
 };
 
 let createdTestUserCount = 0;

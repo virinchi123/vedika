@@ -444,6 +444,12 @@ creates the first Admin. The release that introduces roles needs this order:
 1. Run the migrations with the job above.
 2. Run this command.
 3. Promote the new revision.
+4. Once the new revision has all traffic, run the same job again. Only then
+   delete the job, its access and the secret.
+
+The second run is needed because the old revision can still store a session for a
+sign-in that checked the old password just before the first run changed it. The
+second run ends any such session.
 
 If the new revision is promoted first, nobody has a role, so everyone is denied
 until the command has run.
@@ -520,8 +526,15 @@ gcloud logging read \
   --limit=20
 ```
 
-Then delete the job, its access and the secret, whether or not it succeeded. To
-try again, start over with a new secret.
+If it failed, delete the job, its access and the secret with the commands below,
+then start over with a new secret.
+
+If it succeeded, keep them and [promote the new revision](#promote-and-verify).
+Once it has all traffic, run the job a second time with the same
+`gcloud run jobs execute` command and check its log again. It prints the same
+user id. This also signs the Admin out, so they should sign in after it.
+
+Then delete the job, its access and the secret:
 
 ```bash
 gcloud run jobs delete "$ADMIN_JOB" \
@@ -547,6 +560,9 @@ gcloud run services update-traffic vedika \
   --region=us-central1 \
   --to-revisions="${NEW_REVISION}=100"
 ```
+
+If this release created the [first Admin](#first-admin), run that job again now,
+then delete the job, its access and the secret.
 
 Then verify:
 

@@ -9,7 +9,8 @@ info:
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
-    read them. Everyone else gets 403. Only Admins can use the /users routes.
+    read them. Everyone else gets 403. Only Admins can use the /users and /service-categories
+    routes.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -17,6 +18,7 @@ tags:
   - name: Health
   - name: Auth
   - name: Users
+  - name: Service Categories
   - name: Event Statuses
   - name: Event Types
   - name: Service Providers
@@ -254,6 +256,101 @@ paths:
                 $ref: '#/components/schemas/Error'
               example:
                 error: You can't delete your own account.
+
+  /service-categories:
+    get:
+      tags: [Service Categories]
+      operationId: listServiceCategories
+      summary: List service categories
+      description: |
+        Returns enabled and disabled service categories in descending created-at order using cursor pagination. Only an
+        Admin can use it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+      responses:
+        '200':
+          description: Paginated service categories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoryListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Service Categories]
+      operationId: createServiceCategory
+      summary: Create service category
+      description: Creates an enabled service category. Only an Admin can use it.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryCreateRequest'
+      responses:
+        '201':
+          description: Service category created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoryEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+
+  /service-categories/{id}:
+    put:
+      tags: [Service Categories]
+      operationId: updateServiceCategory
+      summary: Replace service category
+      description: |
+        Renames, enables or disables a service category. This is a full update and always requires `name` and `enabled`.
+        The category keeps its id and its vendor assignments. Only an Admin can use it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryUpdateRequest'
+      responses:
+        '200':
+          description: Service category updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoryEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /event-statuses:
     get:
@@ -1762,6 +1859,63 @@ components:
           minLength: 8
           maxLength: 128
           description: Needs a letter, a number and a special character. It isn't trimmed.
+
+    ServiceCategory:
+      type: object
+      required: [id, name, enabled, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ServiceCategoryEnvelope:
+      type: object
+      required: [serviceCategory]
+      properties:
+        serviceCategory:
+          $ref: '#/components/schemas/ServiceCategory'
+
+    ServiceCategoryListEnvelope:
+      type: object
+      required: [serviceCategories, pageInfo]
+      properties:
+        serviceCategories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceCategory'
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+
+    ServiceCategoryCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed. Control characters return 400. Unique, ignoring capitals.
+
+    ServiceCategoryUpdateRequest:
+      type: object
+      required: [name, enabled]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed. Control characters return 400. Unique, ignoring capitals.
+        enabled:
+          type: boolean
 
     AuthCredentialsRequest:
       type: object

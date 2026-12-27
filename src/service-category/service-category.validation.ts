@@ -1,0 +1,45 @@
+import { assertNoControlCharacters } from "../auth/auth.validation.js";
+import { HttpError } from "../auth/http-error.js";
+import { createCrudValidators, ensureRequiredString } from "../lib/crud-validation.js";
+import { parseCreatedAtCursor, type CreatedAtCursor } from "../lib/listing.js";
+import type { ServiceCategoryPayload } from "./service-category.service.js";
+
+const maxNameLength = 80;
+
+const parseName = (value: unknown): string => {
+  const name = ensureRequiredString(value, "Service category name");
+
+  if (name.length > maxNameLength) {
+    throw new HttpError(400, `Service category name must be ${maxNameLength} characters or fewer.`);
+  }
+
+  assertNoControlCharacters(name, "Service category name");
+
+  return name;
+};
+
+const parseEnabled = (value: unknown): boolean => {
+  if (typeof value !== "boolean") {
+    throw new HttpError(400, "enabled must be a boolean.");
+  }
+
+  return value;
+};
+
+const serviceCategoryValidators = createCrudValidators<ServiceCategoryPayload, CreatedAtCursor>({
+  idFieldName: "serviceCategoryId",
+  parseCursor: parseCreatedAtCursor,
+  parseCreateBody: (body) => ({ name: parseName(body.name), enabled: true }),
+  parseUpdateBody: (body) => ({ name: parseName(body.name), enabled: parseEnabled(body.enabled) }),
+});
+
+export const parseServiceCategoryId = (value: unknown): string => {
+  const serviceCategoryId = serviceCategoryValidators.parseId(value);
+  assertNoControlCharacters(serviceCategoryId, "serviceCategoryId");
+
+  return serviceCategoryId;
+};
+
+export const parseListServiceCategoriesInput = serviceCategoryValidators.parseListInput;
+export const parseCreateServiceCategoryInput = serviceCategoryValidators.parseCreateInput;
+export const parseUpdateServiceCategoryInput = serviceCategoryValidators.parseUpdateInput;

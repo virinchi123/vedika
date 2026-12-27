@@ -17,6 +17,7 @@ import {followupRouter} from "./followup/followup.router.js";
 import {isHttpError} from "./auth/http-error.js";
 import {paymentRouter} from "./payment/payment.router.js";
 import {serviceRouter} from "./service/service.router.js";
+import {serviceCategoryRouter} from "./service-category/service-category.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
 import {userRouter} from "./user/user.router.js";
 
@@ -118,6 +119,7 @@ app.use("/files", fileRouter);
 app.use("/followups", followupRouter);
 app.use("/payments", paymentRouter);
 app.use("/services", serviceRouter);
+app.use("/service-categories", serviceCategoryRouter);
 app.use("/service-providers", serviceProviderRouter);
 app.use("/users", userRouter);
 

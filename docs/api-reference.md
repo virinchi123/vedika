@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `49` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, and `41` protected business routes.
+Vedika exposes `52` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, and `41` protected business routes.
 
 ## Shared Conventions
 
@@ -18,7 +18,7 @@ Vedika exposes `49` JSON endpoints: `1` health check, `4` auth routes, `3` user 
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
-  - Every `/users` endpoint needs Admin.
+  - Every `/users` and `/service-categories` endpoint needs Admin.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, or one over the size limit, with `413`, is rejected earlier.
 - A request body over 100 KB returns `413` with `Request body is too large.`, on every endpoint.
@@ -328,6 +328,117 @@ Permanently deletes a user with their sessions, roles and vendor assignments. Th
   - `403` the user isn't an Admin
   - `404` with `User not found.`
   - `409` with `You can't delete your own account.`
+
+## Service Categories
+
+Only an Admin can use these endpoints. Every vendor assignment has a service category. Categories can't be deleted, only disabled.
+
+### GET /service-categories
+
+Lists enabled and disabled service categories, newest first, using cursor pagination.
+
+- Auth: bearer access token required
+- Query params:
+  - `limit?: integer`
+  - `cursor?: string`
+- Success `200`:
+
+```json
+{
+  "serviceCategories": [
+    {
+      "id": "uuid",
+      "name": "Lighting",
+      "enabled": true,
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    }
+  ],
+  "pageInfo": {
+    "limit": 20,
+    "hasNextPage": false,
+    "nextCursor": null
+  }
+}
+```
+
+- Common errors:
+  - `400` invalid `limit` or `cursor`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+
+### POST /service-categories
+
+Creates an enabled service category.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "name": "Lighting"
+}
+```
+
+- Success `201`:
+
+```json
+{
+  "serviceCategory": {
+    "id": "uuid",
+    "name": "Lighting",
+    "enabled": true,
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:00:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `Service category name is required.` or `Service category name must be 80 characters or fewer.`
+  - `400` with `Service category name must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `409` with `A service category with this name already exists.` Names that differ only in capitals count as the same.
+
+### PUT /service-categories/{id}
+
+Renames, enables or disables a service category. This is a full update, so `name` and `enabled` are always required. The category keeps its id and its vendor assignments.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body:
+
+```json
+{
+  "name": "Stage lighting",
+  "enabled": false
+}
+```
+
+- Success `200`:
+
+```json
+{
+  "serviceCategory": {
+    "id": "uuid",
+    "name": "Stage lighting",
+    "enabled": false,
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:05:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` invalid `name`, with the same messages as `POST /service-categories`
+  - `400` with `enabled must be a boolean.`
+  - `400` with `serviceCategoryId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Service category not found.`
+  - `409` with `A service category with this name already exists.` Changing only the capitals of its own name is allowed.
 
 ## Event Statuses
 

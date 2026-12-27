@@ -8,6 +8,7 @@ setupIntegrationTestLifecycle();
 // Every list with a cursor: its path, the cursor's date and id fields, and what else it needs.
 const lists: Array<[path: string, dateField: string, idField: string, otherFields?: object, query?: object]> = [
   ["/users", "createdAt", "id"],
+  ["/service-categories", "createdAt", "id"],
   ["/event-statuses", "createdAt", "id"],
   ["/event-types", "createdAt", "id"],
   ["/service-providers", "createdAt", "id"],

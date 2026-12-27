@@ -50,6 +50,38 @@ const spyOnPasswordChecks = (context: TestContext): ScryptOptions[] => {
   return checks;
 };
 
+const startsWith = (args: unknown[], statementStart: string): boolean =>
+  (args[0] as { text?: string }).text?.startsWith(statementStart) ?? false;
+
+// Prisma loads a session and its user in separate queries. Runs the action once, between the two.
+const afterSessionLoads = (context: TestContext, action: () => Promise<unknown>): void => {
+  const { query } = pg.Pool.prototype;
+  let isPending = true;
+  context.mock.method(pg.Pool.prototype, "query", async function (this: pg.Pool, ...args: unknown[]) {
+    const result: unknown = await Reflect.apply(query, this, args);
+
+    if (isPending && startsWith(args, 'SELECT "public"."Session"')) {
+      isPending = false;
+      await action();
+    }
+
+    return result;
+  });
+};
+
+// Runs the action before each statement in which Prisma updates a session.
+const beforeSessionUpdates = (context: TestContext, action: () => Promise<unknown>) => {
+  const { query } = pg.Client.prototype;
+
+  return context.mock.method(pg.Client.prototype, "query", async function (this: pg.Client, ...args: unknown[]) {
+    if (startsWith(args, 'UPDATE "public"."Session"')) {
+      await action();
+    }
+
+    return Reflect.apply(query, this, args) as unknown;
+  });
+};
+
 describe("auth routes", () => {
   it("logs in with valid credentials", async () => {
     const user = await prisma.user.create({
@@ -245,6 +277,94 @@ describe("auth routes", () => {
 
     assert.equal(reusedRefreshResponse.status, 401);
     assert.equal(reusedRefreshResponse.body.error, "Invalid refresh token.");
+  });
+
+  it("lets only one of two simultaneous refreshes with one token succeed", async (context) => {
+    const { body } = await signIn(await createTestUser({ roles: ["MANAGER"] }));
+    let waitingUpdates = 0;
+    let releaseUpdates = (): void => undefined;
+    const bothArrived = new Promise<void>((resolve) => {
+      releaseUpdates = resolve;
+    });
+    // Holds the first update until the second arrives, so both requests have loaded the same session.
+    const updates = beforeSessionUpdates(context, () => {
+      waitingUpdates += 1;
+      if (waitingUpdates === 2) {
+        releaseUpdates();
+      }
+
+      return bothArrived;
+    });
+
+    const responses = await Promise.all(
+      [1, 2].map(() => api.post("/auth/refresh").send({ refreshToken: body.refreshToken })),
+    );
+    updates.mock.restore();
+
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 401]);
+    assert.equal(waitingUpdates, 2);
+
+    const winner = responses.find(({ status }) => status === 200)!;
+    const loser = responses.find(({ status }) => status === 401)!;
+
+    assert.deepEqual(loser.body, { error: "Invalid refresh token." });
+
+    const me = await api.get("/auth/me").set("Authorization", `Bearer ${winner.body.accessToken}`);
+
+    assert.equal(me.status, 200);
+    assert.equal((await api.post("/auth/refresh").send({ refreshToken: winner.body.refreshToken })).status, 200);
+  });
+
+  it("answers 401 when the session is signed out during a refresh", async (context) => {
+    const { body } = await signIn(await createTestUser());
+    beforeSessionUpdates(context, () => prisma.$executeRaw`UPDATE "Session" SET "revokedAt" = now()`);
+
+    const response = await api.post("/auth/refresh").send({ refreshToken: body.refreshToken });
+
+    assert.equal(response.status, 401);
+    assert.deepEqual(response.body, { error: "Invalid refresh token." });
+  });
+
+  it("answers 401 when the user is deleted during a refresh", async (context) => {
+    for (const interrupt of [afterSessionLoads, beforeSessionUpdates]) {
+      const user = await createTestUser();
+      const { body } = await signIn(user);
+      interrupt(context, () => prisma.user.delete({ where: { id: user.id } }));
+
+      const response = await api.post("/auth/refresh").send({ refreshToken: body.refreshToken });
+      context.mock.restoreAll();
+
+      assert.equal(response.status, 401, interrupt.name);
+      assert.deepEqual(response.body, { error: "Invalid refresh token." });
+      assert.equal(await prisma.user.count(), 0);
+    }
+  });
+
+  it("answers 401 on protected routes when the user is deleted while the session loads", async (context) => {
+    for (const path of ["/auth/me", "/event-bookings"]) {
+      const accessToken = await authenticateAs("ADMIN");
+      afterSessionLoads(context, () => prisma.user.deleteMany());
+
+      const response = await api.get(path).set("Authorization", `Bearer ${accessToken}`);
+      context.mock.restoreAll();
+
+      assert.equal(response.status, 401, path);
+      assert.deepEqual(response.body, { error: "Invalid or expired access token." });
+      assert.equal(await prisma.user.count(), 0);
+    }
+  });
+
+  it("reports a database failure while storing a refreshed session as a server error", async (context) => {
+    const { body } = await signIn(await createTestUser());
+    context.mock.method(console, "error", () => undefined);
+    const outage = beforeSessionUpdates(context, () => Promise.reject(new Error("unreachable")));
+
+    const response = await api.post("/auth/refresh").send({ refreshToken: body.refreshToken });
+
+    assert.equal(response.status, 500);
+    assert.deepEqual(response.body, { error: "Internal server error." });
+    outage.mock.restore();
+    assert.equal((await api.post("/auth/refresh").send({ refreshToken: body.refreshToken })).status, 200);
   });
 
   it("rejects invalid refresh tokens", async () => {

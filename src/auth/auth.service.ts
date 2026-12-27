@@ -23,8 +23,12 @@ type SessionRecord = {
   userId: string;
   expiresAt: Date;
   revokedAt: Date | null;
-  user: PublicUserRecord;
+  // Prisma's types say this is never null. It is when the user is deleted during the load, because
+  // Prisma reads the session and its user in separate queries.
+  user: PublicUserRecord | null;
 };
+
+type ActiveSession = SessionRecord & { user: PublicUserRecord };
 
 const accessTokenTtlMs = appConfig.accessTokenTtlMinutes * 60 * 1000;
 const refreshTokenTtlMs = appConfig.refreshTokenTtlDays * 24 * 60 * 60 * 1000;
@@ -179,12 +183,12 @@ const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionR
   });
 };
 
-const assertSessionIsActive = (session: SessionRecord | null, invalidMessage: string): SessionRecord => {
-  if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+const assertSessionIsActive = (session: SessionRecord | null, invalidMessage: string): ActiveSession => {
+  if (!session?.user || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
     throw new HttpError(401, invalidMessage);
   }
 
-  return session;
+  return { ...session, user: session.user };
 };
 
 export const refreshAuthSession = async ({
@@ -194,29 +198,34 @@ export const refreshAuthSession = async ({
   refreshToken: string;
   deviceName: string | null;
 }): Promise<AuthResponse> => {
-  const session = assertSessionIsActive(await loadSessionByRefreshToken(refreshToken), "Invalid refresh token.");
+  const invalidMessage = "Invalid refresh token.";
+  const session = assertSessionIsActive(await loadSessionByRefreshToken(refreshToken), invalidMessage);
   const nextRefreshToken = generateRefreshToken();
   const refreshTokenExpiresAt = buildRefreshTokenExpiry();
 
-  const updatedSession = await prisma.session.update({
+  // Matches nothing if another refresh, a sign-out or a deletion got there first.
+  const { count } = await prisma.session.updateMany({
     where: {
       id: session.id,
+      refreshTokenHash: hashRefreshToken(refreshToken),
+      revokedAt: null,
     },
     data: {
       refreshTokenHash: hashRefreshToken(nextRefreshToken),
       deviceName: deviceName ?? undefined,
       expiresAt: refreshTokenExpiresAt,
     },
-    select: {
-      expiresAt: true,
-    },
   });
+
+  if (count === 0) {
+    throw new HttpError(401, invalidMessage);
+  }
 
   return buildAuthResponse({
     user: toPublicUser(session.user),
     sessionId: session.id,
     refreshToken: nextRefreshToken,
-    refreshTokenExpiresAt: updatedSession.expiresAt,
+    refreshTokenExpiresAt,
   });
 };
 

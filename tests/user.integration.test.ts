@@ -490,6 +490,57 @@ describe("GET /users", () => {
     }
   });
 
+  it("shows one moment, even if a listed user is deleted while the list loads", async (context) => {
+    const { accessToken } = await signInAdmin();
+    const { id } = await createTestUser({ roles: ["MANAGER"] });
+    await makeVendor(id, "Lighting");
+    const { query } = pg.Client.prototype;
+    let finishDeleting = (): void => undefined;
+    const isDeleted = new Promise<void>((resolve) => {
+      finishDeleting = resolve;
+    });
+    let hasListed = false;
+    // Lets the statement that lists the users finish, deletes one from another connection, and only then
+    // lets the statements that read roles and the total start.
+    context.mock.method(pg.Client.prototype, "query", async function (this: pg.Client, ...args: unknown[]) {
+      const { text = "" } = args[0] as { text?: string };
+      const run = () => Reflect.apply(query, this, args) as unknown;
+
+      if (!text.startsWith("SELECT ")) {
+        return run();
+      }
+
+      if (hasListed || !text.startsWith('SELECT "public"."User"."id"')) {
+        await isDeleted;
+        return run();
+      }
+
+      hasListed = true;
+      const deleteUser = async () => {
+        await prisma.$executeRaw`DELETE FROM "User" WHERE id = ${id}`;
+        finishDeleting();
+      };
+      const callback = args.at(-1);
+
+      // A pool passes a callback. A transaction awaits the result.
+      if (typeof callback === "function") {
+        args[args.length - 1] = (...results: unknown[]) => void deleteUser().then(() => callback(...results));
+        return run();
+      }
+
+      const result = await run();
+      await deleteUser();
+      return result;
+    });
+
+    const { users, total } = await listUsers(accessToken, { role: "MANAGER" });
+    context.mock.restoreAll();
+
+    assert.deepEqual(users.map((user) => [user.id, user.roles]), [[id, ["MANAGER", "VENDOR"]]]);
+    assert.equal(total, 1);
+    assert.equal(await prisma.user.count({ where: { id } }), 0);
+  });
+
   it("rejects malformed and repeated query values", async () => {
     const { accessToken } = await signInAdmin();
     const invalidRole = "role must be ADMIN, MANAGER, VENDOR, VIEWER or NONE.";

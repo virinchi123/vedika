@@ -329,10 +329,10 @@ paths:
     put:
       tags: [Service Categories]
       operationId: updateServiceCategory
-      summary: Replace service category
+      summary: Update service category
       description: |
-        Renames, enables or disables a service category. This is a full update and always requires `name` and `enabled`.
-        The category keeps its id and its vendor assignments. Only an Admin can use it.
+        Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required.
+        A field that is left out keeps its value. The category keeps its id and its vendor assignments. Only an Admin can use it.
       security:
         - bearerAuth: []
       parameters:
@@ -2188,7 +2188,8 @@ components:
 
     ServiceCategoryUpdateRequest:
       type: object
-      required: [name, enabled]
+      minProperties: 1
+      description: Needs `name`, `enabled` or both. Neither can be null.
       properties:
         name:
           type: string

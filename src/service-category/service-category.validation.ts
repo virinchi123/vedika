@@ -1,8 +1,8 @@
 import { assertNoControlCharacters } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
-import { createCrudValidators, ensureRequiredString } from "../lib/crud-validation.js";
+import { createCrudValidators, ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, type CreatedAtCursor } from "../lib/listing.js";
-import type { ServiceCategoryPayload } from "./service-category.service.js";
+import type { ServiceCategoryPayload, ServiceCategoryUpdate } from "./service-category.service.js";
 
 const maxNameLength = 80;
 
@@ -36,7 +36,6 @@ const serviceCategoryValidators = createCrudValidators<ServiceCategoryPayload, C
   idFieldName: "serviceCategoryId",
   parseCursor: parseCreatedAtCursor,
   parseCreateBody: (body) => ({ name: parseName(body.name), enabled: true }),
-  parseUpdateBody: (body) => ({ name: parseName(body.name), enabled: parseEnabled(body.enabled) }),
 });
 
 export const parseServiceCategoryId = (value: unknown): string => {
@@ -48,4 +47,16 @@ export const parseServiceCategoryId = (value: unknown): string => {
 
 export const parseListServiceCategoriesInput = serviceCategoryValidators.parseListInput;
 export const parseCreateServiceCategoryInput = serviceCategoryValidators.parseCreateInput;
-export const parseUpdateServiceCategoryInput = serviceCategoryValidators.parseUpdateInput;
+
+export const parseUpdateServiceCategoryInput = (value: unknown): ServiceCategoryUpdate => {
+  const { name, enabled } = ensureObject(value, "body");
+
+  if (name === undefined && enabled === undefined) {
+    throw new HttpError(400, "At least one of name or enabled must be provided.");
+  }
+
+  return {
+    ...(name === undefined ? {} : { name: parseName(name) }),
+    ...(enabled === undefined ? {} : { enabled: parseEnabled(enabled) }),
+  };
+};

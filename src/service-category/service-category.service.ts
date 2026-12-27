@@ -20,6 +20,9 @@ export type ServiceCategoryPayload = {
   enabled: boolean;
 };
 
+// A field that is left out keeps its value.
+export type ServiceCategoryUpdate = Partial<ServiceCategoryPayload>;
+
 export type ServiceCategoryResponse = ServiceCategoryGetPayload<{
   select: typeof serviceCategorySelect;
 }>;
@@ -30,7 +33,12 @@ const serviceCategoryConflictMessages = {
 } as const;
 
 const createServiceCategoryCrud = (delegate: Prisma.TransactionClient["serviceCategory"]) =>
-  createCreatedAtCrudService<ServiceCategoryPayload, typeof serviceCategorySelect, ServiceCategoryResponse>({
+  createCreatedAtCrudService<
+    ServiceCategoryPayload,
+    typeof serviceCategorySelect,
+    ServiceCategoryResponse,
+    ServiceCategoryUpdate
+  >({
     delegate,
     select: serviceCategorySelect,
     notFoundMessage: "Service category not found.",
@@ -43,7 +51,7 @@ export const listServiceCategories = serviceCategoryCrud.list;
 export const createServiceCategory = serviceCategoryCrud.create;
 
 // Under the lock that role changes take, so a category can't be disabled halfway through an assignment.
-export const updateServiceCategory = (id: string, data: ServiceCategoryPayload): Promise<ServiceCategoryResponse> =>
+export const updateServiceCategory = (id: string, data: ServiceCategoryUpdate): Promise<ServiceCategoryResponse> =>
   prisma.$transaction(async (transactionClient) => {
     await lockUserAdministration(transactionClient);
 

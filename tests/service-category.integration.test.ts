@@ -22,6 +22,7 @@ const conflictBody = { error: "A service category with this name already exists.
 
 const invalidNames: Array<[name: unknown, error: string]> = [
   [undefined, "Service category name must be a string."],
+  [null, "Service category name must be a string."],
   [7, "Service category name must be a string."],
   ["", "Service category name is required."],
   [" \n ", "Service category name is required."],
@@ -260,6 +261,29 @@ describe("PUT /service-categories/:id", () => {
     }
   });
 
+  it("keeps the stored value of a field that is left out", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    const { id } = await prisma.serviceCategory.create({ data: { name: "Lighting" } });
+
+    for (const [body, name, enabled] of [
+      [{ enabled: false }, "Lighting", false],
+      [{ name: " Lights " }, "Lights", false],
+      [{ enabled: true }, "Lights", true],
+      [{ name: "Lamps" }, "Lamps", true],
+    ] as const) {
+      const response = await send("put", `/service-categories/${id}`, accessToken, body);
+
+      assert.equal(response.status, 200);
+      assert.equal(response.body.serviceCategory.name, name);
+      assert.equal(response.body.serviceCategory.enabled, enabled);
+
+      const [stored] = await readCategories();
+
+      assert.equal(stored!.name, name);
+      assert.equal(stored!.enabled, enabled);
+    }
+  });
+
   it("changes only the capitals of its own name", async () => {
     const accessToken = await authenticateAs("ADMIN");
     const { id } = await prisma.serviceCategory.create({ data: { name: "Lighting" } });
@@ -275,24 +299,28 @@ describe("PUT /service-categories/:id", () => {
     const { id } = await prisma.serviceCategory.create({ data: { name: "Sound" } });
     const before = await readCategories();
 
-    for (const name of ["Lighting", "lighting"]) {
-      const response = await send("put", `/service-categories/${id}`, accessToken, { name, enabled: false });
+    for (const body of [{ name: "Lighting", enabled: false }, { name: "lighting", enabled: false }, { name: "lighting" }]) {
+      const response = await send("put", `/service-categories/${id}`, accessToken, body);
 
-      assert.equal(response.status, 409, name);
+      assert.equal(response.status, 409, JSON.stringify(body));
       assert.deepEqual(response.body, conflictBody);
     }
 
     assert.deepEqual(await readCategories(), before);
   });
 
-  it("needs a valid name and enabled", async () => {
+  it("needs a name or enabled, and refuses an invalid one", async () => {
     const accessToken = await authenticateAs("ADMIN");
     const { id } = await prisma.serviceCategory.create({ data: { name: "Lighting" } });
     const before = await readCategories();
 
     for (const [body, error] of [
-      ...invalidNames.map(([name, message]) => [{ name, enabled: true }, message] as const),
-      [{ name: "Sound" }, "enabled must be a boolean."],
+      [{}, "At least one of name or enabled must be provided."],
+      [{ Name: "Sound" }, "At least one of name or enabled must be provided."],
+      ...invalidNames
+        .filter(([name]) => name !== undefined)
+        .flatMap(([name, message]) => [[{ name }, message] as const, [{ name, enabled: true }, message] as const]),
+      [{ enabled: null }, "enabled must be a boolean."],
       [{ name: "Sound", enabled: "false" }, "enabled must be a boolean."],
       [{ name: "Sound", enabled: null }, "enabled must be a boolean."],
     ] as const) {
@@ -307,17 +335,49 @@ describe("PUT /service-categories/:id", () => {
 
   it("refuses an unknown or malformed id", async () => {
     const accessToken = await authenticateAs("ADMIN");
-    const body = { name: "Lighting", enabled: true };
-    const unknown = await send("put", "/service-categories/unknown", accessToken, body);
 
-    assert.equal(unknown.status, 404);
-    assert.deepEqual(unknown.body, { error: "Service category not found." });
+    for (const body of [{ name: "Lighting", enabled: true }, { name: "Lighting" }, { enabled: true }]) {
+      const unknown = await send("put", "/service-categories/unknown", accessToken, body);
 
-    const malformed = await send("put", "/service-categories/a%00b", accessToken, body);
+      assert.equal(unknown.status, 404);
+      assert.deepEqual(unknown.body, { error: "Service category not found." });
+    }
+
+    const malformed = await send("put", "/service-categories/a%00b", accessToken, { enabled: true });
 
     assert.equal(malformed.status, 400);
     assert.deepEqual(malformed.body, { error: "serviceCategoryId must not contain control characters." });
   });
+});
+
+describe("the other field changed while the request runs", () => {
+  for (const [title, otherChange, body] of [
+    ["a rename keeps the new state", { enabled: false }, { name: "Lights" }],
+    ["a new state keeps the new name", { name: "Lights" }, { enabled: false }],
+  ] as const) {
+    it(title, async () => {
+      const accessToken = await authenticateAs("ADMIN");
+      const { id } = await prisma.serviceCategory.create({ data: { name: "Lighting" } });
+      let pendingRequest: ReturnType<typeof startRequest> | undefined;
+      const startRequest = async () => send("put", `/service-categories/${id}`, accessToken, body);
+
+      // Commits once the request is waiting for the row.
+      await prisma.$transaction(async (transactionClient) => {
+        await transactionClient.serviceCategory.update({ where: { id }, data: otherChange });
+        pendingRequest = startRequest();
+        await waitForBlockedStatement('UPDATE "public"."ServiceCategory"');
+      });
+
+      const response = await pendingRequest!;
+
+      assert.equal(response.status, 200);
+      assert.equal(response.body.serviceCategory.name, "Lights");
+      assert.equal(response.body.serviceCategory.enabled, false);
+      const [stored] = await readCategories();
+      assert.equal(stored!.name, "Lights");
+      assert.equal(stored!.enabled, false);
+    });
+  }
 });
 
 describe("a name taken while the request runs", () => {

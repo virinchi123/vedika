@@ -414,7 +414,7 @@ Creates an enabled service category.
 
 ### PUT /service-categories/{id}
 
-Renames, enables or disables a service category. This is a full update, so `name` and `enabled` are always required. The category keeps its id and its vendor assignments.
+Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required. A field that is left out keeps its value, so two requests that change different fields both take effect. The category keeps its id and its vendor assignments.
 
 - Auth: bearer access token required
 - Path params:
@@ -443,6 +443,7 @@ Renames, enables or disables a service category. This is a full update, so `name
 ```
 
 - Common errors:
+  - `400` with `At least one of name or enabled must be provided.`
   - `400` invalid `name`, with the same messages as `POST /service-categories`
   - `400` with `enabled must be a boolean.`
   - `400` with `serviceCategoryId must not contain control characters.`

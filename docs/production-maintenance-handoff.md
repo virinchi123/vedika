@@ -870,8 +870,8 @@ Monitoring project separately and assign ownership.
 
 1. Keep traffic on the old revision.
 2. Inspect candidate revision logs.
-3. Confirm `Dockerfile`, `.gcloudignore`, `.yarn`, `dist`, Prisma schema, and
-   runtime Prisma configuration were included correctly.
+3. Confirm `Dockerfile`, `.gcloudignore`, `dist`, Prisma schema, and runtime
+   Prisma configuration were included correctly.
 4. Confirm the candidate has secret references and VPC configuration.
 5. Abandon the failed candidate; do not promote it.
 
@@ -892,7 +892,7 @@ The following failures already occurred:
 - The service retained an old base-image setting; `--clear-base-image` was
   required when moving to the checked-in Dockerfile.
 - An earlier `.gcloudignore` inherited `.gitignore` and excluded `.yarn`,
-  breaking the Docker build context.
+  breaking the Docker build context. The Dockerfile no longer copies `.yarn`.
 - A migration job was configured once with a plaintext database URL. Cloud
   Audit logs retain that value even after deleting the job. Always use
   `--set-secrets`.

@@ -31,14 +31,77 @@ enum PaymentMode {
   UPI
 }
 
+enum StaffRole {
+  ADMIN
+  MANAGER
+  VIEWER
+}
+
+enum UserAuditAction {
+  USER_CREATED
+  USER_DELETED
+  ROLE_ADDED
+  ROLE_REMOVED
+  VENDOR_CATEGORY_ADDED
+  VENDOR_CATEGORY_REMOVED
+  PASSWORD_CHANGED
+}
+
 model User {
-  id           String    @id @default(uuid())
-  emailAddress String    @unique
-  passwordHash String
-  phoneNumber  String?   @unique
-  sessions     Session[]
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id                String             @id @default(uuid())
+  name              String?
+  emailAddress      String?            @unique
+  passwordHash      String
+  phoneNumber       String?            @unique
+  sessions          Session[]
+  roles             UserRole[]
+  vendorAssignments VendorAssignment[]
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+}
+
+model UserRole {
+  userId    String
+  role      StaffRole
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, role])
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
+model ServiceCategory {
+  id                String             @id @default(uuid())
+  name              String
+  enabled           Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  vendorAssignments VendorAssignment[]
+}
+
+model VendorAssignment {
+  id                String          @id @default(uuid())
+  userId            String
+  serviceCategoryId String
+  createdAt         DateTime        @default(now())
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceCategory   ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, serviceCategoryId])
+  @@index([serviceCategoryId])
+}
+
+/// Has no relations, so a record outlives the account it describes.
+model UserAuditEvent {
+  id                String          @id @default(uuid())
+  action            UserAuditAction
+  actorUserId       String?
+  actorName         String
+  targetUserId      String
+  targetName        String?
+  targetPhoneNumber String?
+  detail            String?
+  createdAt         DateTime        @default(now())
 }
 
 model Session {

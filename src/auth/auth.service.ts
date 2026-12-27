@@ -3,27 +3,16 @@ import { Prisma } from "../generated/prisma/client.js";
 import { appConfig } from "../config/app.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { publicUserSelect, toPublicUser, type PublicUserRecord } from "../user/user.service.js";
 import type { AuthenticatedRequestUser, PublicUser } from "./auth.types.js";
 import { HttpError } from "./http-error.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import { generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
 
-const publicUserSelect = {
-  id: true,
-  emailAddress: true,
-  phoneNumber: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.UserSelect;
-
 const loginUserSelect = {
   ...publicUserSelect,
   passwordHash: true,
 } satisfies Prisma.UserSelect;
-
-type LoginUser = Prisma.UserGetPayload<{
-  select: typeof loginUserSelect;
-}>;
 
 type AuthResponse = {
   accessToken: string;
@@ -38,7 +27,7 @@ type SessionRecord = {
   userId: string;
   expiresAt: Date;
   revokedAt: Date | null;
-  user: PublicUser;
+  user: PublicUserRecord;
 };
 
 const accessTokenTtlMs = appConfig.accessTokenTtlMinutes * 60 * 1000;
@@ -46,16 +35,6 @@ const refreshTokenTtlMs = appConfig.refreshTokenTtlDays * 24 * 60 * 60 * 1000;
 
 const buildRefreshTokenExpiry = (): Date => {
   return new Date(Date.now() + refreshTokenTtlMs);
-};
-
-const toPublicUser = (user: LoginUser | PublicUser): PublicUser => {
-  return {
-    id: user.id,
-    emailAddress: user.emailAddress,
-    phoneNumber: user.phoneNumber,
-    createdAt: user.createdAt,
-    updatedAt: user.updatedAt,
-  };
 };
 
 const issueSessionForUser = async (
@@ -144,7 +123,7 @@ export const registerUser = async ({
       const session = await issueSessionForUser(transactionClient, user.id, deviceName);
 
       return {
-        user,
+        user: toPublicUser(user),
         ...session,
       };
     });
@@ -241,7 +220,7 @@ export const refreshAuthSession = async ({
   });
 
   return buildAuthResponse({
-    user: session.user,
+    user: toPublicUser(session.user),
     sessionId: session.id,
     refreshToken: nextRefreshToken,
     refreshTokenExpiresAt: updatedSession.expiresAt,
@@ -289,15 +268,17 @@ export const getAuthenticatedUser = async ({
   }
 
   return {
-    ...activeSession.user,
+    ...toPublicUser(activeSession.user),
     sessionId: activeSession.id,
   };
 };
 
 export const serializeUser = (user: PublicUser): PublicUser => ({
   id: user.id,
+  name: user.name,
   emailAddress: user.emailAddress,
   phoneNumber: user.phoneNumber,
+  roles: user.roles,
   createdAt: user.createdAt,
   updatedAt: user.updatedAt,
 });

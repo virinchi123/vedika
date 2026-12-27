@@ -1526,16 +1526,26 @@ components:
 
     User:
       type: object
-      required: [id, emailAddress, phoneNumber, createdAt, updatedAt]
+      required: [id, name, emailAddress, phoneNumber, roles, createdAt, updatedAt]
       properties:
         id:
           type: string
+        name:
+          type: string
+          nullable: true
         emailAddress:
           type: string
           format: email
+          nullable: true
         phoneNumber:
           type: string
           nullable: true
+        roles:
+          type: array
+          description: Empty when the user has no role. VENDOR is present when the user has a vendor category.
+          items:
+            type: string
+            enum: [ADMIN, MANAGER, VENDOR, VIEWER]
         createdAt:
           type: string
           format: date-time

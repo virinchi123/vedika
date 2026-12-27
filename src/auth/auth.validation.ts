@@ -1,6 +1,8 @@
+import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import {HttpError} from "./http-error.js";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const indianMobileNumberPattern = /^[6-9]\d{9}$/;
 type OptionalStringParserOptions = {
   fieldName: string;
   maxLength?: number;
@@ -43,6 +45,46 @@ export const parsePassword = (value: unknown): string => {
   }
 
   return password;
+};
+
+export const parseNewPassword = (value: unknown): string => {
+  if (
+    typeof value !== "string" ||
+    value.length < 8 ||
+    value.length > 128 ||
+    !/\p{L}/u.test(value) ||
+    !/\d/.test(value) ||
+    !/[^\p{L}\d\s]/u.test(value)
+  ) {
+    throw new HttpError(
+      400,
+      "Password must be 8 to 128 characters and include a letter, a number and a special character.",
+    );
+  }
+
+  return value;
+};
+
+const toCanonicalPhoneNumber = (value: unknown): string | null => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  try {
+    return normalizeIndianPhoneNumber(value, "phoneNumber");
+  } catch {
+    return null;
+  }
+};
+
+export const parseIndianMobileNumber = (value: unknown): string => {
+  const phoneNumber = toCanonicalPhoneNumber(value);
+
+  if (phoneNumber === null || !indianMobileNumberPattern.test(phoneNumber)) {
+    throw new HttpError(400, "Enter a valid 10-digit Indian mobile number.");
+  }
+
+  return phoneNumber;
 };
 
 export const parseRefreshToken = (value: unknown): string => {

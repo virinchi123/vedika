@@ -42,12 +42,17 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
 ```json
 {
   "id": "uuid",
+  "name": null,
   "emailAddress": "person@example.com",
   "phoneNumber": null,
+  "roles": [],
   "createdAt": "2026-04-12T10:00:00.000Z",
   "updatedAt": "2026-04-12T10:00:00.000Z"
 }
 ```
+
+- `name`, `emailAddress` and `phoneNumber` can be `null`.
+- `roles` holds any of `ADMIN`, `MANAGER`, `VENDOR` and `VIEWER`, in that order, and is empty when the user has no role. `VENDOR` is present when the user has at least one vendor category.
 
 ### PageInfo
 
@@ -113,8 +118,10 @@ Creates a new user account and immediately opens an authenticated session. The r
   "refreshTokenExpiresAtMs": 1779184800000,
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
     "phoneNumber": null,
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -151,8 +158,10 @@ Authenticates an existing user and creates a new session. The response shape mat
   "refreshTokenExpiresAtMs": 1779184800000,
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
     "phoneNumber": null,
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -188,8 +197,10 @@ Rotates a refresh token in place and returns a new access token plus a new refre
   "refreshTokenExpiresAtMs": 1779185700000,
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
     "phoneNumber": null,
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -230,8 +241,10 @@ Returns the currently authenticated user derived from the bearer token. The resp
 {
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
     "phoneNumber": null,
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }

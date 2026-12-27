@@ -5,9 +5,12 @@ import { after, beforeEach } from "node:test";
 import request from "supertest";
 
 import { resetAuthRateLimit } from "../src/auth/auth.router.js";
-import { Prisma } from "../src/generated/prisma/client.js";
+import { hashPassword } from "../src/auth/password.js";
+import { generateRefreshToken, hashRefreshToken, signAccessToken } from "../src/auth/tokens.js";
+import { Prisma, type StaffRole } from "../src/generated/prisma/client.js";
 import { app } from "../src/app.js";
 import { prisma } from "../src/lib/prisma.js";
+import { createUserRecord } from "../src/user/user.service.js";
 
 // Given an app, supertest opens a server on a wildcard address for every request, and other
 // programs can answer on the same port. One loopback server per test file avoids that.
@@ -174,6 +177,9 @@ export const resetDatabase = async () => {
   await prisma.serviceProvider.deleteMany();
   await prisma.eventType.deleteMany();
   await prisma.session.deleteMany();
+  await prisma.vendorAssignment.deleteMany();
+  await prisma.userAuditEvent.deleteMany();
+  await prisma.serviceCategory.deleteMany();
   await prisma.user.deleteMany();
 };
 
@@ -185,6 +191,54 @@ export const registerAndAuthenticate = async (
   assert.equal(registration.status, 201);
 
   return registration.body.accessToken as string;
+};
+
+let createdTestUserCount = 0;
+
+const nextTestPhoneNumber = (): string => {
+  createdTestUserCount += 1;
+
+  return `9${String(createdTestUserCount).padStart(9, "0")}`;
+};
+
+export const createTestUser = async ({
+  name = "Test User",
+  phoneNumber = nextTestPhoneNumber(),
+  roles = [],
+}: {
+  name?: string;
+  phoneNumber?: string;
+  roles?: StaffRole[];
+} = {}): Promise<{ id: string; phoneNumber: string; password: string }> => {
+  const password = "Test-pass-123!";
+  const passwordHash = await hashPassword(password);
+  const user = await prisma.$transaction(async (transactionClient) => {
+    const createdUser = await createUserRecord(transactionClient, { name, phoneNumber, passwordHash });
+
+    await transactionClient.userRole.createMany({
+      data: roles.map((role) => ({ userId: createdUser.id, role })),
+    });
+
+    return createdUser;
+  });
+
+  return { id: user.id, phoneNumber, password };
+};
+
+// Signs in without /auth/login, which is rate limited.
+export const authenticateAs = async (...roles: StaffRole[]): Promise<string> => {
+  const user = await createTestUser({ roles });
+  const issuedAtMs = Date.now();
+  const expiresAtMs = issuedAtMs + 15 * 60 * 1000;
+  const session = await prisma.session.create({
+    data: {
+      userId: user.id,
+      refreshTokenHash: hashRefreshToken(generateRefreshToken()),
+      expiresAt: new Date(expiresAtMs),
+    },
+  });
+
+  return signAccessToken({ userId: user.id, sessionId: session.id, issuedAtMs, expiresAtMs });
 };
 
 export const setupIntegrationTestLifecycle = () => {

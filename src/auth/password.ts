@@ -12,7 +12,7 @@ type ScryptParameters = {
 const scryptParameters: ScryptParameters = {
   N: 16_384,
   r: 8,
-  p: 1,
+  p: 5,
 };
 
 const deriveKey = async (password: string, salt: string, parameters: ScryptParameters): Promise<Buffer> => {

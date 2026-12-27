@@ -2,6 +2,8 @@
 // See docs/production-maintenance-handoff.md.
 import { isHttpError } from "../auth/http-error.js";
 
+const allowedKeys = ["name", "phoneNumber", "password", "existingEmail"];
+
 const fail = (message: string): void => {
   console.error(message);
   process.exitCode = 1;
@@ -36,6 +38,12 @@ const describeFailure = (error: unknown): string => {
 
   // Only the code: a database error's own text can contain names, numbers and addresses.
   const code = error instanceof Error && "code" in error ? String(error.code) : "";
+
+  // Prisma's transaction timeout: no connection in time, or a long wait for the lock on user changes.
+  if (code === "P2028") {
+    return "The database didn't answer in time, or someone else was changing users. Try again. If it keeps happening, check DATABASE_URL and that the database can be reached.";
+  }
+
   const safeCode = /^(P\d{4}|E[A-Z]+)$/.test(code) ? code : "no code";
 
   return `The command stopped with an unexpected error (${safeCode}). Check that DATABASE_URL is right, the database can be reached and every migration has run.`;
@@ -46,6 +54,14 @@ const run = async (): Promise<void> => {
 
   if (input === null) {
     fail("BOOTSTRAP_ADMIN_JSON must be a JSON object with name, phoneNumber, password and, optionally, existingEmail.");
+    return;
+  }
+
+  // A misspelled existingEmail would otherwise create a second account.
+  if (Object.keys(input).some((key) => !allowedKeys.includes(key))) {
+    fail(
+      "BOOTSTRAP_ADMIN_JSON has a key other than name, phoneNumber, password and existingEmail. Check the spelling, including capital letters.",
+    );
     return;
   }
 

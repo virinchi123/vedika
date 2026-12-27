@@ -133,13 +133,21 @@ export const parseOptionalString = (
   return normalizedValue;
 };
 
+// PostgreSQL can't store a null character, and the others don't belong in a name.
+export const assertNoControlCharacters = (value: string, fieldName: string): void => {
+  if (/\p{Cc}/u.test(value)) {
+    throw new HttpError(400, `${fieldName} must not contain control characters.`);
+  }
+};
+
 export const parseDeviceName = (value: unknown): string | null => {
   const deviceName = parseOptionalString(value, { fieldName: "deviceName" });
 
-  // PostgreSQL can't store a null character, and the others don't belong in a name.
-  if (deviceName !== null && /\p{Cc}/u.test(deviceName)) {
-    throw new HttpError(400, "deviceName must not contain control characters.");
+  if (deviceName === null) {
+    return null;
   }
 
-  return deviceName?.slice(0, 120) ?? null;
+  assertNoControlCharacters(deviceName, "deviceName");
+
+  return deviceName.slice(0, 120);
 };

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { HttpError } from "../src/auth/http-error.js";
 import { databaseConfig } from "../src/config/database.js";
@@ -160,6 +163,9 @@ describe("bootstrapAdmin without an Admin", () => {
 
   it("rejects invalid input", async () => {
     await assertRejectsWithoutChanges({ ...newAdmin, name: "  " }, "name is required.");
+    for (const name of ["First\u0000Admin", "First\nAdmin"]) {
+      await assertRejectsWithoutChanges({ ...newAdmin, name }, "name must not contain control characters.");
+    }
     await assertRejectsWithoutChanges(
       { ...newAdmin, phoneNumber: "12345" },
       "Enter a valid 10-digit Indian mobile number.",
@@ -416,19 +422,32 @@ describe("recordUserAudit", () => {
 });
 
 describe("the bootstrap-admin command", () => {
+  const commandArguments = ["--import", "tsx", "src/commands/bootstrap-admin.ts"];
+
   // Runs as in production, with nothing but the settings src/config requires, against this test's own database.
-  const runCommand = (environment: Record<string, string | undefined>) =>
-    spawnSync(process.execPath, ["--import", "tsx", "src/commands/bootstrap-admin.ts"], {
-      cwd: new URL("..", import.meta.url),
-      encoding: "utf8",
-      timeout: 20_000,
-      env: {
-        PATH: process.env.PATH,
-        NODE_ENV: "production",
-        DATABASE_URL: databaseConfig.connectionUrl,
-        JWT_SECRET: "unused-jwt-secret",
-        ...environment,
-      },
+  const commandOptions = (environment: Record<string, string | undefined> = {}) => ({
+    cwd: new URL("..", import.meta.url),
+    encoding: "utf8" as const,
+    timeout: 20_000,
+    env: {
+      PATH: process.env.PATH,
+      NODE_ENV: "production",
+      DATABASE_URL: databaseConfig.connectionUrl,
+      JWT_SECRET: "unused-jwt-secret",
+      BOOTSTRAP_ADMIN_JSON: JSON.stringify(newAdmin),
+      ...environment,
+    },
+  });
+
+  const runCommand = (environment?: Record<string, string | undefined>) =>
+    spawnSync(process.execPath, commandArguments, commandOptions(environment));
+
+  // Runs without blocking this process, which holds a transaction open meanwhile.
+  const startCommand = () =>
+    new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = execFile(process.execPath, commandArguments, commandOptions(), (_error, stdout, stderr) =>
+        resolve({ status: child.exitCode, stdout, stderr }),
+      );
     });
 
   const assertFails = (
@@ -448,7 +467,7 @@ describe("the bootstrap-admin command", () => {
   };
 
   it("prints only the user id", async () => {
-    const { status, stdout, stderr } = runCommand({ BOOTSTRAP_ADMIN_JSON: JSON.stringify(newAdmin) });
+    const { status, stdout, stderr } = runCommand();
     const user = await prisma.user.findFirstOrThrow();
 
     assert.equal(stderr, "");
@@ -472,31 +491,73 @@ describe("the bootstrap-admin command", () => {
       "98765",
     ]);
     await createTestUser({ roles: ["ADMIN"] });
-    assertFails({ BOOTSTRAP_ADMIN_JSON: JSON.stringify(newAdmin) }, /^An Admin already exists\.$/m);
+    assertFails({}, /^An Admin already exists\.$/m);
   });
 
   it("exits 1 and explains missing or invalid settings", () => {
-    const BOOTSTRAP_ADMIN_JSON = JSON.stringify(newAdmin);
+    assertFails({ DATABASE_URL: undefined }, /DATABASE_URL must be set/);
+    assertFails({ JWT_SECRET: undefined }, /JWT_SECRET must be set/);
+    assertFails({ DATABASE_URL: "db-user:db-secret" }, /DATABASE_URL/, ["db-secret"]);
+  });
 
-    assertFails({ BOOTSTRAP_ADMIN_JSON, DATABASE_URL: undefined }, /DATABASE_URL must be set/);
-    assertFails({ BOOTSTRAP_ADMIN_JSON, JWT_SECRET: undefined }, /JWT_SECRET must be set/);
-    assertFails({ BOOTSTRAP_ADMIN_JSON, DATABASE_URL: "db-user:db-secret" }, /DATABASE_URL/, ["db-secret"]);
+  it("exits 1 for a key it doesn't know, without printing it", async () => {
+    for (const key of ["existingemail", "Name", "__proto__"]) {
+      const json = JSON.stringify(newAdmin).replace("{", `{"${key}":"${existingEmail}",`);
+
+      assertFails(
+        { BOOTSTRAP_ADMIN_JSON: json },
+        /^BOOTSTRAP_ADMIN_JSON has a key other than name, phoneNumber, password and existingEmail\./,
+        ["existingemail", "Name", "__proto__", existingEmail],
+      );
+    }
+
+    assert.equal(await prisma.user.count(), 0);
   });
 
   it("exits 1 without printing a database error's own text", () => {
-    // PostgreSQL can't store a null character.
+    const missingDatabase = new URL(databaseConfig.connectionUrl);
+    missingDatabase.pathname = "/private_test_database";
+
+    for (const url of [missingDatabase.href, "postgresql://db-user:db-secret@127.0.0.1:1/vedika_test"]) {
+      assertFails(
+        { DATABASE_URL: url },
+        /unexpected error.*DATABASE_URL/,
+        ["private_test_database", "db-user", "db-secret", "127.0.0.1"],
+      );
+    }
+  });
+
+  it("exits 1 and says to try again when the database accepts the connection but never answers", async (context) => {
+    // Its connections are accepted by the system, but nothing ever reads them.
+    const silentServer = createServer().listen(0, "127.0.0.1");
+    await once(silentServer, "listening");
+    context.after(() => silentServer.close());
+    const { port } = silentServer.address() as AddressInfo;
+
     assertFails(
-      { BOOTSTRAP_ADMIN_JSON: JSON.stringify({ ...newAdmin, name: "Private\u0000Name" }) },
-      /unexpected error/,
-      ["Private"],
-    );
-    assertFails(
-      {
-        BOOTSTRAP_ADMIN_JSON: JSON.stringify(newAdmin),
-        DATABASE_URL: "postgresql://db-user:db-secret@127.0.0.1:1/vedika_test",
-      },
-      /unexpected error.*DATABASE_URL/,
+      { DATABASE_URL: `postgresql://db-user:db-secret@127.0.0.1:${port}/vedika_test` },
+      /Try again\./,
       ["db-user", "db-secret", "127.0.0.1"],
     );
+  });
+
+  it("exits 1 and says to try again when someone else holds the lock too long", async () => {
+    // The command gives up after 5 seconds, but only notices once the lock is released.
+    const holder = prisma.$transaction(
+      async (transactionClient) => {
+        await lockUserAdministration(transactionClient);
+        const command = startCommand();
+        await waitForBlockedStatement("SELECT pg_advisory_xact_lock");
+        await delay(5_500);
+        return { command };
+      },
+      { timeout: 15_000 },
+    );
+    const { status, stdout, stderr } = await (await holder).command;
+
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /Try again\./);
+    assert.equal(await prisma.user.count(), 0);
   });
 });

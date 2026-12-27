@@ -1,4 +1,9 @@
-import { parseEmailAddress, parseIndianMobileNumber, parseNewPassword } from "../auth/auth.validation.js";
+import {
+  assertNoControlCharacters,
+  parseEmailAddress,
+  parseIndianMobileNumber,
+  parseNewPassword,
+} from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { hashPassword } from "../auth/password.js";
 import type { Prisma } from "../generated/prisma/client.js";
@@ -26,6 +31,7 @@ export const bootstrapAdmin = async (input: {
   existingEmail?: string;
 }): Promise<{ userId: string }> => {
   const name = ensureRequiredString(input.name, "name");
+  assertNoControlCharacters(name, "name");
   const phoneNumber = parseIndianMobileNumber(input.phoneNumber);
   const emailAddress =
     input.existingEmail === undefined ? null : parseEmailAddress(input.existingEmail, "existingEmail");

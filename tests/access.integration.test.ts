@@ -22,6 +22,7 @@ import {
 import type { StaffRole } from "../src/generated/prisma/client.js";
 import { createCrudRouter } from "../src/lib/crud-router.js";
 import { prisma } from "../src/lib/prisma.js";
+import { userRouter } from "../src/user/user.router.js";
 import {
   api,
   authenticateAs,
@@ -316,6 +317,11 @@ describe("business routes", () => {
         continue;
       }
 
+      if ((layer.handle as unknown) === userRouter) {
+        otherRoutes.push(...listRoutes(userRouter.stack as unknown as RouterLayer[], "/users"));
+        continue;
+      }
+
       const matchingPrefixes = [...uncoveredPrefixes].filter((path) => layer.match(path));
 
       assert.equal(
@@ -334,7 +340,7 @@ describe("business routes", () => {
     // The request id, the JSON body parser and the error handler, as name/number of parameters.
     assert.deepEqual(pathlessHandlers, ["<anonymous>/3", "jsonParser/3", "<anonymous>/4"]);
 
-    // None of these gives access to business data. /auth has its own tests.
+    // None of these gives access to business data. /auth and /users have their own tests.
     assert.deepEqual(
       otherRoutes.sort(),
       [
@@ -343,6 +349,9 @@ describe("business routes", () => {
         "POST /auth/refresh",
         "POST /auth/logout",
         "GET /auth/me",
+        "GET /users",
+        "POST /users",
+        "DELETE /users/:id",
       ].sort(),
     );
 

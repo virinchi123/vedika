@@ -9,13 +9,14 @@ info:
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
-    read them. Everyone else gets 403.
+    read them. Everyone else gets 403. Only Admins can use the /users routes.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
 tags:
   - name: Health
   - name: Auth
+  - name: Users
   - name: Event Statuses
   - name: Event Types
   - name: Service Providers
@@ -141,6 +142,117 @@ paths:
                 $ref: '#/components/schemas/UserEnvelope'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: List users
+      description: |
+        Returns users in descending created-at order using cursor pagination. Only an Admin can use it.
+
+        `search` can be combined with either `role` or `excludeRole`. Sending both `role` and `excludeRole` returns 400.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+        - name: search
+          in: query
+          description: |
+            Case-insensitive name substring. If it has at least 3 digits, those also match part of the mobile number,
+            without `91` when the text starts with `+91` or has more than 10 digits. A blank value is the same as none.
+          schema:
+            type: string
+        - name: role
+          in: query
+          description: |
+            Returns the people who hold this role, each once. VENDOR means at least one vendor category. NONE means no
+            role and no vendor category.
+          schema:
+            type: string
+            enum: [ADMIN, MANAGER, VENDOR, VIEWER, NONE]
+        - name: excludeRole
+          in: query
+          description: Leaves out the people who hold this role.
+          schema:
+            type: string
+            enum: [ADMIN, MANAGER, VIEWER]
+      responses:
+        '200':
+          description: Paginated users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: Create user
+      description: Creates a user without a role. Only an Admin can use it. Writes an audit record.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+
+  /users/{id}:
+    delete:
+      tags: [Users]
+      operationId: deleteUser
+      summary: Delete user
+      description: |
+        Permanently deletes a user with their sessions, roles and vendor assignments. Only an Admin can use it. Writes
+        an audit record. Service categories and business records stay as they are.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: Admins can't delete their own account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: You can't delete your own account.
 
   /event-statuses:
     get:
@@ -1615,6 +1727,40 @@ components:
       properties:
         user:
           $ref: '#/components/schemas/User'
+
+    UserListEnvelope:
+      type: object
+      required: [users, total, pageInfo]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        total:
+          type: integer
+          minimum: 0
+          description: Everyone who matches `search`, `role` and `excludeRole`, on every page.
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+
+    UserRequest:
+      type: object
+      required: [name, phoneNumber, password]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed. Control characters return 400.
+        phoneNumber:
+          type: string
+          description: An Indian mobile number. Spaces, `+91` and a leading `0` are allowed. Stored as 10 digits.
+          example: '9876543210'
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Needs a letter, a number and a special character. It isn't trimmed.
 
     AuthCredentialsRequest:
       type: object

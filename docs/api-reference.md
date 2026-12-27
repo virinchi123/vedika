@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `46` JSON endpoints: `1` health check, `4` auth routes, and `41` protected business routes.
+Vedika exposes `49` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, and `41` protected business routes.
 
 ## Shared Conventions
 
@@ -18,7 +18,8 @@ Vedika exposes `46` JSON endpoints: `1` health check, `4` auth routes, and `41` 
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
-  - `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
+  - Every `/users` endpoint needs Admin.
+  - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, or one over the size limit, with `413`, is rejected earlier.
 - A request body over 100 KB returns `413` with `Request body is too large.`, on every endpoint.
 - List endpoints sort by `createdAt` descending, then `id` descending.
@@ -223,6 +224,110 @@ Returns the currently authenticated user derived from the bearer token. The resp
 
 - Common errors:
   - `401` missing, malformed, expired, or invalid bearer token
+
+## Users
+
+Only an Admin can use these endpoints. Creating and deleting a user each write an audit record with who did it, to whom and when.
+
+### GET /users
+
+Lists users, newest first, using cursor pagination.
+
+- Auth: bearer access token required
+- Query params:
+  - `search?: string` matches part of the name, in any case. If it has at least 3 digits, those also match part of the mobile number, without `91` when the text starts with `+91` or has more than 10 digits. Surrounding spaces are ignored, and a blank value is the same as none.
+  - `role?: ADMIN | MANAGER | VENDOR | VIEWER | NONE` returns the people who hold that role, each once. `VENDOR` means at least one vendor category. `NONE` means no role and no vendor category.
+  - `excludeRole?: ADMIN | MANAGER | VIEWER` leaves out the people who hold that role. It can't be combined with `role`.
+  - `limit?: integer`
+  - `cursor?: string`
+- Success `200`:
+
+```json
+{
+  "users": [
+    {
+      "id": "uuid",
+      "name": "Satish Rao",
+      "emailAddress": null,
+      "phoneNumber": "9876543210",
+      "roles": ["MANAGER", "VENDOR"],
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    }
+  ],
+  "total": 1,
+  "pageInfo": {
+    "limit": 20,
+    "hasNextPage": false,
+    "nextCursor": null
+  }
+}
+```
+
+- `total` counts everyone who matches `search`, `role` and `excludeRole`, on every page.
+- Common errors:
+  - `400` with `role must be ADMIN, MANAGER, VENDOR, VIEWER or NONE.`
+  - `400` with `excludeRole must be ADMIN, MANAGER or VIEWER.`
+  - `400` with `Use role or excludeRole, not both.`
+  - `400` invalid `search`, `limit` or `cursor`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+
+### POST /users
+
+Creates a user without a role. They can sign in, but have no access until they get a role.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "name": "Satish Rao",
+  "phoneNumber": "9876543210",
+  "password": "example-pass-1"
+}
+```
+
+- `phoneNumber` may include spaces, `+91` or a leading `0`. It is stored as 10 digits.
+- Success `201`:
+
+```json
+{
+  "user": {
+    "id": "uuid",
+    "name": "Satish Rao",
+    "emailAddress": null,
+    "phoneNumber": "9876543210",
+    "roles": [],
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:00:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `User name is required.` or `User name must be 120 characters or fewer.`
+  - `400` with `User name must not contain control characters.`
+  - `400` with `Enter a valid 10-digit Indian mobile number.`
+  - `400` with `Password must be 8 to 128 characters and include a letter, a number and a special character.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `409` with `A user with this mobile number already exists.`
+
+### DELETE /users/{id}
+
+Permanently deletes a user with their sessions, roles and vendor assignments. Their tokens stop working and their number can be used again. Service categories and business records stay as they are.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `userId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `User not found.`
+  - `409` with `You can't delete your own account.`
 
 ## Event Statuses
 

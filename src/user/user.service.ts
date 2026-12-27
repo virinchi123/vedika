@@ -1,7 +1,20 @@
 import type { PublicUser, Role } from "../auth/auth.types.js";
 import { HttpError } from "../auth/http-error.js";
-import { Prisma } from "../generated/prisma/client.js";
+import { hashPassword } from "../auth/password.js";
+import { Prisma, type StaffRole } from "../generated/prisma/client.js";
+import {
+  buildCreatedAtDescCursorOrderBy,
+  buildCreatedAtDescCursorWhere,
+  buildCursorPage,
+  getCreatedAtCursor,
+  type CreatedAtCursor,
+  type CursorPageParams,
+  type PageInfo,
+} from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
+import { prisma } from "../lib/prisma.js";
+import { withUserAdminLock } from "./user-admin-lock.js";
+import { recordUserAudit } from "./user-audit.js";
 
 export const publicUserSelect = {
   id: true,
@@ -78,4 +91,124 @@ export const createUserRecord = async (
 
     throw error;
   }
+};
+
+export type UserRoleFilter = Role | "NONE";
+
+export type ListUsersInput = CursorPageParams<CreatedAtCursor> & {
+  search: string | null;
+  role: UserRoleFilter | null;
+  excludeRole: StaffRole | null;
+};
+
+export type CreateUserInput = { name: string; phoneNumber: string; password: string };
+
+// Prisma passes these to LIKE unchanged, where they are wildcards and the escape character.
+const escapeLikePattern = (value: string): string => value.replace(/[\\%_]/g, "\\$&");
+
+const minPhoneSearchDigits = 3;
+
+const buildSearchWhere = (search: string): Prisma.UserWhereInput => {
+  const nameMatches: Prisma.UserWhereInput = {
+    name: { contains: escapeLikePattern(search), mode: "insensitive" },
+  };
+  const digits = search.replace(/\D/g, "");
+
+  if (digits.length < minPhoneSearchDigits) {
+    return nameMatches;
+  }
+
+  const hasCountryCode = search.startsWith("+91") || (digits.length > 10 && digits.startsWith("91"));
+
+  return { OR: [nameMatches, { phoneNumber: { contains: hasCountryCode ? digits.slice(2) : digits } }] };
+};
+
+const buildRoleWhere = (role: UserRoleFilter): Prisma.UserWhereInput => {
+  switch (role) {
+    case "NONE":
+      return { roles: { none: {} }, vendorAssignments: { none: {} } };
+    case "VENDOR":
+      return { vendorAssignments: { some: {} } };
+    default:
+      return { roles: { some: { role } } };
+  }
+};
+
+export const listUsers = async ({
+  search,
+  role,
+  excludeRole,
+  limit,
+  cursor,
+}: ListUsersInput): Promise<{ users: PublicUser[]; total: number; pageInfo: PageInfo }> => {
+  const where: Prisma.UserWhereInput = {
+    AND: [
+      search === null ? {} : buildSearchWhere(search),
+      role === null ? {} : buildRoleWhere(role),
+      excludeRole === null ? {} : { roles: { none: { role: excludeRole } } },
+    ],
+  };
+
+  // One snapshot, so a change in between can't make the page, its roles and the total disagree.
+  const [users, total] = await prisma.$transaction(
+    [
+      prisma.user.findMany({
+        where: { AND: [where, buildCreatedAtDescCursorWhere(cursor) ?? {}] },
+        orderBy: buildCreatedAtDescCursorOrderBy(),
+        take: limit + 1,
+        select: publicUserSelect,
+      }),
+      prisma.user.count({ where }),
+    ],
+    { isolationLevel: "RepeatableRead" },
+  );
+  const { items, pageInfo } = buildCursorPage({
+    items: users.map(toPublicUser),
+    limit,
+    getCursor: getCreatedAtCursor,
+  });
+
+  return { users: items, total, pageInfo };
+};
+
+const toAuditActor = ({ id, name, phoneNumber, emailAddress }: PublicUser): { id: string; name: string } => ({
+  id,
+  name: name ?? phoneNumber ?? emailAddress ?? id,
+});
+
+export const createUser = async (
+  actor: PublicUser,
+  { name, phoneNumber, password }: CreateUserInput,
+): Promise<PublicUser> => {
+  // Slow, so it runs before the transaction takes the lock.
+  const passwordHash = await hashPassword(password);
+
+  return withUserAdminLock(actor.id, async (transactionClient) => {
+    const user = await createUserRecord(transactionClient, { name, phoneNumber, passwordHash });
+    await recordUserAudit(transactionClient, { action: "USER_CREATED", actor: toAuditActor(actor), target: user });
+
+    return user;
+  });
+};
+
+// An Admin always remains: the lock proves that the actor is still one, and they can't delete themselves.
+export const deleteUser = async (actor: PublicUser, userId: string): Promise<void> => {
+  await withUserAdminLock(actor.id, async (transactionClient) => {
+    if (userId === actor.id) {
+      throw new HttpError(409, "You can't delete your own account.");
+    }
+
+    const target = await transactionClient.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true, phoneNumber: true },
+    });
+
+    if (target === null) {
+      throw new HttpError(404, "User not found.");
+    }
+
+    // The database also deletes the user's sessions, roles and vendor assignments.
+    await transactionClient.user.delete({ where: { id: userId } });
+    await recordUserAudit(transactionClient, { action: "USER_DELETED", actor: toAuditActor(actor), target });
+  });
 };

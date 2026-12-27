@@ -90,12 +90,20 @@ export const encodeCursor = <TCursor>(value: TCursor): string => {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 };
 
-export const decodeCursor = <TCursor>(value: string, fieldName: string): TCursor => {
+export const decodeCursor = <TCursor extends object>(value: string, fieldName: string): TCursor => {
+  let decodedCursor: unknown;
+
   try {
-    return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as TCursor;
+    decodedCursor = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
   } catch {
+    decodedCursor = null;
+  }
+
+  if (typeof decodedCursor !== "object" || decodedCursor === null) {
     throw new HttpError(400, `${fieldName} must be a valid cursor.`);
   }
+
+  return decodedCursor as TCursor;
 };
 
 export const parseCreatedAtCursor = (value: string, fieldName = "cursor"): CreatedAtCursor => {
@@ -106,13 +114,15 @@ export const parseCreatedAtCursor = (value: string, fieldName = "cursor"): Creat
     throw new HttpError(400, `${fieldName}.id is required.`);
   }
 
-  if (typeof decodedCursor.createdAt !== "string") {
+  // PostgreSQL can't store a null character, so it fails on an id that has one.
+  if (typeof decodedCursor.createdAt !== "string" || id.includes("\0")) {
     throw new HttpError(400, `${fieldName} must be a valid cursor.`);
   }
 
   const createdAt = new Date(decodedCursor.createdAt);
 
-  if (Number.isNaN(createdAt.getTime())) {
+  // The database rejects years before 1.
+  if (Number.isNaN(createdAt.getTime()) || createdAt.getUTCFullYear() < 1) {
     throw new HttpError(400, `${fieldName} must be a valid cursor.`);
   }
 

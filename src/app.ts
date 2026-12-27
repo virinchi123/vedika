@@ -18,6 +18,7 @@ import {isHttpError} from "./auth/http-error.js";
 import {paymentRouter} from "./payment/payment.router.js";
 import {serviceRouter} from "./service/service.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
+import {userRouter} from "./user/user.router.js";
 
 const allowedUnexpectedErrorClasses = new Set([
     "Error",
@@ -118,6 +119,7 @@ app.use("/followups", followupRouter);
 app.use("/payments", paymentRouter);
 app.use("/services", serviceRouter);
 app.use("/service-providers", serviceProviderRouter);
+app.use("/users", userRouter);
 
 app.use((error: unknown, request: express.Request, response: express.Response, _next: express.NextFunction) => {
     if (isHttpError(error)) {

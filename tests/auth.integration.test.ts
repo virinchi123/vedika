@@ -373,6 +373,34 @@ describe("POST /auth/login", () => {
   });
 });
 
+describe("oversized and malformed sign-in input", () => {
+  it("rejects a device name with control characters when signing in and refreshing", async () => {
+    const user = await createTestUser();
+    const deviceName = "Pixel\u0000 9";
+    const { body } = await signIn(user);
+
+    for (const response of [
+      await api.post("/auth/login").send({ phoneNumber: user.phoneNumber, password: user.password, deviceName }),
+      await api.post("/auth/refresh").send({ refreshToken: body.refreshToken, deviceName }),
+    ]) {
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: "deviceName must not contain control characters." });
+    }
+
+    assert.equal(await prisma.session.count(), 1);
+    assert.equal((await api.post("/auth/refresh").send({ refreshToken: body.refreshToken })).status, 200);
+  });
+
+  it("answers 413 to a body over the size limit, without logging an error", async (context) => {
+    const logError = context.mock.method(console, "error", () => undefined);
+    const response = await api.post("/auth/login").send({ emailAddress: "a".repeat(101 * 1024) });
+
+    assert.equal(response.status, 413);
+    assert.deepEqual(response.body, { error: "Request body is too large." });
+    assert.equal(logError.mock.callCount(), 0);
+  });
+});
+
 describe("closed registration", () => {
   it("returns 404 and creates nobody", async () => {
     const response = await api

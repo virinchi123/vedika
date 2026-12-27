@@ -2,6 +2,8 @@ import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import {HttpError} from "./http-error.js";
 
 const emailPattern = /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u;
+// The pattern's cost grows with the square of the length, so longer values never reach it.
+const maxEmailAddressLength = 254;
 const indianMobileNumberPattern = /^[6-9]\d{9}$/;
 type OptionalStringParserOptions = {
   fieldName: string;
@@ -30,7 +32,7 @@ export const normalizeEmailAddress = (emailAddress: string): string => {
 export const parseEmailAddress = (value: unknown): string => {
   const emailAddress = normalizeEmailAddress(ensureString(value, "emailAddress"));
 
-  if (!emailPattern.test(emailAddress)) {
+  if (emailAddress.length > maxEmailAddressLength || !emailPattern.test(emailAddress)) {
     throw new HttpError(400, "emailAddress must be a valid email address.");
   }
 
@@ -129,4 +131,15 @@ export const parseOptionalString = (
   }
 
   return normalizedValue;
+};
+
+export const parseDeviceName = (value: unknown): string | null => {
+  const deviceName = parseOptionalString(value, { fieldName: "deviceName" });
+
+  // PostgreSQL can't store a null character, and the others don't belong in a name.
+  if (deviceName !== null && /\p{Cc}/u.test(deviceName)) {
+    throw new HttpError(400, "deviceName must not contain control characters.");
+  }
+
+  return deviceName?.slice(0, 120) ?? null;
 };

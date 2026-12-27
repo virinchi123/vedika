@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 
 import { HttpError } from "../src/auth/http-error.js";
 import {
+  parseDeviceName,
+  parseEmailAddress,
   parseIndianMobileNumber,
   parseNewPassword,
   parseOptionalString,
@@ -51,6 +53,38 @@ describe("parseOptionalString", () => {
     const longDeviceName = "x".repeat(150);
 
     assert.equal(parseOptionalString(longDeviceName, { fieldName: "deviceName", maxLength: 120 }), "x".repeat(120));
+  });
+});
+
+describe("parseEmailAddress", () => {
+  const invalidEmailAddress = "emailAddress must be a valid email address.";
+  const emailAddressOfLength = (length: number) => `${"a".repeat(length - "@example.com".length)}@example.com`;
+
+  it("accepts up to 254 characters after trimming", () => {
+    assert.equal(parseEmailAddress(` ${emailAddressOfLength(254)} `), emailAddressOfLength(254));
+    assertBadRequest(() => parseEmailAddress(emailAddressOfLength(255)), invalidEmailAddress);
+  });
+
+  it("rejects a very long value without running the slow pattern", () => {
+    const startedAt = performance.now();
+
+    assertBadRequest(() => parseEmailAddress(`a@${".".repeat(90_000)}@`), invalidEmailAddress);
+    // The pattern alone needs several seconds for this value.
+    assert.ok(performance.now() - startedAt < 500);
+  });
+});
+
+describe("parseDeviceName", () => {
+  it("trims, shortens to 120 characters and allows a missing name", () => {
+    assert.equal(parseDeviceName(undefined), null);
+    assert.equal(parseDeviceName("  Satish’s Pixel 9 📱 "), "Satish’s Pixel 9 📱");
+    assert.equal(parseDeviceName("x".repeat(150)), "x".repeat(120));
+  });
+
+  it("rejects control characters", () => {
+    for (const deviceName of ["Pixel\u0000 9", "Pixel\n9", "Pixel\u007f9", `${"x".repeat(150)}\u0000`]) {
+      assertBadRequest(() => parseDeviceName(deviceName), "deviceName must not contain control characters.");
+    }
   });
 });
 

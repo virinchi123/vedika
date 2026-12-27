@@ -134,6 +134,13 @@ app.use((error: unknown, request: express.Request, response: express.Response, _
         return;
     }
 
+    if (error instanceof Error && "type" in error && error.type === "entity.too.large") {
+        response.status(413).json({
+            error: "Request body is too large.",
+        });
+        return;
+    }
+
     const errorClass = getSafeErrorClass(error);
     console.error(
         "[http] unhandled request error",

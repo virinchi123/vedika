@@ -72,6 +72,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
@@ -98,6 +100,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
@@ -118,6 +122,8 @@ paths:
           $ref: '#/components/responses/NoContentResponse'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /auth/me:
     get:
@@ -185,6 +191,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /booking-statuses/{id}:
     delete:
@@ -256,6 +264,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /event-statuses/{id}:
     put:
@@ -290,6 +300,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
     delete:
       tags: [Event Statuses]
       operationId: deleteEventStatus
@@ -365,6 +377,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /event-types/{id}:
     put:
@@ -399,6 +413,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
     delete:
       tags: [Event Types]
       operationId: deleteEventType
@@ -470,6 +486,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /service-providers/{id}:
     put:
@@ -504,6 +522,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
     delete:
       tags: [Service Providers]
       operationId: deleteServiceProvider
@@ -596,6 +616,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
         '502':
           description: Firebase Storage could not be reached
           content:
@@ -636,6 +658,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /call-records/{id}:
     get:
@@ -763,6 +787,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /payments/{id}:
     get:
@@ -817,6 +843,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /services/{id}:
     get:
@@ -875,6 +903,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /default-booking-configurations:
     get:
@@ -940,6 +970,8 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /event-bookings:
     get:
@@ -1023,6 +1055,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /event-bookings/{id}:
     get:
@@ -1086,6 +1120,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
     delete:
       tags: [Event Bookings]
       operationId: deleteEventBooking
@@ -1197,6 +1233,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /customer-interactions/{id}:
     get:
@@ -1257,6 +1295,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
     delete:
       tags: [Customer Interactions]
       operationId: deleteCustomerInteraction
@@ -1310,6 +1350,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /customer-interactions/{id}/ignore:
     patch:
@@ -1342,6 +1384,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /followups:
     get:
@@ -1422,6 +1466,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
 
   /followups/{id}:
     get:
@@ -1511,7 +1557,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ForbiddenResponse:
-      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that isn't valid JSON returns 400 first.
+      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that isn't valid JSON returns 400 first and one over the size limit returns 413 first.
       content:
         application/json:
           schema:
@@ -1530,6 +1576,14 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PayloadTooLargeResponse:
+      description: The request body is larger than 100 KB. Returned before authentication and any other check.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Request body is too large.
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -1646,6 +1700,7 @@ components:
         emailAddress:
           type: string
           format: email
+          maxLength: 254
         password:
           type: string
           minLength: 8
@@ -1653,6 +1708,7 @@ components:
           type: string
           nullable: true
           maxLength: 120
+          description: Control characters return 400.
 
     AuthRefreshRequest:
       type: object
@@ -1665,6 +1721,7 @@ components:
           type: string
           nullable: true
           maxLength: 120
+          description: Control characters return 400.
 
     AuthLogoutRequest:
       type: object

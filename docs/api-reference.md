@@ -19,7 +19,8 @@ Vedika exposes `49` JSON endpoints: `1` health check, `4` auth routes, and `44` 
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
-  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON is rejected earlier, with `400`.
+  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that isn't valid JSON, with `400`, or one over the size limit, with `413`, is rejected earlier.
+- A request body over 100 KB returns `413` with `Request body is too large.`, on every endpoint.
 - List endpoints sort by `createdAt` descending, then `id` descending.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
@@ -136,7 +137,8 @@ Send exactly one of `phoneNumber` and `emailAddress`. The phone number may inclu
 - Common errors:
   - `400` with `Provide either phoneNumber or emailAddress.` when both or neither are sent
   - `400` with `Enter a valid 10-digit Indian mobile number.` when `phoneNumber` isn't one
-  - `400` invalid email, password, or string field types
+  - `400` invalid email (including one longer than 254 characters), password, or string field types
+  - `400` with `deviceName must not contain control characters.`
   - `401` with `Invalid sign-in details.` when the password is wrong or no such account exists
   - `429` too many requests from one network address, or 10 failed sign-ins in 15 minutes for one phone number or email address, even if the password is now right
 
@@ -176,6 +178,7 @@ Rotates a refresh token in place and returns a new access token plus a new refre
 
 - Common errors:
   - `400` missing or invalid `refreshToken` type
+  - `400` with `deviceName must not contain control characters.`
   - `401` invalid refresh token
   - `429` too many authentication attempts
 

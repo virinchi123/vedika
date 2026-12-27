@@ -5,8 +5,8 @@ import { asyncHandler } from "../lib/async-handler.js";
 import { requireAuth } from "./auth.middleware.js";
 import { loginUser, refreshAuthSession, revokeAuthSession, serializeUser } from "./auth.service.js";
 import {
+  parseDeviceName,
   parseLoginIdentifier,
-  parseOptionalString,
   parsePassword,
   parseRefreshToken,
 } from "./auth.validation.js";
@@ -39,10 +39,7 @@ authRouter.post(
     const result = await loginUser({
       identifier: parseLoginIdentifier(request.body?.phoneNumber, request.body?.emailAddress),
       password: parsePassword(request.body?.password),
-      deviceName: parseOptionalString(request.body?.deviceName, {
-        fieldName: "deviceName",
-        maxLength: 120,
-      }),
+      deviceName: parseDeviceName(request.body?.deviceName),
     });
 
     response.status(200).json(result);
@@ -55,10 +52,7 @@ authRouter.post(
   asyncHandler(async (request, response) => {
     const result = await refreshAuthSession({
       refreshToken: parseRefreshToken(request.body?.refreshToken),
-      deviceName: parseOptionalString(request.body?.deviceName, {
-        fieldName: "deviceName",
-        maxLength: 120,
-      }),
+      deviceName: parseDeviceName(request.body?.deviceName),
     });
 
     response.status(200).json(result);

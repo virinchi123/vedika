@@ -3,7 +3,7 @@ import { HttpError } from "../auth/http-error.js";
 import type { Prisma, StaffRole } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { withUserAdminLock } from "../user/user-admin-lock.js";
-import { recordUserAudit } from "../user/user-audit.js";
+import { recordUserAudit, recordUserAudits } from "../user/user-audit.js";
 import { toAuditActor } from "../user/user.service.js";
 
 const userSummarySelect = {
@@ -112,14 +112,10 @@ export const assignStaffRole = async (
     const newHolders = users.filter(({ roles }) => roles.length === 0);
     await transactionClient.userRole.createMany({ data: newHolders.map(({ id }) => ({ userId: id, role })) });
 
-    for (const target of newHolders) {
-      await recordUserAudit(transactionClient, {
-        action: "ROLE_ADDED",
-        actor: toAuditActor(actor),
-        target,
-        detail: role,
-      });
-    }
+    await recordUserAudits(
+      transactionClient,
+      newHolders.map((target) => ({ action: "ROLE_ADDED", actor: toAuditActor(actor), target, detail: role })),
+    );
 
     return readRoleAssignments(transactionClient);
   });
@@ -190,14 +186,15 @@ export const assignVendors = async (actor: PublicUser, pairs: VendorPair[]): Pro
       data: newAssignments.map(({ user, category }) => ({ userId: user.id, serviceCategoryId: category.id })),
     });
 
-    for (const { user, category } of newAssignments) {
-      await recordUserAudit(transactionClient, {
+    await recordUserAudits(
+      transactionClient,
+      newAssignments.map(({ user, category }) => ({
         action: "VENDOR_CATEGORY_ADDED",
         actor: toAuditActor(actor),
         target: user,
         detail: category.name,
-      });
-    }
+      })),
+    );
 
     return readRoleAssignments(transactionClient);
   });

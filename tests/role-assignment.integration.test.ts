@@ -772,6 +772,67 @@ describe("every role change", () => {
     assert.deepEqual(await readState(), before);
   });
 
+  it("writes all its audit events in one statement, one for each new role or category", async (context) => {
+    const { accessToken, id: actorUserId } = await signIn(["ADMIN"], "Asha");
+    const { id: serviceCategoryId } = await createCategory("Lighting");
+    const people = Array.from({ length: 100 }, (_, index) => ({
+      id: `person-${index}`,
+      name: `Person ${index}`,
+      phoneNumber: String(9_100_000_000 + index),
+      passwordHash: "unused",
+    }));
+    const userIds = people.map(({ id }) => id);
+    await prisma.user.createMany({ data: people });
+    // These two already have what everyone is about to get.
+    await prisma.userRole.create({ data: { userId: userIds[0]!, role: "VIEWER" } });
+    await prisma.vendorAssignment.create({ data: { userId: userIds[1]!, serviceCategoryId } });
+    const { query } = pg.Client.prototype;
+    let insertCount = 0;
+    context.mock.method(pg.Client.prototype, "query", function (this: pg.Client, ...args: unknown[]) {
+      const { text = "" } = args[0] as { text?: string };
+      insertCount += text.startsWith('INSERT INTO "public"."UserAuditEvent"') ? 1 : 0;
+
+      return Reflect.apply(query, this, args) as unknown;
+    });
+
+    for (const [url, body, unchangedUserId, action, detail] of [
+      ["/role-assignments/staff", { role: "VIEWER", userIds }, userIds[0], "ROLE_ADDED", "VIEWER"],
+      [
+        "/role-assignments/vendors",
+        { assignments: userIds.map((userId) => ({ userId, serviceCategoryId })) },
+        userIds[1],
+        "VENDOR_CATEGORY_ADDED",
+        "Lighting",
+      ],
+    ] as const) {
+      insertCount = 0;
+      toRoleAssignments(await send("post", url, accessToken, body));
+
+      assert.equal(insertCount, 1, url);
+      const events = await prisma.userAuditEvent.findMany({
+        where: { action },
+        omit: { id: true, createdAt: true },
+        orderBy: { targetPhoneNumber: "asc" },
+      });
+      assert.deepEqual(
+        events,
+        people
+          .filter(({ id }) => id !== unchangedUserId)
+          .map(({ id, name, phoneNumber }) => ({
+            action,
+            actorUserId,
+            actorName: "Asha",
+            targetUserId: id,
+            targetName: name,
+            targetPhoneNumber: phoneNumber,
+            detail,
+          })),
+      );
+    }
+
+    assert.equal(await prisma.userAuditEvent.count(), 198);
+  });
+
   it("is refused when the Admin role is removed while the request waits", async () => {
     const { accessToken, id: adminId } = await signIn(["ADMIN"]);
     const changes = await createChanges(accessToken);

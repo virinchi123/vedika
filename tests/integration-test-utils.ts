@@ -183,12 +183,14 @@ export const resetDatabase = async () => {
   await prisma.user.deleteMany();
 };
 
+// Registers an Admin, so tests that aren't about access can use every route.
 export const registerAndAuthenticate = async (
   registrationPayload = buildRegistrationPayload(),
 ): Promise<string> => {
   const registration = await api.post("/auth/register").send(registrationPayload);
 
   assert.equal(registration.status, 201);
+  await prisma.userRole.create({ data: { userId: registration.body.user.id, role: "ADMIN" } });
 
   return registration.body.accessToken as string;
 };

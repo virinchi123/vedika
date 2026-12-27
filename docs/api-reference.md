@@ -17,6 +17,9 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
+- Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
+  - `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
+  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up.
 - List endpoints sort by `createdAt` descending, then `id` descending.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
@@ -364,6 +367,7 @@ Lists event statuses using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /event-statuses
 
@@ -394,6 +398,7 @@ Creates an event status.
 - Common errors:
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `409` duplicate `name`
 
 ### PUT /event-statuses/{id}
@@ -427,6 +432,7 @@ Replaces an event status record. This is a full update, so `name` is always requ
 - Common errors:
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event status not found
   - `409` duplicate `name`
 
@@ -440,6 +446,7 @@ Deletes an event status by id.
 - Success `204`: no response body
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event status not found
 
 ## Event Types
@@ -475,6 +482,7 @@ Lists event types using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /event-types
 
@@ -505,6 +513,7 @@ Creates an event type. The server also creates a default booking configuration f
 - Common errors:
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `409` duplicate `name`
 
 ### PUT /event-types/{id}
@@ -538,6 +547,7 @@ Replaces an event type record. This is a full update, so `name` is always requir
 - Common errors:
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event type not found
   - `409` duplicate `name`
 
@@ -551,6 +561,7 @@ Deletes an event type by id. Its associated default booking configuration is als
 - Success `204`: no response body
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event type not found
 
 ## Service Providers
@@ -589,6 +600,7 @@ Lists service providers using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /service-providers
 
@@ -625,6 +637,7 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
 - Common errors:
   - `400` invalid `name`, `phoneNumber`, `email`, or `commissionRate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `409` duplicate `name` or `email`
 
 ### PUT /service-providers/{id}
@@ -664,6 +677,7 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
 - Common errors:
   - `400` invalid or missing `name`, invalid optional fields, or invalid/missing `commissionRate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service provider not found
   - `409` duplicate `name` or `email`
 
@@ -677,6 +691,7 @@ Deletes a service provider by id. The request is rejected if any `Service` rows 
 - Success `204`: no response body
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service provider not found
   - `409` `Cannot delete service provider while services reference it.`
 
@@ -717,6 +732,7 @@ Creates a file directly linked to an event booking. This is the only file-create
 - Common errors:
   - `400` invalid or missing `gcsPath`, `extension`, or `eventBookingId`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
   - `409` duplicate `gcsPath`
 
@@ -761,6 +777,7 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
 - Common errors:
   - `400` invalid `limit`, `cursor`, `phoneNumber`, or date filter; `fromDate` must not be later than `toDate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /call-records/{id}
 
@@ -789,6 +806,7 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` call record not found
 
 ### POST /call-records/sync
@@ -818,6 +836,7 @@ Synchronously imports Firebase call-recording metadata from the configured bucke
 - Common errors:
   - `400` invalid, future, or over-one-year-old `fromDate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `502` Firebase Storage listing or metadata failure
   - `500` unexpected persistence failure
 
@@ -860,6 +879,7 @@ Lists merged calendar events for a bounded date range.
 - Common errors:
   - `400` missing or invalid `fromDate` / `toDate`, or `fromDate > toDate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ## Payments
 
@@ -895,6 +915,10 @@ Lists payments using cursor pagination.
   }
 }
 ```
+
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /payments
 
@@ -933,6 +957,7 @@ Creates a payment linked to a service. `paymentProofFileId` is optional.
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced service or file not found
 
 ### GET /payments/{id}
@@ -942,6 +967,10 @@ Returns a payment by id.
 - Auth: bearer access token required
 - Path params:
   - `id: string`
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` payment not found
 
 ### PUT /payments/{id}
 
@@ -965,6 +994,7 @@ Replaces a payment using a full replacement payload.
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` payment, service, or file not found
 
 ## Services
@@ -997,6 +1027,7 @@ Returns a service record by id.
 
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service not found
 
 ### PATCH /services/{id}
@@ -1039,6 +1070,7 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
 - Common errors:
   - `400` invalid decimal strings, negative amounts, empty patch payloads, or extra fields
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service not found
 
 ## Default Booking Configurations
@@ -1076,6 +1108,7 @@ Lists default booking configurations using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### PUT /default-booking-configurations/{id}
 
@@ -1112,6 +1145,7 @@ Replaces a default booking configuration. `defaultStartTime` must be sent as `HH
 - Common errors:
   - `400` invalid or missing `eventTypeId`, `defaultStartTime`, or `defaultDurationInMinutes`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` configuration not found or referenced event type not found
   - `409` another configuration already exists for the same event type
 
@@ -1163,6 +1197,7 @@ Lists event bookings using cursor pagination. Filters can be combined, and date 
 - Common errors:
   - `400` invalid `limit`, `cursor`, `fromDate`, `toDate`, or reversed date range
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /event-bookings/{id}
 
@@ -1211,6 +1246,7 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
 
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event booking not found
 
 ### POST /event-bookings
@@ -1267,6 +1303,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, or missing required fields
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced booking status, event status, event type, or service provider not found
 
 ### PUT /event-bookings/{id}
@@ -1325,6 +1362,7 @@ Replaces an event booking. This is a full update, `serviceProviderIds` is requir
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, missing required fields, or missing `serviceProviderIds`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event booking not found, or referenced related records not found
 
 ### DELETE /event-bookings/{id}
@@ -1337,6 +1375,7 @@ Deletes an event booking by id. Linked `Service` rows are deleted automatically.
 - Success `204`: no response body
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event booking not found
 
 ## Customer Interactions
@@ -1382,6 +1421,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 - Common errors:
   - `400` invalid `limit`, `cursor`, `ignored`, `unlinkedOnly`, or invalid combination of `eventBookingId` with `unlinkedOnly`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced `eventBookingId` not found
 
 ### GET /customer-interactions/{id}
@@ -1413,6 +1453,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
 
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found
 
 ### POST /customer-interactions
@@ -1455,6 +1496,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, or non-array `eventBookingIds`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
 
 ### PUT /customer-interactions/{id}
@@ -1499,6 +1541,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, invalid `clearVoiceNote`, or non-array `eventBookingIds`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
 
 ### DELETE /customer-interactions/{id}
@@ -1511,6 +1554,7 @@ Deletes a customer interaction by id.
 - Success `204`: no response body
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found
 
 ### PATCH /customer-interactions/{id}/event-bookings
@@ -1553,6 +1597,7 @@ Replaces the event bookings associated with an existing interaction. The supplie
 - Common errors:
   - `400` missing, invalid, or non-array `eventBookingIds`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
 
 ### PATCH /customer-interactions/{id}/ignore
@@ -1592,6 +1637,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
 - Common errors:
   - `400` missing or non-boolean `ignored`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found
 
 ## Followups
@@ -1636,6 +1682,7 @@ Lists followups using cursor pagination. Filters support exact-match values only
 - Common errors:
   - `400` invalid `limit`, `cursor`, `dueDate`, or `type`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /followups/{id}
 
@@ -1664,6 +1711,7 @@ Returns one followup by id.
 
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` followup not found
 
 ### POST /followups
@@ -1716,6 +1764,7 @@ Creates a followup. `BOOKING` followups require `eventBookingId`; `SERVICE` foll
 - Common errors:
   - `400` invalid `dueDate`, invalid `type`, or invalid conditional field combinations
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced event booking, service provider, or customer interaction not found
 
 ### DELETE /followups/{id}
@@ -1728,4 +1777,5 @@ Deletes a followup by id.
 - Success `204`: no response body
 - Common errors:
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` followup not found

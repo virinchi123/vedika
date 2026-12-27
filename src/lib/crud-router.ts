@@ -1,5 +1,7 @@
 import { Router } from "express";
 
+import type { Permission } from "../access/permissions.js";
+import { requirePermission } from "../access/require-permission.js";
 import { requireAuth } from "../auth/auth.middleware.js";
 import { asyncHandler } from "./async-handler.js";
 import type { CursorListResult } from "./listing.js";
@@ -35,7 +37,7 @@ type CrudDeleteOperation = {
 };
 
 type CreateCrudRouterOptions<TEntity, TCreateInput, TUpdateInput, TListInput> = {
-  requireAuthentication?: boolean;
+  permissions?: { read: Permission; write: Permission };
   list?: CrudListOperation<TEntity, TListInput>;
   getById?: CrudGetOperation<TEntity>;
   create?: CrudCreateOperation<TEntity, TCreateInput>;
@@ -44,7 +46,7 @@ type CreateCrudRouterOptions<TEntity, TCreateInput, TUpdateInput, TListInput> = 
 };
 
 export const createCrudRouter = <TEntity, TCreateInput, TUpdateInput, TListInput>({
-  requireAuthentication = true,
+  permissions = { read: "business.read", write: "business.write" },
   list,
   getById,
   create,
@@ -53,9 +55,15 @@ export const createCrudRouter = <TEntity, TCreateInput, TUpdateInput, TListInput
 }: CreateCrudRouterOptions<TEntity, TCreateInput, TUpdateInput, TListInput>) => {
   const router = Router();
 
-  if (requireAuthentication) {
-    router.use(requireAuth);
-  }
+  const requireRead = requirePermission(permissions.read);
+  const requireWrite = requirePermission(permissions.write);
+
+  // Router-wide, so routes added to the returned router are covered too.
+  router.use(requireAuth);
+  router.use((request, response, next) => {
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    return (isRead ? requireRead : requireWrite)(request, response, next);
+  });
 
   if (list) {
     router.get(

@@ -1,0 +1,466 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { afterEach, beforeEach, describe, it } from "node:test";
+
+import express from "express";
+import request from "supertest";
+
+import { isAllowed, type Permission } from "../src/access/permissions.js";
+import { app } from "../src/app.js";
+import type { Role } from "../src/auth/auth.types.js";
+import type { CallRecordingObject } from "../src/call-record/call-record-storage.js";
+import {
+  resetCallRecordStorageForTesting,
+  setCallRecordStorageForTesting,
+} from "../src/call-record/call-record.service.js";
+import {
+  callRecordTimeZone,
+  formatCalendarDate,
+  getCalendarDateInTimeZone,
+} from "../src/call-record/call-record-sync.js";
+import type { StaffRole } from "../src/generated/prisma/client.js";
+import { createCrudRouter } from "../src/lib/crud-router.js";
+import { prisma } from "../src/lib/prisma.js";
+import {
+  api,
+  authenticateAs,
+  registerAndAuthenticate,
+  setupIntegrationTestLifecycle,
+} from "./integration-test-utils.js";
+
+setupIntegrationTestLifecycle();
+
+const deniedBody = { error: "You are not authorized to perform this action." };
+const today = getCalendarDateInTimeZone(callRecordTimeZone);
+
+const recording: CallRecordingObject & { path: string } = {
+  path: `call-recordings/incoming/${formatCalendarDate(today).replaceAll("-", "/")}/new-call__9876543210__9123456780.mp3`,
+  timeCreated: new Date(),
+};
+
+beforeEach(() => {
+  setCallRecordStorageForTesting({
+    async *listObjects(prefix) {
+      if (recording.path.startsWith(prefix)) {
+        yield recording;
+      }
+    },
+  });
+});
+
+afterEach(resetCallRecordStorageForTesting);
+
+const createRecords = async () => {
+  const eventStatus = await prisma.eventStatus.create({ data: { name: "Booked" } });
+  const eventType = await prisma.eventType.create({
+    data: { name: "Wedding", defaultBookingConfiguration: { create: {} } },
+    include: { defaultBookingConfiguration: true },
+  });
+  const serviceProvider = await prisma.serviceProvider.create({ data: { name: "Lights", commissionRate: 10 } });
+  const bookingData = {
+    mode: "PHONE_IN",
+    eventStatusId: eventStatus.id,
+    eventTypeId: eventType.id,
+    bookingStart: new Date("2026-04-20T10:00:00.000Z"),
+    bookingEnd: new Date("2026-04-20T12:00:00.000Z"),
+    customerName: "Priya Sharma",
+    phoneNumber1: "9876543210",
+  } as const;
+  const eventBooking = await prisma.eventBooking.create({ data: bookingData });
+  const service = await prisma.service.create({
+    data: { serviceProviderId: serviceProvider.id, eventBookingId: eventBooking.id },
+  });
+  const payment = await prisma.payment.create({
+    data: { mode: "CASH", amount: "100.00", date: new Date("2026-04-12"), serviceId: service.id },
+  });
+  const interactionData = { interactionType: "WALK_IN", occurredAt: new Date("2026-04-12T10:00:00.000Z") } as const;
+  const customerInteraction = await prisma.customerInteraction.create({ data: interactionData });
+  const followup = await prisma.followup.create({
+    data: { dueDate: new Date("2026-04-24T10:00:00.000Z"), type: "BOOKING", eventBookingId: eventBooking.id },
+  });
+  const callRecord = await prisma.callRecord.create({
+    data: {
+      id: "existing-call",
+      occurredAt: new Date("2026-04-12T10:00:00.000Z"),
+      callerNumber: "9876543210",
+      receiverNumber: "9123456780",
+    },
+  });
+
+  return {
+    eventStatus,
+    eventType,
+    defaultBookingConfiguration: eventType.defaultBookingConfiguration!,
+    serviceProvider,
+    eventBooking,
+    service,
+    payment,
+    customerInteraction,
+    followup,
+    callRecord,
+    // Nothing refers to these, so a permitted DELETE succeeds.
+    unused: {
+      eventStatus: await prisma.eventStatus.create({ data: { name: "Unused" } }),
+      eventType: await prisma.eventType.create({ data: { name: "Unused" } }),
+      serviceProvider: await prisma.serviceProvider.create({ data: { name: "Unused", commissionRate: 10 } }),
+      eventBooking: await prisma.eventBooking.create({ data: bookingData }),
+      customerInteraction: await prisma.customerInteraction.create({ data: interactionData }),
+    },
+  };
+};
+
+type BusinessRequest = { id?: string; query?: string; body?: object };
+
+// Every business route, with a request that succeeds for someone who is allowed to make it.
+const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Record<string, BusinessRequest> => {
+  const { unused } = records;
+  const eventBooking = {
+    mode: "WALK_IN",
+    eventStatusId: records.eventStatus.id,
+    eventTypeId: records.eventType.id,
+    bookingStart: "2026-05-20T10:00:00.000Z",
+    bookingEnd: "2026-05-20T12:00:00.000Z",
+    customerName: "Changed",
+    phoneNumber1: "9876543210",
+    serviceProviderIds: [records.serviceProvider.id],
+  };
+  const customerInteraction = { interactionType: "PHONE_IN", occurredAt: "2026-05-12T10:00:00.000Z" };
+  const payment = { mode: "UPI", amount: "250.00", date: "2026-05-12", serviceId: records.service.id };
+
+  return {
+    "GET /event-bookings": {},
+    "GET /event-bookings/:id": { id: records.eventBooking.id },
+    "POST /event-bookings": { body: eventBooking },
+    "PUT /event-bookings/:id": { id: records.eventBooking.id, body: eventBooking },
+    "DELETE /event-bookings/:id": { id: unused.eventBooking.id },
+    "GET /calendar-events": { query: "?fromDate=2026-04-01&toDate=2026-04-30" },
+    "GET /call-records": {},
+    "GET /call-records/:id": { id: records.callRecord.id },
+    "POST /call-records/sync": { body: { fromDate: formatCalendarDate(today) } },
+    "GET /customer-interactions": {},
+    "GET /customer-interactions/:id": { id: records.customerInteraction.id },
+    "POST /customer-interactions": { body: customerInteraction },
+    "PUT /customer-interactions/:id": { id: records.customerInteraction.id, body: customerInteraction },
+    "PATCH /customer-interactions/:id/event-bookings": {
+      id: records.customerInteraction.id,
+      body: { eventBookingIds: [records.eventBooking.id] },
+    },
+    "PATCH /customer-interactions/:id/ignore": { id: records.customerInteraction.id, body: { ignored: true } },
+    "DELETE /customer-interactions/:id": { id: unused.customerInteraction.id },
+    "GET /default-booking-configurations": {},
+    "PUT /default-booking-configurations/:id": {
+      id: records.defaultBookingConfiguration.id,
+      body: { eventTypeId: records.eventType.id, defaultStartTime: "09:30", defaultDurationInMinutes: 60 },
+    },
+    "GET /event-statuses": {},
+    "POST /event-statuses": { body: { name: "New status" } },
+    "PUT /event-statuses/:id": { id: records.eventStatus.id, body: { name: "Changed" } },
+    "DELETE /event-statuses/:id": { id: unused.eventStatus.id },
+    "GET /event-types": {},
+    "POST /event-types": { body: { name: "New type" } },
+    "PUT /event-types/:id": { id: records.eventType.id, body: { name: "Changed" } },
+    "DELETE /event-types/:id": { id: unused.eventType.id },
+    "POST /files": { body: { gcsPath: "files/new.pdf", extension: "pdf", eventBookingId: records.eventBooking.id } },
+    "GET /followups": {},
+    "GET /followups/:id": { id: records.followup.id },
+    "POST /followups": {
+      body: { dueDate: "2026-05-24T10:00:00.000Z", type: "BOOKING", eventBookingId: records.eventBooking.id },
+    },
+    "DELETE /followups/:id": { id: records.followup.id },
+    "GET /payments": {},
+    "GET /payments/:id": { id: records.payment.id },
+    "POST /payments": { body: payment },
+    "PUT /payments/:id": { id: records.payment.id, body: payment },
+    "GET /services/:id": { id: records.service.id },
+    "PATCH /services/:id": { id: records.service.id, body: { contractedAmount: "500.00" } },
+    "GET /service-providers": {},
+    "POST /service-providers": { body: { name: "New provider", commissionRate: 5 } },
+    "PUT /service-providers/:id": { id: records.serviceProvider.id, body: { name: "Changed", commissionRate: 5 } },
+    "DELETE /service-providers/:id": { id: unused.serviceProvider.id },
+  };
+};
+
+const splitRoute = (route: string) => {
+  const [method, template] = route.split(" ") as [string, string];
+
+  return { method, template, isRead: method === "GET" };
+};
+
+const send = (method: string, url: string, accessToken: string | null, body?: object) => {
+  const pendingRequest = api[method.toLowerCase() as "get"](url);
+
+  if (accessToken !== null) {
+    pendingRequest.set("Authorization", `Bearer ${accessToken}`);
+  }
+
+  return body === undefined ? pendingRequest : pendingRequest.send(body);
+};
+
+const sendRoute = (route: string, { id = "", query = "", body }: BusinessRequest, accessToken: string | null) => {
+  const { method, template } = splitRoute(route);
+
+  return send(method, template.replace(":id", id) + query, accessToken, body);
+};
+
+const authenticateVendorAs = async (...roles: StaffRole[]): Promise<string> => {
+  const accessToken = await authenticateAs(...roles);
+  const me = await send("GET", "/auth/me", accessToken);
+
+  await prisma.vendorAssignment.create({
+    data: {
+      user: { connect: { id: me.body.user.id } },
+      serviceCategory: { create: { name: `Category ${crypto.randomUUID()}` } },
+    },
+  });
+
+  return accessToken;
+};
+
+// Every row of every table, so a change anywhere shows.
+const readDatabase = async (): Promise<Record<string, unknown>> => {
+  const tables = await prisma.$queryRaw<Array<{ name: string }>>`
+    SELECT table_name AS name FROM information_schema.tables
+    WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+    ORDER BY table_name
+  `;
+  const contents: Record<string, unknown> = {};
+
+  for (const { name } of tables) {
+    const [result] = await prisma.$queryRawUnsafe<Array<{ rows: unknown }>>(
+      `SELECT json_agg(t ORDER BY t::text) AS rows FROM "${name}" t`,
+    );
+    contents[name] = result?.rows;
+  }
+
+  return contents;
+};
+
+const assertDenied = async (response: Promise<{ status: number; body: unknown }>, label: string) => {
+  const { status, body } = await response;
+
+  assert.equal(status, 403, label);
+  assert.deepEqual(body, deniedBody, label);
+};
+
+type RouterLayer = {
+  slash: boolean;
+  match: (path: string) => boolean;
+  handle: { stack?: RouterLayer[] };
+  route?: { path: string; methods: Record<string, boolean> };
+};
+
+const listRoutes = (layers: RouterLayer[], prefix: string): string[] =>
+  layers.flatMap(({ slash, handle, route }) => {
+    if (route !== undefined) {
+      const path = route.path === "/" ? prefix : prefix + route.path;
+
+      return Object.keys(route.methods).map((method) => `${method.toUpperCase()} ${path}`);
+    }
+
+    if (handle.stack === undefined) {
+      return [];
+    }
+
+    assert.ok(slash, `${prefix} has a router mounted on a path, which this test can't read`);
+    return listRoutes(handle.stack, prefix);
+  });
+
+describe("permissions", () => {
+  const rolesByPermission: Record<Permission, Role[]> = {
+    "users.manage": ["ADMIN"],
+    "business.read": ["ADMIN", "MANAGER", "VIEWER"],
+    "business.write": ["ADMIN", "MANAGER"],
+  };
+
+  for (const [permission, allowedRoles] of Object.entries(rolesByPermission) as Array<[Permission, Role[]]>) {
+    it(`allows ${permission} only for ${allowedRoles.join(", ")}`, () => {
+      for (const role of ["ADMIN", "MANAGER", "VENDOR", "VIEWER"] as const) {
+        assert.equal(isAllowed([role], permission), allowedRoles.includes(role), role);
+      }
+
+      assert.equal(isAllowed([], permission), false);
+      assert.equal(isAllowed(["OWNER" as Role], permission), false);
+    });
+  }
+
+  it("adds up several roles", () => {
+    assert.equal(isAllowed(["VIEWER", "MANAGER"], "business.write"), true);
+    assert.equal(isAllowed(["VENDOR", "VIEWER"], "business.read"), true);
+    assert.equal(isAllowed(["VENDOR", "VIEWER"], "business.write"), false);
+  });
+});
+
+describe("business routes", () => {
+  it("are all covered by the tests below", async () => {
+    const expectedRoutes = Object.keys(buildRequests(await createRecords()));
+    const prefixes = new Set(expectedRoutes.map((route) => `/${splitRoute(route).template.split("/")[1]}`));
+    const mountedRoutes: string[] = [];
+
+    for (const layer of (app.router as unknown as { stack: RouterLayer[] }).stack) {
+      if (layer.slash) {
+        assert.equal(layer.handle.stack, undefined, "a router is mounted without a path");
+        continue;
+      }
+
+      // Neither gives access to business data. /auth has its own tests.
+      if (layer.route?.path === "/health" || layer.match("/auth")) {
+        continue;
+      }
+
+      const prefix = [...prefixes].find((path) => layer.route === undefined && layer.match(path));
+
+      assert.ok(prefix, "src/app.ts mounts something these tests don't cover: add its routes to buildRequests");
+      mountedRoutes.push(...listRoutes(layer.handle.stack ?? [], prefix));
+    }
+
+    // Cloud Storage calls this one, with its own authentication.
+    assert.deepEqual(
+      mountedRoutes.sort(),
+      [...expectedRoutes, "POST /call-records/events/storage-finalized"].sort(),
+    );
+  });
+
+  for (const [caller, authenticate] of [
+    ["an Admin", () => authenticateAs("ADMIN")],
+    ["registerAndAuthenticate()", () => registerAndAuthenticate()],
+    ["a Manager", () => authenticateAs("MANAGER")],
+    ["a Manager who is also a Viewer", () => authenticateAs("MANAGER", "VIEWER")],
+  ] as const) {
+    it(`let ${caller} read and change everything`, async (context) => {
+      context.mock.method(console, "info", () => undefined);
+      const accessToken = await authenticate();
+
+      for (const [route, businessRequest] of Object.entries(buildRequests(await createRecords()))) {
+        const before = await readDatabase();
+        const response = await sendRoute(route, businessRequest, accessToken);
+
+        assert.ok(response.ok, `${route}: ${response.status} ${response.text}`);
+
+        // Proves that these requests would show up in the "changes nothing" tests.
+        if (!splitRoute(route).isRead) {
+          assert.notDeepEqual(await readDatabase(), before, route);
+        }
+      }
+    });
+  }
+
+  for (const [caller, authenticate, canRead] of [
+    ["a Viewer", () => authenticateAs("VIEWER"), true],
+    ["a Vendor who is also a Viewer", () => authenticateVendorAs("VIEWER"), true],
+    ["a Vendor", () => authenticateVendorAs(), false],
+    ["a user without a role", () => authenticateAs(), false],
+  ] as const) {
+    it(`let ${caller} ${canRead ? "read everything and change nothing" : "read and change nothing"}`, async (context) => {
+      context.mock.method(console, "info", () => undefined);
+      const accessToken = await authenticate();
+      const requests = Object.entries(buildRequests(await createRecords()));
+      const before = await readDatabase();
+
+      for (const [route, businessRequest] of requests) {
+        const { method, template, isRead } = splitRoute(route);
+        const { id = "", query = "" } = businessRequest;
+
+        if (isRead) {
+          const head = await send("HEAD", template.replace(":id", id) + query, accessToken);
+
+          assert.equal(head.status, canRead ? 200 : 403, `HEAD ${template}`);
+        }
+
+        if (isRead && canRead) {
+          const response = await sendRoute(route, businessRequest, accessToken);
+
+          assert.equal(response.status, 200, `${route}: ${response.text}`);
+          continue;
+        }
+
+        await assertDenied(sendRoute(route, businessRequest, accessToken), route);
+
+        for (const url of [
+          `${template.replace(":id", id)}/${query}`,
+          template.toUpperCase().replace(":ID", id) + query,
+          // Would be 404 or 400 for someone with access.
+          `${template.replace(":id", "unknown")}?limit=invalid`,
+          `${template.replace(":id", "%zz")}`,
+          `${template}/no/such/route`,
+        ]) {
+          await assertDenied(send(method, url, accessToken), `${method} ${url}`);
+          await assertDenied(send(method, url, accessToken, businessRequest.body ?? {}), `${method} ${url} with a body`);
+        }
+      }
+
+      assert.deepEqual(await readDatabase(), before);
+    });
+  }
+
+  it("treat a method they don't offer as a change", async () => {
+    const accessToken = await authenticateAs("VIEWER");
+
+    for (const prefix of ["/event-bookings", "/call-records", "/services"]) {
+      for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+        await assertDenied(send(method, `${prefix}/unknown/unknown`, accessToken), `${method} ${prefix}`);
+      }
+    }
+  });
+
+  it("reject a caller without a token", async () => {
+    const requests = Object.entries(buildRequests(await createRecords()));
+    const before = await readDatabase();
+
+    for (const [route, businessRequest] of requests) {
+      const response = await sendRoute(route, businessRequest, null);
+
+      assert.equal(response.status, 401, route);
+      assert.deepEqual(response.body, { error: "Invalid or missing access token." }, route);
+    }
+
+    assert.deepEqual(await readDatabase(), before);
+  });
+
+  it("deny a Manager's existing token as soon as the role is removed", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+
+    assert.equal((await send("GET", "/event-types", accessToken)).status, 200);
+
+    await prisma.userRole.deleteMany();
+
+    await assertDenied(send("GET", "/event-types", accessToken), "GET");
+    await assertDenied(send("POST", "/event-types", accessToken, { name: "Wedding" }), "POST");
+    assert.equal(await prisma.eventType.count(), 0);
+
+    const me = await send("GET", "/auth/me", accessToken);
+
+    assert.equal(me.status, 200);
+    assert.deepEqual(me.body.user.roles, []);
+  });
+});
+
+describe("createCrudRouter", () => {
+  it("applies the permissions it is given, including to routes added later", async (context) => {
+    const router = createCrudRouter({
+      permissions: { read: "business.read", write: "users.manage" },
+      list: {
+        responseKey: "items",
+        parseInput: () => undefined,
+        handler: async () => ({ items: [], pageInfo: { limit: 20, hasNextPage: false, nextCursor: null } }),
+      },
+    });
+    router.post("/later", (_request, response) => {
+      response.status(204).send();
+    });
+    const server = express().use("/items", router).listen(0, "127.0.0.1");
+    context.after(() => server.close());
+    await once(server, "listening");
+
+    const statusesFor = async (accessToken: string) => {
+      const authorization = `Bearer ${accessToken}`;
+      const list = await request(server).get("/items").set("Authorization", authorization);
+      const later = await request(server).post("/items/later").set("Authorization", authorization);
+
+      return [list.status, later.status];
+    };
+
+    assert.deepEqual(await statusesFor(await authenticateAs("ADMIN")), [200, 204]);
+    assert.deepEqual(await statusesFor(await authenticateAs("MANAGER")), [200, 403]);
+    assert.deepEqual(await statusesFor(await authenticateAs()), [403, 403]);
+  });
+});

@@ -1,4 +1,4 @@
-import type { Prisma } from "../generated/prisma/client.js";
+import type { Prisma, StaffRole } from "../generated/prisma/client.js";
 
 import { appConfig } from "../config/app.js";
 import { prisma } from "../lib/prisma.js";
@@ -241,6 +241,54 @@ export const revokeAuthSession = async (refreshToken: string): Promise<void> => 
   });
 };
 
+type SessionRow = {
+  id: string;
+  userId: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  name: string | null;
+  emailAddress: string | null;
+  phoneNumber: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  staffRoles: StaffRole[];
+  vendorAssignmentIds: string[];
+};
+
+// One statement, so it sees the session, the user and their roles at one moment. Prisma would read them in
+// separate queries, and a user deleted in between would look like one without roles.
+const loadSessionById = async (sessionId: string): Promise<SessionRecord | null> => {
+  const [row] = await prisma.$queryRaw<SessionRow[]>`
+    SELECT
+      s.id, s."userId", s."expiresAt", s."revokedAt",
+      u.name, u."emailAddress", u."phoneNumber", u."createdAt", u."updatedAt",
+      ARRAY(SELECT r.role::text FROM "UserRole" r WHERE r."userId" = u.id) AS "staffRoles",
+      ARRAY(SELECT v.id FROM "VendorAssignment" v WHERE v."userId" = u.id LIMIT 1) AS "vendorAssignmentIds"
+    FROM "Session" s
+    JOIN "User" u ON u.id = s."userId"
+    WHERE s.id = ${sessionId}
+  `;
+
+  if (row === undefined) {
+    return null;
+  }
+
+  const { id, userId, expiresAt, revokedAt, staffRoles, vendorAssignmentIds, ...user } = row;
+
+  return {
+    id,
+    userId,
+    expiresAt,
+    revokedAt,
+    user: {
+      ...user,
+      id: userId,
+      roles: staffRoles.map((role) => ({ role })),
+      vendorAssignments: vendorAssignmentIds.map((assignmentId) => ({ id: assignmentId })),
+    },
+  };
+};
+
 export const getAuthenticatedUser = async ({
   sessionId,
   userId,
@@ -248,22 +296,10 @@ export const getAuthenticatedUser = async ({
   sessionId: string;
   userId: string;
 }): Promise<AuthenticatedRequestUser> => {
-  const session = await prisma.session.findUnique({
-    where: {
-      id: sessionId,
-    },
-    select: {
-      id: true,
-      userId: true,
-      expiresAt: true,
-      revokedAt: true,
-      user: {
-        select: publicUserSelect,
-      },
-    },
-  });
-
-  const activeSession = assertSessionIsActive(session, "Invalid or expired access token.");
+  const activeSession = assertSessionIsActive(
+    await loadSessionById(sessionId),
+    "Invalid or expired access token.",
+  );
 
   if (activeSession.userId !== userId) {
     throw new HttpError(401, "Invalid or expired access token.");

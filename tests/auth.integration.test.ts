@@ -69,6 +69,23 @@ const afterSessionLoads = (context: TestContext, action: () => Promise<unknown>)
   });
 };
 
+// Runs the action once, just before the first statement that reads this table.
+const beforeTableIsRead = (context: TestContext, table: string, action: () => Promise<unknown>) => {
+  const { query } = pg.Pool.prototype;
+  let isPending = true;
+
+  return context.mock.method(pg.Pool.prototype, "query", async function (this: pg.Pool, ...args: unknown[]) {
+    const { text = "" } = args[0] as { text?: string };
+
+    if (isPending && text.includes(`"${table}"`)) {
+      isPending = false;
+      await action();
+    }
+
+    return Reflect.apply(query, this, args) as unknown;
+  });
+};
+
 // Runs the action before each statement in which Prisma updates a session.
 const beforeSessionUpdates = (context: TestContext, action: () => Promise<unknown>) => {
   const { query } = pg.Client.prototype;
@@ -340,17 +357,19 @@ describe("auth routes", () => {
     }
   });
 
-  it("answers 401 on protected routes when the user is deleted while the session loads", async (context) => {
-    for (const path of ["/auth/me", "/event-bookings"]) {
-      const accessToken = await authenticateAs("ADMIN");
-      afterSessionLoads(context, () => prisma.user.deleteMany());
+  it("answers 401 on protected routes when the user is deleted before any part of their record loads", async (context) => {
+    for (const table of ["Session", "User", "UserRole", "VendorAssignment"]) {
+      for (const path of ["/auth/me", "/event-bookings"]) {
+        const accessToken = await authenticateAs("ADMIN");
+        beforeTableIsRead(context, table, () => prisma.user.deleteMany());
 
-      const response = await api.get(path).set("Authorization", `Bearer ${accessToken}`);
-      context.mock.restoreAll();
+        const response = await api.get(path).set("Authorization", `Bearer ${accessToken}`);
+        context.mock.restoreAll();
 
-      assert.equal(response.status, 401, path);
-      assert.deepEqual(response.body, { error: "Invalid or expired access token." });
-      assert.equal(await prisma.user.count(), 0);
+        assert.equal(response.status, 401, `${path}, before ${table}`);
+        assert.deepEqual(response.body, { error: "Invalid or expired access token." });
+        assert.equal(await prisma.user.count(), 0);
+      }
     }
   });
 

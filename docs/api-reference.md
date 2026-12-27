@@ -235,7 +235,7 @@ Lists users, newest first, using cursor pagination.
 
 - Auth: bearer access token required
 - Query params:
-  - `search?: string` matches part of the name, in any case. If it has at least 3 digits, those also match part of the mobile number, without `91` when the text starts with `+91` or has more than 10 digits. Surrounding spaces are ignored, and a blank value is the same as none.
+  - `search?: string` matches part of the name, in any case. Its digits also match part of the mobile number. Leading zeros are dropped first when there are more than 10 digits, then `91` when the text starts with `+91` or still has more than 10. At least 3 digits must remain. Surrounding spaces are ignored, and a blank value is the same as none.
   - `role?: ADMIN | MANAGER | VENDOR | VIEWER | NONE` returns the people who hold that role, each once. `VENDOR` means at least one vendor category. `NONE` means no role and no vendor category.
   - `excludeRole?: ADMIN | MANAGER | VIEWER` leaves out the people who hold that role. It can't be combined with `role`.
   - `limit?: integer`

@@ -108,19 +108,26 @@ const escapeLikePattern = (value: string): string => value.replace(/[\\%_]/g, "\
 
 const minPhoneSearchDigits = 3;
 
+// Numbers are stored as 10 digits, so this drops what people may write before them: 0, 91, +91 or 0091.
+const toPhoneSearchDigits = (search: string): string => {
+  const allDigits = search.replace(/\D/g, "");
+  const digits = allDigits.length > 10 ? allDigits.replace(/^0+/, "") : allDigits;
+  const hasCountryCode = search.startsWith("+91") || (digits.length > 10 && digits.startsWith("91"));
+
+  return hasCountryCode ? digits.slice(2) : digits;
+};
+
 const buildSearchWhere = (search: string): Prisma.UserWhereInput => {
   const nameMatches: Prisma.UserWhereInput = {
     name: { contains: escapeLikePattern(search), mode: "insensitive" },
   };
-  const digits = search.replace(/\D/g, "");
+  const digits = toPhoneSearchDigits(search);
 
   if (digits.length < minPhoneSearchDigits) {
     return nameMatches;
   }
 
-  const hasCountryCode = search.startsWith("+91") || (digits.length > 10 && digits.startsWith("91"));
-
-  return { OR: [nameMatches, { phoneNumber: { contains: hasCountryCode ? digits.slice(2) : digits } }] };
+  return { OR: [nameMatches, { phoneNumber: { contains: digits } }] };
 };
 
 const buildRoleWhere = (role: UserRoleFilter): Prisma.UserWhereInput => {

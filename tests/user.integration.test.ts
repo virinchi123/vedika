@@ -367,10 +367,17 @@ describe("GET /users", () => {
       ["+91 98765", ["Satish Rao"]],
       ["+91 98765 43210", ["Satish Rao"]],
       ["919876543210", ["Satish Rao"]],
+      ["09876543210", ["Satish Rao"]],
+      ["0 98765 43210", ["Satish Rao"]],
+      ["00919876543210", ["Satish Rao"]],
       ["543", ["Satish Rao"]],
       ["8123", ["Priya 100%"]],
-      // Two digits are too few to search numbers.
+      // Fewer than three digits, not counting the country code, are too few to search numbers.
       ["98", []],
+      ["+91 9", []],
+      ["+91 98", []],
+      ["+91 987", ["Satish Rao"]],
+      ["00000000000", []],
       ["%", ["Priya 100%"]],
       ["_", ["back\\slash_name"]],
       ["\\", ["back\\slash_name"]],

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isIPv6 } from "node:net";
 
 import type { RequestHandler } from "express";
 
@@ -14,6 +15,34 @@ export type ResettableRateLimitMiddleware = RequestHandler & {
 };
 
 const tooManyAttemptsMessage = "Too many authentication attempts. Please try again later.";
+
+// One IPv6 caller usually controls a whole /64, so all of its addresses share a key.
+const toAddressKey = (address: string): string => {
+  const [addressWithoutZone = ""] = address.split("%");
+
+  if (!isIPv6(addressWithoutZone)) {
+    return address;
+  }
+
+  // URL writes every form of an IPv6 address the same way, in hexadecimal and with "::" for zeros.
+  const { hostname } = new URL(`http://[${addressWithoutZone}]`);
+  const [head = [], tail = []] = hostname
+    .slice(1, -1)
+    .split("::")
+    .map((part) => part.split(":").filter(Boolean));
+  const groups = [...head, ...Array<string>(8 - head.length - tail.length).fill("0"), ...tail];
+
+  // ::ffff:a.b.c.d is an IPv4 address.
+  if (groups.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+    return groups
+      .slice(6)
+      .map((group) => Number.parseInt(group, 16))
+      .flatMap((value) => [value >> 8, value & 0xff])
+      .join(".");
+  }
+
+  return `${groups.slice(0, 4).join(":")}::/64`;
+};
 
 export const createRateLimitMiddleware = ({
   name,
@@ -35,7 +64,7 @@ export const createRateLimitMiddleware = ({
       }
     }
 
-    const key = `${name}:${request.ip ?? request.socket.remoteAddress ?? "unknown"}`;
+    const key = `${name}:${toAddressKey(request.ip ?? request.socket.remoteAddress ?? "unknown")}`;
     const entry = entries.get(key);
 
     if (!entry || entry.expiresAt <= now) {

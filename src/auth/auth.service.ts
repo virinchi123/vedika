@@ -10,11 +10,6 @@ import { unmatchablePasswordHash, verifyPassword } from "./password.js";
 import { loginFailures } from "./rate-limit.js";
 import { generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
 
-const loginUserSelect = {
-  ...publicUserSelect,
-  passwordHash: true,
-} satisfies Prisma.UserSelect;
-
 type AuthResponse = {
   accessToken: string;
   accessTokenExpiresAtMs: number;
@@ -46,6 +41,7 @@ const issueSessionForUser = async (
   sessionId: string;
   refreshToken: string;
   refreshTokenExpiresAt: Date;
+  user: PublicUserRecord;
 }> => {
   const refreshToken = generateRefreshToken();
   const refreshTokenExpiresAt = buildRefreshTokenExpiry();
@@ -59,6 +55,9 @@ const issueSessionForUser = async (
     select: {
       id: true,
       expiresAt: true,
+      user: {
+        select: publicUserSelect,
+      },
     },
   });
 
@@ -66,6 +65,7 @@ const issueSessionForUser = async (
     sessionId: session.id,
     refreshToken,
     refreshTokenExpiresAt: session.expiresAt,
+    user: session.user,
   };
 };
 
@@ -97,6 +97,8 @@ const buildAuthResponse = async ({
   };
 };
 
+const invalidSignInDetails = (): HttpError => new HttpError(401, "Invalid sign-in details.");
+
 export const loginUser = async ({
   identifier,
   password,
@@ -106,11 +108,19 @@ export const loginUser = async ({
   password: string;
   deviceName: string | null;
 }): Promise<AuthResponse> => {
-  const user = await prisma.user.findUnique({
-    where: identifier,
-    select: loginUserSelect,
-  });
   const failureKey = "phoneNumber" in identifier ? identifier.phoneNumber : identifier.emailAddress;
+
+  // Once locked, there is no slow check to hide how long a query takes, so none runs.
+  loginFailures.assertAllowed(failureKey);
+
+  // Loads only what the check needs, so known and unknown accounts take the same queries.
+  const credentials = await prisma.user.findUnique({
+    where: identifier,
+    select: {
+      id: true,
+      passwordHash: true,
+    },
+  });
 
   // Counted before the slow check, with nothing awaited in between, so simultaneous guesses can't
   // slip past the limit. Counted after the query, so a database failure doesn't use up attempts.
@@ -118,22 +128,31 @@ export const loginUser = async ({
   loginFailures.recordFailure(failureKey);
 
   // Unknown accounts get the same work and the same answer as known ones.
-  const isPasswordCorrect = await verifyPassword(password, user?.passwordHash ?? unmatchablePasswordHash);
+  const isPasswordCorrect = await verifyPassword(password, credentials?.passwordHash ?? unmatchablePasswordHash);
 
-  if (!user || !isPasswordCorrect) {
-    throw new HttpError(401, "Invalid sign-in details.");
+  if (!credentials || !isPasswordCorrect) {
+    throw invalidSignInDetails();
   }
 
   loginFailures.clear(failureKey);
 
-  const session = await prisma.$transaction((transactionClient) => {
-    return issueSessionForUser(transactionClient, user.id, deviceName);
-  });
+  try {
+    const { user, ...session } = await prisma.$transaction((transactionClient) => {
+      return issueSessionForUser(transactionClient, credentials.id, deviceName);
+    });
 
-  return buildAuthResponse({
-    user: toPublicUser(user),
-    ...session,
-  });
+    return await buildAuthResponse({
+      user: toPublicUser(user),
+      ...session,
+    });
+  } catch (error) {
+    // The account was deleted while its password was being checked.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
+      throw invalidSignInDetails();
+    }
+
+    throw error;
+  }
 };
 
 const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionRecord | null> => {

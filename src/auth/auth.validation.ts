@@ -1,7 +1,7 @@
 import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import {HttpError} from "./http-error.js";
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailPattern = /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u;
 const indianMobileNumberPattern = /^[6-9]\d{9}$/;
 type OptionalStringParserOptions = {
   fieldName: string;

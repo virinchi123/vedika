@@ -102,9 +102,9 @@ The active revision was verified with:
 - Eventarc audience and service-account email supplied as ordinary environment
   variables
 
-`TRUST_PROXY_HOPS` doesn't need to be set. Its production default of `1` fits
-this setup: clients call the `run.app` URL directly, and Google's front end adds
-the caller's address as the last `X-Forwarded-For` entry. Change it if a load
+`TRUST_PROXY_HOPS` isn't set. Its production default of `1` assumes this setup:
+clients call the `run.app` URL directly, and Google's front end adds the
+caller's address as the last `X-Forwarded-For` entry. Change it if a load
 balancer or another proxy is put in front of the service.
 
 To confirm this on the live service, send 11 empty sign-in requests within a

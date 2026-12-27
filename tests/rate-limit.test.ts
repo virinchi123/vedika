@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
+import type { Request, Response } from "express";
+
 import { HttpError } from "../src/auth/http-error.js";
-import { loginFailures } from "../src/auth/rate-limit.js";
+import { createRateLimitMiddleware, loginFailures } from "../src/auth/rate-limit.js";
 
 const windowMs = 15 * 60 * 1000;
 
@@ -78,5 +80,51 @@ describe("loginFailures", () => {
     fail("one more", 1);
     loginFailures.assertAllowed("oldest");
     assertBlocked("second");
+  });
+});
+
+describe("createRateLimitMiddleware", () => {
+  const shareOneCount = (first: string, second: string): boolean => {
+    const rateLimit = createRateLimitMiddleware({ name: "test", windowMs: 60_000, maxRequests: 1 });
+    const send = (ip: string): boolean => {
+      let isLimited = false;
+      void rateLimit({ ip } as Request, {} as Response, (error?: unknown) => {
+        isLimited = error !== undefined;
+      });
+      return isLimited;
+    };
+
+    assert.equal(send(first), false);
+    return send(second);
+  };
+
+  it("counts every IPv6 address in one /64 together, however it is written", () => {
+    for (const [first, second] of [
+      ["2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff"],
+      ["2001:db8:1:2::1", "2001:0DB8:0001:0002:0000:0000:0000:0001"],
+      ["2001:db8::1", "2001:db8:0:0:1::"],
+      ["2001:db8:0:0:1:0:0:1", "2001:db8::1:0:0:1"],
+      ["::1", "0:0:0:0:0:0:0:1"],
+      ["fe80::1%en0", "fe80::2"],
+    ] as const) {
+      assert.equal(shareOneCount(first, second), true, `${first} and ${second}`);
+    }
+  });
+
+  it("counts other IPv6 networks and every IPv4 address separately", () => {
+    for (const [first, second] of [
+      ["2001:db8:1:2::1", "2001:db8:1:3::1"],
+      ["2001:db8::1", "2001:db8:0:1::1"],
+      ["198.51.100.1", "198.51.100.2"],
+      ["::ffff:198.51.100.1", "::ffff:198.51.100.2"],
+    ] as const) {
+      assert.equal(shareOneCount(first, second), false, `${first} and ${second}`);
+    }
+  });
+
+  it("counts an IPv4-mapped address as the IPv4 address", () => {
+    for (const mapped of ["::ffff:198.51.100.1", "::FFFF:c633:6401", "0:0:0:0:0:ffff:c633:6401"]) {
+      assert.equal(shareOneCount("198.51.100.1", mapped), true, mapped);
+    }
   });
 });

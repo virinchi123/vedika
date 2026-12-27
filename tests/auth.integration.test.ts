@@ -29,18 +29,22 @@ const invalidDetails = { error: "Invalid sign-in details." };
 const signIn = ({ phoneNumber, password }: { phoneNumber: string; password: string }) =>
   api.post("/auth/login").send({ phoneNumber, password });
 
-// Lists the scrypt parameters of every password check.
-const spyOnPasswordChecks = (context: TestContext): ScryptOptions[] => {
-  const checks: ScryptOptions[] = [];
-  const { scrypt } = crypto;
-  const spy = context.mock.method(crypto, "scrypt", (...args: Parameters<typeof scrypt>) => {
-    checks.push(args[3]);
-    scrypt(...args);
-  });
+const replaceScrypt = (context: TestContext, replacement: (...args: Parameters<typeof crypto.scrypt>) => void) => {
+  const spy = context.mock.method(crypto, "scrypt", replacement);
   syncBuiltinESMExports();
   context.after(() => {
     spy.mock.restore();
     syncBuiltinESMExports();
+  });
+};
+
+// Lists the scrypt parameters of every password check.
+const spyOnPasswordChecks = (context: TestContext): ScryptOptions[] => {
+  const checks: ScryptOptions[] = [];
+  const { scrypt } = crypto;
+  replaceScrypt(context, (...args) => {
+    checks.push(args[3]);
+    scrypt(...args);
   });
 
   return checks;
@@ -324,6 +328,29 @@ describe("POST /auth/login", () => {
     assert.deepEqual(response.body, { error: "Enter a valid 10-digit Indian mobile number." });
   });
 
+  it("rejects an email address with control characters", async () => {
+    for (const emailAddress of ["per\u0000son@example.com", "person@exam\u0000ple.com", "person@example.c\u007fom"]) {
+      const response = await api.post("/auth/login").send({ emailAddress, password: defaultPassword });
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: "emailAddress must be a valid email address." });
+    }
+  });
+
+  it("answers 401 when the account is deleted during the password check", async (context) => {
+    const user = await createTestUser();
+    const { scrypt } = crypto;
+    replaceScrypt(context, (...args) => {
+      void prisma.user.delete({ where: { id: user.id } }).then(() => scrypt(...args));
+    });
+
+    const response = await signIn(user);
+
+    assert.equal(response.status, 401);
+    assert.deepEqual(response.body, invalidDetails);
+    assert.equal(await prisma.session.count(), 0);
+  });
+
   it("does the same password work whether or not the account exists", async (context) => {
     const salt = "legacy-salt";
     const legacyKey = scryptSync(defaultPassword, salt, 64, { N: 16_384, r: 8, p: 1 }).toString("base64url");
@@ -449,6 +476,26 @@ describe("limits behind one trusted proxy", () => {
     const me = await api.get("/auth/me").set("Authorization", `Bearer ${session.body.accessToken}`);
 
     assert.equal(me.status, 200);
+  });
+
+  it("runs the same queries whether or not the account exists, and none once locked", async (context) => {
+    const { phoneNumber } = await createTestUser({ roles: ["ADMIN", "MANAGER"] });
+    const { query } = pg.Client.prototype;
+    let queryCount = 0;
+    context.mock.method(pg.Client.prototype, "query", function (this: pg.Client, ...args: unknown[]) {
+      queryCount += 1;
+      return Reflect.apply(query, this, args);
+    });
+
+    for (const number of [phoneNumber, "9999999999"]) {
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        queryCount = 0;
+        const response = await signInFromAnywhere({ phoneNumber: number }, "wrong-pass-1");
+
+        assert.equal(response.status, attempt < 10 ? 401 : 429);
+        assert.equal(queryCount, attempt < 10 ? 1 : 0, `${number}, attempt ${attempt + 1}`);
+      }
+    }
   });
 
   it("treats an unknown number and an email address the same way", async () => {

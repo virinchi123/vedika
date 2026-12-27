@@ -41,7 +41,14 @@ export const signAccessToken = async ({
     .sign(secretKey);
 };
 
+const jwtPattern = /^[\w-]+\.[\w-]+\.[\w-]+$/;
+
 const readAccessToken = async (token: string): Promise<JWTPayload> => {
+  // jwtVerify throws a plain TypeError, not one of its own errors, for some characters outside base64url.
+  if (!jwtPattern.test(token)) {
+    throw new HttpError(401, "Invalid or expired access token.");
+  }
+
   try {
     // Without the list, a token naming another algorithm fails as a TypeError, not as an invalid token.
     const { payload } = await jwtVerify(token, secretKey, { algorithms: [signingAlgorithm] });

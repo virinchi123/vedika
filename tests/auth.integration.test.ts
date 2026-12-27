@@ -152,6 +152,10 @@ describe("auth routes", () => {
       withHeader({ alg: "HS256", crit: ["b64"], b64: false }),
       withHeader({}),
       "a.b.c",
+      valid.replace(`.${payload}.`, `.${payload}é.`),
+      `é${valid}`,
+      `${valid}é`,
+      `${valid}.${signature}`,
       // Its session doesn't exist.
       valid,
     ]) {
@@ -177,6 +181,25 @@ describe("auth routes", () => {
 
     assert.equal(logged.includes(accessToken), false);
     assert.equal(logged.includes("vedika-db"), false);
+  });
+
+  it("reports a database failure while refreshing or signing out as a server error", async (context) => {
+    const { body } = await signIn(await createTestUser());
+    context.mock.method(console, "error", () => undefined);
+    // Prisma uses "query" for single statements and "connect" for transactions.
+    const outages = (["query", "connect"] as const).map((method) =>
+      context.mock.method(pg.Pool.prototype, method, () => Promise.reject(new Error("unreachable"))),
+    );
+
+    for (const path of ["/auth/refresh", "/auth/logout"]) {
+      const response = await api.post(path).send({ refreshToken: body.refreshToken });
+
+      assert.equal(response.status, 500, path);
+      assert.deepEqual(response.body, { error: "Internal server error." });
+    }
+
+    outages.forEach(({ mock }) => mock.restore());
+    assert.equal((await api.post("/auth/refresh").send({ refreshToken: body.refreshToken })).status, 200);
   });
 
   it("rotates refresh tokens and rejects reuse of the old token", async () => {

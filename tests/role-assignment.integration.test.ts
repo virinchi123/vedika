@@ -339,6 +339,20 @@ describe("POST /role-assignments/staff", () => {
     );
   });
 
+  it("makes someone an Admin, whose existing token can then manage roles", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    const bala = await signIn([], "Bala");
+    assert.equal((await send("get", "/role-assignments", bala.accessToken)).status, 403);
+
+    const listed = toRoleAssignments(
+      await send("post", "/role-assignments/staff", accessToken, { role: "ADMIN", userIds: [bala.id] }),
+    );
+
+    assert.deepEqual(namesOf(listed, "ADMIN"), ["Bala", "Test User"]);
+    assert.deepEqual(await listRoleAssignments(bala.accessToken), listed);
+    assert.deepEqual(await readEvents(), ["ROLE_ADDED Bala ADMIN"]);
+  });
+
   it("changes nothing for people who already hold the role", async () => {
     const accessToken = await authenticateAs("ADMIN");
     const bala = await createTestUser({ name: "Bala" });
@@ -751,6 +765,37 @@ describe("every role change", () => {
       async () => send("delete", `/role-assignments/vendors/${id}`, accessToken),
     ];
   };
+
+  it("records the Admin who removed a role, or changed or removed a category", async () => {
+    const { accessToken, id: actorUserId } = await signIn(["ADMIN"], "Asha");
+    const { id: userId } = await createTestUser({ name: "Bala", roles: ["MANAGER"] });
+    const lighting = await createCategory("Lighting");
+    const sound = await createCategory("Sound");
+    const { id } = await prisma.vendorAssignment.create({ data: { userId, serviceCategoryId: lighting.id } });
+
+    for (const [method, url, body, actions] of [
+      ["delete", `/role-assignments/staff/MANAGER/${userId}`, undefined, ["ROLE_REMOVED"]],
+      [
+        "patch",
+        `/role-assignments/vendors/${id}`,
+        { serviceCategoryId: sound.id },
+        ["VENDOR_CATEGORY_ADDED", "VENDOR_CATEGORY_REMOVED"],
+      ],
+      ["delete", `/role-assignments/vendors/${id}`, undefined, ["VENDOR_CATEGORY_REMOVED"]],
+    ] as const) {
+      await prisma.userAuditEvent.deleteMany();
+      assert.ok((await send(method, url, accessToken, body)).ok, url);
+
+      const events = await prisma.userAuditEvent.findMany({
+        select: { action: true, actorUserId: true, actorName: true, targetUserId: true },
+      });
+      assert.deepEqual(
+        events.sort((first, second) => first.action.localeCompare(second.action)),
+        actions.map((action) => ({ action, actorUserId, actorName: "Asha", targetUserId: userId })),
+        url,
+      );
+    }
+  });
 
   it("is undone when its audit event can't be written", async (context) => {
     const changes = await createChanges(await authenticateAs("ADMIN"));

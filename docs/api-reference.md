@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `49` JSON endpoints: `1` health check, `4` auth routes, and `44` protected business routes.
+Vedika exposes `46` JSON endpoints: `1` health check, `4` auth routes, and `41` protected business routes.
 
 ## Shared Conventions
 
@@ -223,83 +223,6 @@ Returns the currently authenticated user derived from the bearer token. The resp
 
 - Common errors:
   - `401` missing, malformed, expired, or invalid bearer token
-
-## Booking Statuses
-
-### GET /booking-statuses
-
-Lists booking statuses using cursor pagination.
-
-- Auth: bearer access token required
-- Query params:
-  - `limit?: integer`
-  - `cursor?: string`
-- Success `200`:
-
-```json
-{
-  "bookingStatuses": [
-    {
-      "id": "uuid",
-      "name": "Confirmed",
-      "createdAt": "2026-04-12T10:00:00.000Z",
-      "updatedAt": "2026-04-12T10:00:00.000Z"
-    }
-  ],
-  "pageInfo": {
-    "limit": 20,
-    "hasNextPage": false,
-    "nextCursor": null
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid `limit` or `cursor`
-  - `401` missing or invalid bearer token
-
-### POST /booking-statuses
-
-Creates a booking status.
-
-- Auth: bearer access token required
-- Request body:
-
-```json
-{
-  "name": "Confirmed"
-}
-```
-
-- Success `201`:
-
-```json
-{
-  "bookingStatus": {
-    "id": "uuid",
-    "name": "Confirmed",
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:00:00.000Z"
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid or missing `name`
-  - `401` missing or invalid bearer token
-  - `409` duplicate `name`
-
-### DELETE /booking-statuses/{id}
-
-Deletes a booking status by id.
-
-- Auth: bearer access token required
-- Path params:
-  - `id: string`
-- Success `204`: no response body
-- Common errors:
-  - `401` missing or invalid bearer token
-  - `404` booking status not found
 
 ## Event Statuses
 

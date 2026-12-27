@@ -16,7 +16,6 @@ servers:
 tags:
   - name: Health
   - name: Auth
-  - name: Booking Statuses
   - name: Event Statuses
   - name: Event Types
   - name: Service Providers
@@ -142,75 +141,6 @@ paths:
                 $ref: '#/components/schemas/UserEnvelope'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
-
-  /booking-statuses:
-    get:
-      tags: [Booking Statuses]
-      operationId: listBookingStatuses
-      summary: List booking statuses
-      description: Returns booking statuses in descending created-at order using cursor pagination.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/LimitParam'
-        - $ref: '#/components/parameters/CursorParam'
-      responses:
-        '200':
-          description: Paginated booking statuses
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BookingStatusListEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-    post:
-      tags: [Booking Statuses]
-      operationId: createBookingStatus
-      summary: Create booking status
-      description: Creates a new booking status.
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NameRequest'
-      responses:
-        '201':
-          description: Booking status created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BookingStatusEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '409':
-          $ref: '#/components/responses/ConflictResponse'
-        '413':
-          $ref: '#/components/responses/PayloadTooLargeResponse'
-
-  /booking-statuses/{id}:
-    delete:
-      tags: [Booking Statuses]
-      operationId: deleteBookingStatus
-      summary: Delete booking status
-      description: Deletes a booking status by id.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/IdParam'
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContentResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '404':
-          $ref: '#/components/responses/NotFoundResponse'
 
   /event-statuses:
     get:
@@ -1759,39 +1689,6 @@ components:
         name:
           type: string
           minLength: 1
-
-    BookingStatus:
-      type: object
-      required: [id, name, createdAt, updatedAt]
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-
-    BookingStatusEnvelope:
-      type: object
-      required: [bookingStatus]
-      properties:
-        bookingStatus:
-          $ref: '#/components/schemas/BookingStatus'
-
-    BookingStatusListEnvelope:
-      type: object
-      required: [bookingStatuses, pageInfo]
-      properties:
-        bookingStatuses:
-          type: array
-          items:
-            $ref: '#/components/schemas/BookingStatus'
-        pageInfo:
-          $ref: '#/components/schemas/PageInfo'
 
     EventStatus:
       type: object

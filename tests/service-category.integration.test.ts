@@ -25,6 +25,7 @@ const invalidNames: Array<[name: unknown, error: string]> = [
   [7, "Service category name must be a string."],
   ["", "Service category name is required."],
   [" \n ", "Service category name is required."],
+  [" \u200b\ufeff ", "Service category name is required."],
   ["x".repeat(81), "Service category name must be 80 characters or fewer."],
   ["Light\0ing", "Service category name must not contain control characters."],
 ];
@@ -194,6 +195,38 @@ describe("POST /service-categories", () => {
     }
 
     assert.equal(await prisma.serviceCategory.count(), 1);
+  });
+
+  it("treats names that look the same as the same name", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+
+    for (const [name, storedName, lookAlikes] of [
+      ["Cafe\u0301", "Caf\u00e9", ["Caf\u00e9", "Cafe\u0301"]],
+      ["Light\u200bing\ufeff", "Lighting", ["Lighting", "\u200bLighting", "Ligh\ufeffting"]],
+    ] as const) {
+      const response = await send("post", "/service-categories", accessToken, { name });
+
+      assert.equal(response.status, 201);
+      assert.equal(response.body.serviceCategory.name, storedName);
+
+      for (const lookAlike of lookAlikes) {
+        const conflict = await send("post", "/service-categories", accessToken, { name: lookAlike });
+
+        assert.equal(conflict.status, 409, JSON.stringify(lookAlike));
+        assert.deepEqual(conflict.body, conflictBody);
+      }
+    }
+  });
+
+  it("keeps the zero-width joiners that Indic text needs", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+
+    for (const name of ["\u0c30\u0c4d\u200c\u0c15", "\u0d28\u0d4d\u200d"]) {
+      const response = await send("post", "/service-categories", accessToken, { name });
+
+      assert.equal(response.status, 201);
+      assert.equal(response.body.serviceCategory.name, name);
+    }
   });
 });
 

@@ -1903,7 +1903,7 @@ components:
           type: string
           minLength: 1
           maxLength: 80
-          description: Trimmed. Control characters return 400. Unique, ignoring capitals.
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
 
     ServiceCategoryUpdateRequest:
       type: object
@@ -1913,7 +1913,7 @@ components:
           type: string
           minLength: 1
           maxLength: 80
-          description: Trimmed. Control characters return 400. Unique, ignoring capitals.
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
         enabled:
           type: boolean
 

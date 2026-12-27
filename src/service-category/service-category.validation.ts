@@ -6,8 +6,14 @@ import type { ServiceCategoryPayload } from "./service-category.service.js";
 
 const maxNameLength = 80;
 
+// Makes names that look the same the same text. Zero-width joiners stay, because Indic text needs them.
+const normalizeName = (name: string): string => name.replace(/[\u200B\uFEFF]/g, "").normalize("NFC");
+
 const parseName = (value: unknown): string => {
-  const name = ensureRequiredString(value, "Service category name");
+  const name = ensureRequiredString(
+    typeof value === "string" ? normalizeName(value) : value,
+    "Service category name",
+  );
 
   if (name.length > maxNameLength) {
     throw new HttpError(400, `Service category name must be ${maxNameLength} characters or fewer.`);

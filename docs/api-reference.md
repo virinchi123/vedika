@@ -395,11 +395,12 @@ Creates an enabled service category.
 ```
 
 - Common errors:
+  - `400` with `Service category name must be a string.`
   - `400` with `Service category name is required.` or `Service category name must be 80 characters or fewer.`
   - `400` with `Service category name must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user isn't an Admin
-  - `409` with `A service category with this name already exists.` Names that differ only in capitals count as the same.
+  - `409` with `A service category with this name already exists.` Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
 
 ### PUT /service-categories/{id}
 

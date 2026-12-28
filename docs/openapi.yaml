@@ -610,62 +610,30 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
-    post:
+    patch:
       tags: [Event Statuses]
-      operationId: createEventStatus
-      summary: Create event status
-      description: Creates an enabled event status of type `PURSUIT`.
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NameRequest'
-      responses:
-        '201':
-          description: Event status created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EventStatusEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '403':
-          $ref: '#/components/responses/ForbiddenResponse'
-        '409':
-          $ref: '#/components/responses/ConflictResponse'
-        '413':
-          $ref: '#/components/responses/PayloadTooLargeResponse'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+      operationId: saveEventStatusChanges
+      summary: Save event status changes
+      description: |
+        Adds, renames, enables and disables event statuses. Every change in the request is saved, or none is. An event
+        status can't be deleted, and its type can't change.
 
-  /event-statuses/{id}:
-    put:
-      tags: [Event Statuses]
-      operationId: updateEventStatus
-      summary: Replace event status
-      description: Renames an event status, which keeps its type and stays enabled or disabled. This is a full update and always requires `name`.
+        Names are checked against the result of the whole request, so two statuses can swap names.
       security:
         - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/EventStatusChangesRequest'
       responses:
         '200':
-          description: Event status updated
+          description: Every event status, after the changes
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EventStatusEnvelope'
+                $ref: '#/components/schemas/EventStatusesEnvelope'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
@@ -675,31 +643,22 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          $ref: '#/components/responses/ConflictResponse'
+          description: A name is already used within its type, or no Pursuit status would stay enabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                nameTaken:
+                  value:
+                    error: '"Booked" already exists under Confirmed.'
+                noPursuitStatus:
+                  value:
+                    error: Keep at least one Pursuit status enabled, so new events can be created.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
-    delete:
-      tags: [Event Statuses]
-      operationId: deleteEventStatus
-      summary: Delete event status
-      description: Deletes an event status by id.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/IdParam'
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContentResponse'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '403':
-          $ref: '#/components/responses/ForbiddenResponse'
-        '404':
-          $ref: '#/components/responses/NotFoundResponse'
 
   /event-types:
     get:
@@ -2447,12 +2406,55 @@ components:
           type: string
           format: date-time
 
-    EventStatusEnvelope:
+    EventStatusChangesRequest:
       type: object
-      required: [eventStatus]
+      description: Needs at least one item in `add` or `update`, and at most 100 in both together. Either list can be left out.
       properties:
-        eventStatus:
-          $ref: '#/components/schemas/EventStatus'
+        add:
+          type: array
+          description: The new statuses, oldest first.
+          maxItems: 100
+          items:
+            type: object
+            required: [type, name]
+            properties:
+              type:
+                $ref: '#/components/schemas/EventStatusType'
+              name:
+                type: string
+                minLength: 1
+                maxLength: 80
+                description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique within its type, ignoring capitals.
+              enabled:
+                type: boolean
+                default: true
+        update:
+          type: array
+          description: Each item needs `name`, `enabled` or both. A field that is left out keeps its value. An id can appear only once, and a `type` returns 400.
+          maxItems: 100
+          items:
+            type: object
+            required: [id]
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+                minLength: 1
+                maxLength: 80
+                description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique within its type, ignoring capitals.
+              enabled:
+                type: boolean
+
+    EventStatusesEnvelope:
+      type: object
+      required: [eventStatuses]
+      properties:
+        eventStatuses:
+          type: array
+          description: Sorted by type in the order of EventStatusType, then oldest first.
+          items:
+            $ref: '#/components/schemas/EventStatus'
 
     EventStatusListEnvelope:
       type: object

@@ -104,7 +104,6 @@ const createRecords = async () => {
     callRecord,
     // Nothing refers to these, so a permitted DELETE succeeds.
     unused: {
-      eventStatus: await prisma.eventStatus.create({ data: { name: "Unused" } }),
       eventType: await prisma.eventType.create({ data: { name: "Unused" } }),
       serviceProvider: await prisma.serviceProvider.create({ data: { name: "Unused", commissionRate: 10 } }),
       eventBooking: await prisma.eventBooking.create({ data: bookingData }),
@@ -157,9 +156,12 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       body: { eventTypeId: records.eventType.id, defaultStartTime: "09:30", defaultDurationInMinutes: 60 },
     },
     "GET /event-statuses": {},
-    "POST /event-statuses": { body: { name: "New status" } },
-    "PUT /event-statuses/:id": { id: records.eventStatus.id, body: { name: "Changed" } },
-    "DELETE /event-statuses/:id": { id: unused.eventStatus.id },
+    "PATCH /event-statuses": {
+      body: {
+        add: [{ type: "CONFIRMED", name: "New status" }],
+        update: [{ id: records.eventStatus.id, name: "Changed" }],
+      },
+    },
     "GET /event-types": {},
     "POST /event-types": { body: { name: "New type" } },
     "PUT /event-types/:id": { id: records.eventType.id, body: { name: "Changed" } },
@@ -415,6 +417,7 @@ describe("business routes", () => {
       ["POST /event-bookings", { serviceProviderIds: [badId] }, "serviceProviderIds[0]"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
       ["PUT /default-booking-configurations/:id", { eventTypeId: badId }, "eventTypeId"],
+      ["PATCH /event-statuses", { update: [{ id: badId, enabled: true }] }, "eventStatusId"],
       ["POST /files", { eventBookingId: badId }, "eventBookingId"],
       ["POST /followups", { eventBookingId: badId }, "eventBookingId"],
       ["POST /followups", { ...serviceFollowup, serviceProviderId: badId }, "serviceProviderId"],

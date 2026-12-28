@@ -1,40 +1,10 @@
 import { HttpError } from "../auth/http-error.js";
-import {
-  assertNoControlCharacters,
-  createCrudValidators,
-  ensureObject,
-  ensureRequiredString,
-} from "../lib/crud-validation.js";
+import { createCrudValidators, ensureBoolean, ensureObject } from "../lib/crud-validation.js";
+import { parseDisplayName } from "../lib/display-name.js";
 import { parseCreatedAtCursor, type CreatedAtCursor } from "../lib/listing.js";
 import type { ServiceCategoryPayload, ServiceCategoryUpdate } from "./service-category.service.js";
 
-const maxNameLength = 80;
-
-// Makes names that look the same the same text. Zero-width joiners stay, because Indic text needs them.
-const normalizeName = (name: string): string => name.replace(/[\u200B\uFEFF]/g, "").normalize("NFC");
-
-const parseName = (value: unknown): string => {
-  const name = ensureRequiredString(
-    typeof value === "string" ? normalizeName(value) : value,
-    "Service category name",
-  );
-
-  if (name.length > maxNameLength) {
-    throw new HttpError(400, `Service category name must be ${maxNameLength} characters or fewer.`);
-  }
-
-  assertNoControlCharacters(name, "Service category name");
-
-  return name;
-};
-
-const parseEnabled = (value: unknown): boolean => {
-  if (typeof value !== "boolean") {
-    throw new HttpError(400, "enabled must be a boolean.");
-  }
-
-  return value;
-};
+const parseName = (value: unknown): string => parseDisplayName(value, "Service category name");
 
 const serviceCategoryValidators = createCrudValidators<ServiceCategoryPayload, CreatedAtCursor>({
   idFieldName: "serviceCategoryId",
@@ -55,6 +25,6 @@ export const parseUpdateServiceCategoryInput = (value: unknown): ServiceCategory
 
   return {
     ...(name === undefined ? {} : { name: parseName(name) }),
-    ...(enabled === undefined ? {} : { enabled: parseEnabled(enabled) }),
+    ...(enabled === undefined ? {} : { enabled: ensureBoolean(enabled, "enabled") }),
   };
 };

@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `41` protected business routes.
+Vedika exposes `56` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `39` protected business routes.
 
 ## Shared Conventions
 
@@ -674,91 +674,78 @@ Lists enabled and disabled event statuses using cursor pagination.
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
 
-### POST /event-statuses
+### PATCH /event-statuses
 
-Creates an enabled event status of type `PURSUIT`.
+Adds, renames, enables and disables event statuses. Every change in the request is saved, or none is. An event status can't be deleted, and its type can't change.
 
 - Auth: bearer access token required
 - Request body:
 
 ```json
 {
-  "name": "Follow-up"
+  "add": [
+    {
+      "type": "PURSUIT",
+      "name": "Follow-up",
+      "enabled": true
+    }
+  ],
+  "update": [
+    {
+      "id": "uuid",
+      "name": "Date booked",
+      "enabled": false
+    }
+  ]
 }
 ```
 
-- Success `201`:
+- `add` and `update` may each be empty or left out, but one of them needs an item. Together they hold at most 100.
+- In `add`, `enabled` is optional and defaults to `true`.
+- In `update`, send `name`, `enabled` or both. A field that is left out keeps its value.
+- Names are checked against the result of the whole request, so two statuses can swap names.
+- Success `200`: every event status, without pagination, sorted by type in the order of `EventStatusType`, then oldest first. Added statuses keep the order in which they were sent.
 
 ```json
 {
-  "eventStatus": {
-    "id": "uuid",
-    "name": "Follow-up",
-    "type": "PURSUIT",
-    "enabled": true,
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:00:00.000Z"
-  }
+  "eventStatuses": [
+    {
+      "id": "uuid",
+      "name": "Follow-up",
+      "type": "PURSUIT",
+      "enabled": true,
+      "createdAt": "2026-04-12T10:05:00.000Z",
+      "updatedAt": "2026-04-12T10:05:00.000Z"
+    },
+    {
+      "id": "uuid",
+      "name": "Date booked",
+      "type": "CONFIRMED",
+      "enabled": false,
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:05:00.000Z"
+    }
+  ]
 }
 ```
 
 - Common errors:
-  - `400` invalid or missing `name`
+  - `400` with `At least one change must be provided.` or `At most 100 changes can be saved at once.`
+  - `400` with `add must be an array.` or `add[0] must be an object.`, and the same for `update`
+  - `400` with `type must be one of PURSUIT, CONFIRMED, CLOSED, CANCELLED, CLOSED_LOST.`
+  - `400` with `Event status name must be a string.`
+  - `400` with `Event status name is required.` or `Event status name must be 80 characters or fewer.`
+  - `400` with `Event status name must not contain control characters.`
+  - `400` with `enabled must be a boolean.`
+  - `400` with `At least one of name or enabled must be provided.`
+  - `400` with `An event status can't change its type.` when an item in `update` has a `type`
+  - `400` with `Each event status can be changed only once.`
+  - `400` with a message naming `eventStatusId` when an `id` in `update` is missing, blank or contains control characters
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `409` with `An event status with that name already exists.` Names are unique within a type, ignoring capitals.
-
-### PUT /event-statuses/{id}
-
-Renames an event status, which keeps its type and stays enabled or disabled. This is a full update, so `name` is always required.
-
-- Auth: bearer access token required
-- Path params:
-  - `id: string`
-- Request body:
-
-```json
-{
-  "name": "Follow-up"
-}
-```
-
-- Success `200`:
-
-```json
-{
-  "eventStatus": {
-    "id": "uuid",
-    "name": "Follow-up",
-    "type": "PURSUIT",
-    "enabled": true,
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:05:00.000Z"
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid or missing `name`
-  - `400` with `eventStatusId must not contain control characters.`
-  - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
-  - `404` event status not found
-  - `409` with `An event status with that name already exists.` Names are unique within a type, ignoring capitals.
-
-### DELETE /event-statuses/{id}
-
-Deletes an event status by id.
-
-- Auth: bearer access token required
-- Path params:
-  - `id: string`
-- Success `204`: no response body
-- Common errors:
-  - `400` with `eventStatusId must not contain control characters.`
-  - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
-  - `404` event status not found
+  - `404` with `Event status not found.`
+  - `409` with a message such as `"Booked" already exists under Confirmed.` Names are unique within a type, counting disabled statuses. Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
+  - `409` with `Keep at least one Pursuit status enabled, so new events can be created.`
 
 ## Event Types
 

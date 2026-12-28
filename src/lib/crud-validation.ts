@@ -29,6 +29,14 @@ export const ensureRequiredString = (value: unknown, fieldName: string): string 
   return normalizedValue;
 };
 
+export const ensureBoolean = (value: unknown, fieldName: string): boolean => {
+  if (typeof value !== "boolean") {
+    throw new HttpError(400, `${fieldName} must be a boolean.`);
+  }
+
+  return value;
+};
+
 // PostgreSQL can't store a null character, and the others don't belong in a name or an id.
 export const assertNoControlCharacters = (value: string, fieldName: string): void => {
   if (/\p{Cc}/u.test(value)) {

@@ -113,8 +113,7 @@ const dropExpiredLoginFailures = (now: number): void => {
   }
 };
 
-// Counts failed sign-ins and password changes per normalised phone number or email address, whatever network they
-// come from.
+// Counts failed sign-ins per normalised phone number or email address, whatever network they come from.
 export const loginFailures = {
   assertAllowed(identifier: string): void {
     dropExpiredLoginFailures(Date.now());

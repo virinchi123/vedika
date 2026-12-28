@@ -2,12 +2,11 @@ import type { Prisma, StaffRole } from "../generated/prisma/client.js";
 
 import { appConfig } from "../config/app.js";
 import { prisma } from "../lib/prisma.js";
-import { recordUserAudit } from "../user/user-audit.js";
-import { publicUserSelect, toAuditActor, toPublicUser, type PublicUserRecord } from "../user/user.service.js";
+import { publicUserSelect, toPublicUser, type PublicUserRecord } from "../user/user.service.js";
 import type { AuthenticatedRequestUser, PublicUser } from "./auth.types.js";
 import type { LoginIdentifier } from "./auth.validation.js";
 import { HttpError } from "./http-error.js";
-import { hashPassword, unmatchablePasswordHash, verifyPassword } from "./password.js";
+import { unmatchablePasswordHash, verifyPassword } from "./password.js";
 import { loginFailures } from "./rate-limit.js";
 import { generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
 
@@ -165,72 +164,6 @@ export const loginUser = async ({
   loginFailures.clear(failureKey);
 
   return buildAuthResponse({ ...session, user: toPublicUser(session.user) });
-};
-
-const incorrectCurrentPassword = (): HttpError => new HttpError(400, "Current password is incorrect.");
-
-// Follows loginUser: the order of the steps matters for the same reasons.
-export const changePassword = async (
-  user: AuthenticatedRequestUser,
-  { currentPassword, newPassword }: { currentPassword: string; newPassword: string },
-): Promise<void> => {
-  // The key that this user's sign-ins use, so both share one count.
-  const failureKey = user.phoneNumber ?? user.emailAddress ?? user.id;
-
-  loginFailures.assertAllowed(failureKey);
-
-  const credentials = await prisma.user.findUnique({
-    where: { id: user.id },
-    select: { passwordHash: true },
-  });
-
-  // The account was deleted after the access token was checked.
-  if (credentials === null) {
-    throw new HttpError(401, "Invalid or expired access token.");
-  }
-
-  loginFailures.assertAllowed(failureKey);
-  loginFailures.recordFailure(failureKey);
-
-  if (!(await verifyPassword(currentPassword, credentials.passwordHash))) {
-    throw incorrectCurrentPassword();
-  }
-
-  // Slow, so it runs before the transaction locks the user.
-  const passwordHash = await hashPassword(newPassword);
-
-  const isChanged = await prisma
-    .$transaction(async (transactionClient) => {
-      // Matches nothing if the password changed or the account was deleted during the check. It waits for a
-      // sign-in that is storing its session, so that the session is there to be deleted below.
-      const { count } = await transactionClient.user.updateMany({
-        where: { id: user.id, passwordHash: credentials.passwordHash },
-        data: { passwordHash },
-      });
-
-      if (count === 0) {
-        return false;
-      }
-
-      await transactionClient.session.deleteMany({ where: { userId: user.id, id: { not: user.sessionId } } });
-      await recordUserAudit(transactionClient, {
-        action: "PASSWORD_CHANGED",
-        actor: toAuditActor(user),
-        target: user,
-      });
-
-      return true;
-    })
-    .catch((error: unknown) => {
-      loginFailures.clear(failureKey);
-      throw error;
-    });
-
-  if (!isChanged) {
-    throw incorrectCurrentPassword();
-  }
-
-  loginFailures.clear(failureKey);
 };
 
 // Whitelisted means that a user has this number. There is no separate list.

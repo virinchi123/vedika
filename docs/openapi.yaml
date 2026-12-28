@@ -59,7 +59,7 @@ paths:
 
         A wrong password and an unknown account both return 401 with `Invalid sign-in details.`. After 10 failed
         sign-ins in 15 minutes for one phone number or email address, every attempt for it returns 429, even with the
-        right password. A successful sign-in clears the count. `POST /auth/change-password` shares it.
+        right password. A successful sign-in clears the count.
       requestBody:
         required: true
         content:
@@ -166,41 +166,6 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
-
-  /auth/change-password:
-    post:
-      tags: [Auth]
-      operationId: changePassword
-      summary: Change your own password
-      description: |
-        Every signed-in user can use it, whatever their roles. It ends the user's other sessions, keeps the one that
-        sent the request, and writes an audit record.
-
-        A wrong current password returns 400 with `Current password is incorrect.`, not 401. It counts as a failed
-        sign-in for the user's phone number, or for their email address if they have no phone number. After 10 failures
-        in 15 minutes, both this route and sign-in return 429, even with the right password. A successful change clears
-        the count.
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ChangePasswordRequest'
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContentResponse'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '413':
-          $ref: '#/components/responses/PayloadTooLargeResponse'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
-        '429':
-          $ref: '#/components/responses/TooManyRequestsResponse'
 
   /auth/me:
     get:
@@ -2520,20 +2485,6 @@ components:
         refreshToken:
           type: string
           minLength: 1
-
-    ChangePasswordRequest:
-      type: object
-      required: [currentPassword, newPassword]
-      properties:
-        currentPassword:
-          type: string
-          minLength: 1
-          description: It isn't trimmed.
-        newPassword:
-          type: string
-          minLength: 8
-          maxLength: 128
-          description: Needs a letter, a number and a special character. It isn't trimmed.
 
     AuthResponse:
       type: object

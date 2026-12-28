@@ -1560,7 +1560,7 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
 
 ### POST /event-bookings
 
-Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back.
+Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. A disabled event status can't be chosen.
 
 - Auth: bearer access token required
 - Request body:
@@ -1611,6 +1611,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, or missing required fields
+  - `400` with `This event status is disabled. Choose another.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced booking status, event status, event type, or service provider not found
@@ -1618,6 +1619,8 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 ### PUT /event-bookings/{id}
 
 Replaces an event booking. This is a full update, `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
+
+An event can't change to a disabled event status. An event whose own status is disabled keeps it when that status is sent again, and its other fields can still be changed.
 
 - Auth: bearer access token required
 - Path params:
@@ -1674,6 +1677,7 @@ Replaces an event booking. This is a full update, `serviceProviderIds` is requir
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found, or referenced related records not found
+  - `409` with `This event status is disabled. Choose another.`
 
 ### DELETE /event-bookings/{id}
 

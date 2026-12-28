@@ -8,6 +8,7 @@ import {
   api,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
 } from "./integration-test-utils.js";
 
 const eventBookingTableExists = await (async () => {
@@ -1136,6 +1137,25 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     assert.equal(response.body.error, "Event booking not found.");
   });
 
+  it("reports an unknown event booking before an unknown event status on update", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+
+    for (const [eventBookingId, error] of [
+      ["missing-event-booking", "Event booking not found."],
+      [id, "Event status not found."],
+    ] as const) {
+      const response = await api
+        .put(`/event-bookings/${eventBookingId}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildEventBookingPayload(references, { eventStatusId: "missing-event-status" }));
+
+      assert.equal(response.status, 404);
+      assert.equal(response.body.error, error);
+    }
+  });
+
   it("returns not found when update references a missing related record", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
@@ -1212,5 +1232,154 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
 
     assert.equal(response.status, 404);
     assert.equal(response.body.error, "Event booking not found.");
+  });
+});
+
+describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
+  const disabledStatusMessage = "This event status is disabled. Choose another.";
+  const lockStatuses = 'SELECT "id", "enabled" FROM "EventStatus"';
+
+  const createDisabledStatus = () =>
+    prisma.eventStatus.create({ data: { name: `Disabled ${crypto.randomUUID()}`, enabled: false } });
+
+  const createEvent = async (accessToken: string, payload: EventBookingPayloadOverrides) =>
+    api.post("/event-bookings").set("Authorization", `Bearer ${accessToken}`).send(payload);
+
+  const updateEvent = async (accessToken: string, id: string, payload: EventBookingPayloadOverrides) =>
+    api.put(`/event-bookings/${id}`).set("Authorization", `Bearer ${accessToken}`).send(payload);
+
+  const readEvent = (id: string) =>
+    prisma.eventBooking.findUniqueOrThrow({ where: { id }, include: { serviceProviders: true, services: true } });
+
+  const assertRefused = (response: Awaited<ReturnType<typeof updateEvent>>, status: number) => {
+    assert.equal(response.status, status, response.text);
+    assert.deepEqual(response.body, { error: disabledStatusMessage });
+  };
+
+  it("can't be given to a new event", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createDisabledStatus();
+
+    assertRefused(
+      await createEvent(accessToken, buildEventBookingPayload(references, { eventStatusId: disabled.id })),
+      400,
+    );
+    assert.equal(await prisma.eventBooking.count(), 0);
+  });
+
+  it("can't be given to an existing event, and nothing else in that request is saved", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createDisabledStatus();
+    const provider = await createServiceProviderRecord("Provider");
+    const { id } = await createEventBookingRecord(references);
+    const before = await readEvent(id);
+
+    const response = await updateEvent(
+      accessToken,
+      id,
+      buildEventBookingPayload(references, {
+        eventStatusId: disabled.id,
+        customerName: "Ananya Rao",
+        serviceProviderIds: [provider.id],
+      }),
+    );
+
+    assertRefused(response, 409);
+    assert.deepEqual(await readEvent(id), before);
+  });
+
+  it("stay on the events that have them, which can still be edited", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createDisabledStatus();
+    const { id } = await createEventBookingRecord(references, { eventStatusId: disabled.id });
+
+    const response = await updateEvent(
+      accessToken,
+      id,
+      buildEventBookingPayload(references, { eventStatusId: disabled.id, customerName: "Ananya Rao" }),
+    );
+
+    assert.equal(response.status, 200, response.text);
+    const { eventStatusId, customerName } = await readEvent(id);
+    assert.deepEqual({ eventStatusId, customerName }, { eventStatusId: disabled.id, customerName: "Ananya Rao" });
+  });
+
+  it("can be replaced with an enabled one", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createDisabledStatus();
+    const { id } = await createEventBookingRecord(references, { eventStatusId: disabled.id });
+
+    const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal((await readEvent(id)).eventStatusId, references.eventStatus.id);
+  });
+
+  it("can't be chosen while someone else is disabling them", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+
+    for (const [send, refusedStatus] of [
+      [(payload: EventBookingPayloadOverrides) => updateEvent(accessToken, id, payload), 409],
+      [(payload: EventBookingPayloadOverrides) => createEvent(accessToken, payload), 400],
+    ] as const) {
+      const { eventStatus } = await createReferences();
+      let pending: ReturnType<typeof updateEvent> | undefined;
+
+      await prisma.$transaction(async (transactionClient) => {
+        await transactionClient.eventStatus.update({ where: { id: eventStatus.id }, data: { enabled: false } });
+        pending = send(buildEventBookingPayload(references, { eventStatusId: eventStatus.id }));
+        await waitForBlockedStatement(lockStatuses);
+      });
+
+      assertRefused(await pending!, refusedStatus);
+      assert.equal(await prisma.eventBooking.count({ where: { eventStatusId: eventStatus.id } }), 0);
+    }
+  });
+
+  it("can't be put back by a request that started before the event left them", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createDisabledStatus();
+    const { id } = await createEventBookingRecord(references, { eventStatusId: disabled.id });
+    let pending: ReturnType<typeof updateEvent> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.eventBooking.update({
+        where: { id },
+        data: { eventStatusId: references.eventStatus.id },
+      });
+      pending = updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId: disabled.id }));
+      await waitForBlockedStatement('SELECT 1 FROM "EventBooking"');
+    });
+
+    assertRefused(await pending!, 409);
+    assert.equal((await readEvent(id)).eventStatusId, references.eventStatus.id);
+  });
+
+  it("don't stop a follow-up from being added while the event's status changes", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { eventStatus: nextStatus } = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    let pending: ReturnType<typeof updateEvent> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.eventStatus.update({ where: { id: nextStatus.id }, data: { name: "Renamed" } });
+      pending = updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId: nextStatus.id }));
+      await waitForBlockedStatement(lockStatuses);
+      // Not part of this transaction: it would wait here if the update locked the event more strongly than needed.
+      await prisma.followup.create({
+        data: { type: "BOOKING", dueDate: new Date("2026-04-21T10:00:00.000Z"), eventBookingId: id },
+      });
+    });
+
+    const response = await pending!;
+    assert.equal(response.status, 200, response.text);
   });
 });

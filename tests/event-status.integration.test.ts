@@ -590,22 +590,41 @@ describe("event status changes at the same time", () => {
   const renameBAndDisableA = { update: [{ id: "b", name: "Renamed" }, { id: "a", enabled: false }] };
   const statusesAfterSave = ["PURSUIT Enquiry", "CONFIRMED Renamed", "CONFIRMED A (disabled)"];
 
-  it("don't fail an event that moves between the statuses they change", async () => {
-    const accessToken = await authenticateAs("ADMIN");
-    const { id, event } = await createTwoStatusesAndEvent();
+  // Holds B until both requests wait. If they locked A and B in different orders, the first in the queue for B would
+  // then need A from the other one, which needs B: a deadlock.
+  for (const first of ["save", "event"] as const) {
+    it(`don't fail an event that moves between the statuses they change, when the ${first} comes first`, async () => {
+      const accessToken = await authenticateAs("ADMIN");
+      const { id, event } = await createTwoStatusesAndEvent();
+      const requests = {
+        save: { send: () => save(accessToken, renameBAndDisableA), blockedStatement: lockStatuses },
+        event: {
+          send: async () =>
+            api
+              .put(`/event-bookings/${id}`)
+              .set("Authorization", `Bearer ${accessToken}`)
+              .send({ ...event, eventStatusId: "b", serviceProviderIds: [] }),
+          blockedStatement: 'SELECT "id", "enabled" FROM "EventStatus"',
+        },
+      };
+      const responses: Partial<Record<keyof typeof requests, ReturnType<typeof save>>> = {};
 
-    const [saved, moved] = await Promise.all([
-      save(accessToken, renameBAndDisableA),
-      api
-        .put(`/event-bookings/${id}`)
-        .set("Authorization", `Bearer ${accessToken}`)
-        .send({ ...event, eventStatusId: "b", serviceProviderIds: [] }),
-    ]);
+      await prisma.$transaction(async (transactionClient) => {
+        await transactionClient.$queryRaw`SELECT 1 FROM "EventStatus" WHERE "id" = 'b' FOR NO KEY UPDATE`;
 
-    assertSaved(saved, statusesAfterSave);
-    assert.equal(moved.status, 200, moved.text);
-    assert.equal((await prisma.eventBooking.findUniqueOrThrow({ where: { id } })).eventStatusId, "b");
-  });
+        for (const name of [first, first === "save" ? "event" : "save"] as const) {
+          responses[name] = requests[name].send();
+          await waitForBlockedStatement(requests[name].blockedStatement);
+        }
+      });
+
+      const [saved, moved] = await Promise.all([responses.save!, responses.event!]);
+
+      assertSaved(saved, statusesAfterSave);
+      assert.equal(moved.status, 200, moved.text);
+      assert.equal((await prisma.eventBooking.findUniqueOrThrow({ where: { id } })).eventStatusId, "b");
+    });
+  }
 
   it("wait for a transaction that locks the same statuses in the order of their ids", async () => {
     const accessToken = await authenticateAs("ADMIN");

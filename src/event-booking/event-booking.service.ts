@@ -15,6 +15,7 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
+import { assertStatusChangeAllowed, assertStatusForNewEvent } from "./event-status-rules.js";
 
 const eventBookingSelect = {
   id: true,
@@ -107,7 +108,6 @@ export type ListEventBookingsInput = CursorPageParams<EventBookingListCursor> & 
 };
 export type ListEventBookingsResponse = CursorListResult<EventBookingResponse>;
 
-const eventStatusNotFoundError = () => new HttpError(404, "Event status not found.");
 const eventTypeNotFoundError = () => new HttpError(404, "Event type not found.");
 const serviceProviderNotFoundError = () => new HttpError(404, "Service provider not found.");
 const eventBookingNotFoundError = () => new HttpError(404, "Event booking not found.");
@@ -136,23 +136,11 @@ const serializeEventBookingDetail = (
   };
 };
 
-const assertEventStatusExists = async (eventStatusId: string): Promise<void> => {
-  const eventStatus = await prisma.eventStatus.findUnique({
-    where: {
-      id: eventStatusId,
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (eventStatus === null) {
-    throw eventStatusNotFoundError();
-  }
-};
-
-const assertEventTypeExists = async (eventTypeId: string): Promise<void> => {
-  const eventType = await prisma.eventType.findUnique({
+const assertEventTypeExists = async (
+  tx: Prisma.TransactionClient,
+  eventTypeId: string,
+): Promise<void> => {
+  const eventType = await tx.eventType.findUnique({
     where: {
       id: eventTypeId,
     },
@@ -166,12 +154,15 @@ const assertEventTypeExists = async (eventTypeId: string): Promise<void> => {
   }
 };
 
-const assertServiceProvidersExist = async (serviceProviderIds: string[]): Promise<void> => {
+const assertServiceProvidersExist = async (
+  tx: Prisma.TransactionClient,
+  serviceProviderIds: string[],
+): Promise<void> => {
   if (serviceProviderIds.length === 0) {
     return;
   }
 
-  const serviceProviders = await prisma.serviceProvider.findMany({
+  const serviceProviders = await tx.serviceProvider.findMany({
     where: {
       id: {
         in: serviceProviderIds,
@@ -187,28 +178,18 @@ const assertServiceProvidersExist = async (serviceProviderIds: string[]): Promis
   }
 };
 
-const assertReferencesExist = async (data: EventBookingPayload): Promise<void> => {
-  await assertEventStatusExists(data.eventStatusId);
-  await assertEventTypeExists(data.eventTypeId);
-  await assertServiceProvidersExist(data.serviceProviderIds);
+// The event status isn't checked here, because event-status-rules.ts does that.
+const assertReferencesExist = async (
+  tx: Prisma.TransactionClient,
+  data: EventBookingPayload,
+): Promise<void> => {
+  await assertEventTypeExists(tx, data.eventTypeId);
+  await assertServiceProvidersExist(tx, data.serviceProviderIds);
 };
 
 const findMissingReferenceError = async (
   data: EventBookingPayload,
 ): Promise<HttpError | null> => {
-  const eventStatus = await prisma.eventStatus.findUnique({
-    where: {
-      id: data.eventStatusId,
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (eventStatus === null) {
-    return eventStatusNotFoundError();
-  }
-
   const eventType = await prisma.eventType.findUnique({
     where: {
       id: data.eventTypeId,
@@ -412,11 +393,13 @@ export const getEventBookingById = async (
 export const createEventBooking = async (
   data: EventBookingPayload,
 ): Promise<EventBookingResponse> => {
-  await assertReferencesExist(data);
   const { serviceProviderIds, ...eventBookingData } = data;
 
   try {
     return await prisma.$transaction(async (tx) => {
+      await assertStatusForNewEvent(tx, data.eventStatusId);
+      await assertReferencesExist(tx, data);
+
       const eventBooking = await tx.eventBooking.create({
         data: {
           ...eventBookingData,
@@ -448,34 +431,39 @@ export const updateEventBooking = async (
   id: string,
   data: EventBookingPayload,
 ): Promise<EventBookingResponse> => {
-  const existingEventBooking = await prisma.eventBooking.findUnique({
-    where: {
-      id,
-    },
-    select: {
-      id: true,
-      serviceProviders: {
-        select: {
-          id: true,
-        },
-      },
-      services: {
-        select: {
-          serviceProviderId: true,
-        },
-      },
-    },
-  });
-
-  if (existingEventBooking === null) {
-    throw eventBookingNotFoundError();
-  }
-
-  await assertReferencesExist(data);
   const { serviceProviderIds, ...eventBookingData } = data;
 
   try {
     return await prisma.$transaction(async (tx) => {
+      // Later changes to this event wait, but payments and follow-ups for it can still be added.
+      await tx.$queryRaw`SELECT 1 FROM "EventBooking" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+
+      const existingEventBooking = await tx.eventBooking.findUnique({
+        where: {
+          id,
+        },
+        select: {
+          eventStatusId: true,
+          serviceProviders: {
+            select: {
+              id: true,
+            },
+          },
+          services: {
+            select: {
+              serviceProviderId: true,
+            },
+          },
+        },
+      });
+
+      if (existingEventBooking === null) {
+        throw eventBookingNotFoundError();
+      }
+
+      await assertStatusChangeAllowed(tx, existingEventBooking.eventStatusId, data.eventStatusId);
+      await assertReferencesExist(tx, data);
+
       const updatedEventBooking = await tx.eventBooking.update({
         where: {
           id,
@@ -514,7 +502,8 @@ export const updateEventBooking = async (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2025"
     ) {
-      throw eventBookingNotFoundError();
+      // The event is locked, so only a service provider can have disappeared.
+      throw serviceProviderNotFoundError();
     }
 
     if (isForeignKeyError(error)) {

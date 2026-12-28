@@ -1401,6 +1401,8 @@ paths:
 
         `serviceProviderIds` can be supplied on create. Each selected provider is linked to the booking and
         automatically synced to a backing `Service` row. The response does not currently return provider ids.
+
+        A disabled event status can't be chosen: the answer is 400.
       security:
         - bearerAuth: []
       requestBody:
@@ -1468,6 +1470,9 @@ paths:
         The response still does not echo provider ids back. The final provider selection is also synced to backing
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
+
+        An event can't change to a disabled event status. An event whose own status is disabled keeps it when that
+        status is sent again, and its other fields can still be changed.
       security:
         - bearerAuth: []
       parameters:
@@ -1493,6 +1498,14 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The event status is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This event status is disabled. Choose another.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':

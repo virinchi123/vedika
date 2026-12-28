@@ -84,6 +84,37 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
+  /auth/device-phone-whitelist:
+    post:
+      tags: [Auth]
+      operationId: checkDevicePhoneWhitelist
+      summary: Check whether a phone number is whitelisted
+      description: |
+        Whitelisted means that a user has this number. The number is neither stored nor logged.
+
+        One network address can send 10 requests a minute, counted separately from sign-ins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevicePhoneWhitelistRequest'
+      responses:
+        '200':
+          description: Whether the number is whitelisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevicePhoneWhitelistResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsResponse'
+
   /auth/refresh:
     post:
       tags: [Auth]
@@ -2415,6 +2446,24 @@ components:
           nullable: true
           maxLength: 120
           description: Control characters return 400.
+
+    DevicePhoneWhitelistRequest:
+      type: object
+      required: [phoneNumber]
+      properties:
+        phoneNumber:
+          type: string
+          description: |
+            Spaces, `+91` and a leading `0` are allowed. Text that isn't an Indian mobile number returns
+            `whitelisted: false`.
+          example: '+91 98765 43210'
+
+    DevicePhoneWhitelistResponse:
+      type: object
+      required: [whitelisted]
+      properties:
+        whitelisted:
+          type: boolean
 
     AuthRefreshRequest:
       type: object

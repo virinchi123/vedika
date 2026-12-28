@@ -87,6 +87,7 @@ yarn typecheck
 The API uses short-lived bearer access tokens and opaque rotating refresh tokens.
 
 - `POST /auth/login` with `{ phoneNumber, password, deviceName? }` or `{ emailAddress, password, deviceName? }`
+- `POST /auth/device-phone-whitelist` with `{ phoneNumber }`
 - `POST /auth/refresh` with `{ refreshToken, deviceName? }`
 - `POST /auth/logout` with `{ refreshToken }`
 - `GET /auth/me` with `Authorization: Bearer <accessToken>`
@@ -97,6 +98,8 @@ Password guessing is limited in two ways, both answered with `429`:
 
 - 10 sign-in requests a minute from one network address. All IPv6 addresses in one `/64` network count as one, because one caller usually controls all of them. `/auth/refresh` has its own count of 10. `AUTH_RATE_LIMIT_WINDOW_MS` and `AUTH_RATE_LIMIT_MAX_REQUESTS` change this limit.
 - 10 failed sign-ins in 15 minutes for one phone number or email address, from any address and whether or not the account exists. A successful sign-in clears the count. Sessions that are already open keep working.
+
+`/auth/device-phone-whitelist` allows 10 requests a minute from one network address, counted on its own. Those variables don't change it.
 
 These counts are held in memory. They reset when the server restarts, and they assume one running instance, which is today's production setting. With more instances, each would count separately.
 

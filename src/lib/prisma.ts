@@ -15,6 +15,8 @@ export const prisma: PrismaClient =
   new PrismaClient({
     adapter: new PrismaPg({
       connectionString: databaseConfig.connectionUrl,
+      // Also limits the wait for a free connection when all are busy. The default is to wait forever.
+      connectionTimeoutMillis: 10_000,
     }),
     // Production errors are logged by sanitized application boundaries. Prisma's
     // raw error renderer can include query arguments and object-derived values.

@@ -3,6 +3,7 @@ import { runtimeConfig } from "./env.js";
 export const appConfig = {
   nodeEnv: runtimeConfig.nodeEnv as string,
   port: runtimeConfig.app.port,
+  trustProxyHops: runtimeConfig.app.trustProxyHops,
   jwtSecret: runtimeConfig.auth.jwtSecret,
   accessTokenTtlMinutes: runtimeConfig.auth.accessTokenTtlMinutes,
   refreshTokenTtlDays: runtimeConfig.auth.refreshTokenTtlDays,

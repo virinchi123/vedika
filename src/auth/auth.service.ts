@@ -1,29 +1,14 @@
-import { Prisma } from "../generated/prisma/client.js";
+import type { Prisma, StaffRole } from "../generated/prisma/client.js";
 
 import { appConfig } from "../config/app.js";
-import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { publicUserSelect, toPublicUser, type PublicUserRecord } from "../user/user.service.js";
 import type { AuthenticatedRequestUser, PublicUser } from "./auth.types.js";
+import type { LoginIdentifier } from "./auth.validation.js";
 import { HttpError } from "./http-error.js";
-import { hashPassword, verifyPassword } from "./password.js";
+import { unmatchablePasswordHash, verifyPassword } from "./password.js";
+import { loginFailures } from "./rate-limit.js";
 import { generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
-
-const publicUserSelect = {
-  id: true,
-  emailAddress: true,
-  phoneNumber: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.UserSelect;
-
-const loginUserSelect = {
-  ...publicUserSelect,
-  passwordHash: true,
-} satisfies Prisma.UserSelect;
-
-type LoginUser = Prisma.UserGetPayload<{
-  select: typeof loginUserSelect;
-}>;
 
 type AuthResponse = {
   accessToken: string;
@@ -38,24 +23,18 @@ type SessionRecord = {
   userId: string;
   expiresAt: Date;
   revokedAt: Date | null;
-  user: PublicUser;
+  // Prisma's types say this is never null. It is when the user is deleted during the load, because
+  // Prisma reads the session and its user in separate queries.
+  user: PublicUserRecord | null;
 };
+
+type ActiveSession = SessionRecord & { user: PublicUserRecord };
 
 const accessTokenTtlMs = appConfig.accessTokenTtlMinutes * 60 * 1000;
 const refreshTokenTtlMs = appConfig.refreshTokenTtlDays * 24 * 60 * 60 * 1000;
 
 const buildRefreshTokenExpiry = (): Date => {
   return new Date(Date.now() + refreshTokenTtlMs);
-};
-
-const toPublicUser = (user: LoginUser | PublicUser): PublicUser => {
-  return {
-    id: user.id,
-    emailAddress: user.emailAddress,
-    phoneNumber: user.phoneNumber,
-    createdAt: user.createdAt,
-    updatedAt: user.updatedAt,
-  };
 };
 
 const issueSessionForUser = async (
@@ -66,6 +45,7 @@ const issueSessionForUser = async (
   sessionId: string;
   refreshToken: string;
   refreshTokenExpiresAt: Date;
+  user: PublicUserRecord;
 }> => {
   const refreshToken = generateRefreshToken();
   const refreshTokenExpiresAt = buildRefreshTokenExpiry();
@@ -79,6 +59,9 @@ const issueSessionForUser = async (
     select: {
       id: true,
       expiresAt: true,
+      user: {
+        select: publicUserSelect,
+      },
     },
   });
 
@@ -86,6 +69,7 @@ const issueSessionForUser = async (
     sessionId: session.id,
     refreshToken,
     refreshTokenExpiresAt: session.expiresAt,
+    user: session.user,
   };
 };
 
@@ -117,77 +101,69 @@ const buildAuthResponse = async ({
   };
 };
 
-const registerUserConflictMessages = {
-  emailAddress: "An account with that email already exists.",
-} as const;
-
-export const registerUser = async ({
-  emailAddress,
-  password,
-  deviceName,
-}: {
-  emailAddress: string;
-  password: string;
-  deviceName: string | null;
-}): Promise<AuthResponse> => {
-  const passwordHash = await hashPassword(password);
-
-  try {
-    const result = await prisma.$transaction(async (transactionClient) => {
-      const user = await transactionClient.user.create({
-        data: {
-          emailAddress,
-          passwordHash,
-        },
-        select: publicUserSelect,
-      });
-      const session = await issueSessionForUser(transactionClient, user.id, deviceName);
-
-      return {
-        user,
-        ...session,
-      };
-    });
-
-    return buildAuthResponse(result);
-  } catch (error) {
-    const conflictMessage = findUniqueConstraintMessage(error, registerUserConflictMessages);
-    if (conflictMessage !== null) {
-      throw new HttpError(409, conflictMessage);
-    }
-
-    throw error;
-  }
-};
+const invalidSignInDetails = (): HttpError => new HttpError(401, "Invalid sign-in details.");
 
 export const loginUser = async ({
-  emailAddress,
+  identifier,
   password,
   deviceName,
 }: {
-  emailAddress: string;
+  identifier: LoginIdentifier;
   password: string;
   deviceName: string | null;
 }): Promise<AuthResponse> => {
-  const user = await prisma.user.findUnique({
-    where: {
-      emailAddress,
+  const failureKey = "phoneNumber" in identifier ? identifier.phoneNumber : identifier.emailAddress;
+
+  // Once locked, there is no slow check to hide how long a query takes, so none runs.
+  loginFailures.assertAllowed(failureKey);
+
+  // Loads only what the check needs, so known and unknown accounts take the same queries.
+  const credentials = await prisma.user.findUnique({
+    where: identifier,
+    select: {
+      id: true,
+      passwordHash: true,
     },
-    select: loginUserSelect,
   });
 
-  if (!user || !(await verifyPassword(password, user.passwordHash))) {
-    throw new HttpError(401, "Invalid email or password.");
+  // Counted before the slow check, with nothing awaited in between, so simultaneous guesses can't
+  // slip past the limit. Counted after the query, so a database failure doesn't use up attempts.
+  loginFailures.assertAllowed(failureKey);
+  loginFailures.recordFailure(failureKey);
+
+  // Unknown accounts get the same work and the same answer as known ones.
+  const isPasswordCorrect = await verifyPassword(password, credentials?.passwordHash ?? unmatchablePasswordHash);
+
+  if (!credentials || !isPasswordCorrect) {
+    throw invalidSignInDetails();
   }
 
-  const session = await prisma.$transaction((transactionClient) => {
-    return issueSessionForUser(transactionClient, user.id, deviceName);
-  });
+  const session = await prisma
+    .$transaction(async (transactionClient) => {
+      // Refuses the sign-in if the password changed or the account was deleted during the check. The row
+      // lock makes a password change wait for this session, so that it can delete it.
+      const unchangedUsers = await transactionClient.$queryRaw<unknown[]>`
+        SELECT 1 FROM "User" WHERE id = ${credentials.id} AND "passwordHash" = ${credentials.passwordHash} FOR SHARE
+      `;
 
-  return buildAuthResponse({
-    user: toPublicUser(user),
-    ...session,
-  });
+      return unchangedUsers.length === 0
+        ? null
+        : issueSessionForUser(transactionClient, credentials.id, deviceName);
+    })
+    .catch((error: unknown) => {
+      // The password was right, so a database failure doesn't use up attempts.
+      loginFailures.clear(failureKey);
+      throw error;
+    });
+
+  // Still counted as a failure, like any other wrong password.
+  if (session === null) {
+    throw invalidSignInDetails();
+  }
+
+  loginFailures.clear(failureKey);
+
+  return buildAuthResponse({ ...session, user: toPublicUser(session.user) });
 };
 
 const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionRecord | null> => {
@@ -207,12 +183,12 @@ const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionR
   });
 };
 
-const assertSessionIsActive = (session: SessionRecord | null, invalidMessage: string): SessionRecord => {
-  if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+const assertSessionIsActive = (session: SessionRecord | null, invalidMessage: string): ActiveSession => {
+  if (!session?.user || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
     throw new HttpError(401, invalidMessage);
   }
 
-  return session;
+  return { ...session, user: session.user };
 };
 
 export const refreshAuthSession = async ({
@@ -222,29 +198,34 @@ export const refreshAuthSession = async ({
   refreshToken: string;
   deviceName: string | null;
 }): Promise<AuthResponse> => {
-  const session = assertSessionIsActive(await loadSessionByRefreshToken(refreshToken), "Invalid refresh token.");
+  const invalidMessage = "Invalid refresh token.";
+  const session = assertSessionIsActive(await loadSessionByRefreshToken(refreshToken), invalidMessage);
   const nextRefreshToken = generateRefreshToken();
   const refreshTokenExpiresAt = buildRefreshTokenExpiry();
 
-  const updatedSession = await prisma.session.update({
+  // Matches nothing if another refresh, a sign-out or a deletion got there first.
+  const { count } = await prisma.session.updateMany({
     where: {
       id: session.id,
+      refreshTokenHash: hashRefreshToken(refreshToken),
+      revokedAt: null,
     },
     data: {
       refreshTokenHash: hashRefreshToken(nextRefreshToken),
       deviceName: deviceName ?? undefined,
       expiresAt: refreshTokenExpiresAt,
     },
-    select: {
-      expiresAt: true,
-    },
   });
 
+  if (count === 0) {
+    throw new HttpError(401, invalidMessage);
+  }
+
   return buildAuthResponse({
-    user: session.user,
+    user: toPublicUser(session.user),
     sessionId: session.id,
     refreshToken: nextRefreshToken,
-    refreshTokenExpiresAt: updatedSession.expiresAt,
+    refreshTokenExpiresAt,
   });
 };
 
@@ -260,6 +241,54 @@ export const revokeAuthSession = async (refreshToken: string): Promise<void> => 
   });
 };
 
+type SessionRow = {
+  id: string;
+  userId: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  name: string | null;
+  emailAddress: string | null;
+  phoneNumber: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  staffRoles: StaffRole[];
+  vendorAssignmentIds: string[];
+};
+
+// One statement, so it sees the session, the user and their roles at one moment. Prisma would read them in
+// separate queries, and a user deleted in between would look like one without roles.
+const loadSessionById = async (sessionId: string): Promise<SessionRecord | null> => {
+  const [row] = await prisma.$queryRaw<SessionRow[]>`
+    SELECT
+      s.id, s."userId", s."expiresAt", s."revokedAt",
+      u.name, u."emailAddress", u."phoneNumber", u."createdAt", u."updatedAt",
+      ARRAY(SELECT r.role::text FROM "UserRole" r WHERE r."userId" = u.id) AS "staffRoles",
+      ARRAY(SELECT v.id FROM "VendorAssignment" v WHERE v."userId" = u.id LIMIT 1) AS "vendorAssignmentIds"
+    FROM "Session" s
+    JOIN "User" u ON u.id = s."userId"
+    WHERE s.id = ${sessionId}
+  `;
+
+  if (row === undefined) {
+    return null;
+  }
+
+  const { id, userId, expiresAt, revokedAt, staffRoles, vendorAssignmentIds, ...user } = row;
+
+  return {
+    id,
+    userId,
+    expiresAt,
+    revokedAt,
+    user: {
+      ...user,
+      id: userId,
+      roles: staffRoles.map((role) => ({ role })),
+      vendorAssignments: vendorAssignmentIds.map((assignmentId) => ({ id: assignmentId })),
+    },
+  };
+};
+
 export const getAuthenticatedUser = async ({
   sessionId,
   userId,
@@ -267,37 +296,27 @@ export const getAuthenticatedUser = async ({
   sessionId: string;
   userId: string;
 }): Promise<AuthenticatedRequestUser> => {
-  const session = await prisma.session.findUnique({
-    where: {
-      id: sessionId,
-    },
-    select: {
-      id: true,
-      userId: true,
-      expiresAt: true,
-      revokedAt: true,
-      user: {
-        select: publicUserSelect,
-      },
-    },
-  });
-
-  const activeSession = assertSessionIsActive(session, "Invalid or expired access token.");
+  const activeSession = assertSessionIsActive(
+    await loadSessionById(sessionId),
+    "Invalid or expired access token.",
+  );
 
   if (activeSession.userId !== userId) {
     throw new HttpError(401, "Invalid or expired access token.");
   }
 
   return {
-    ...activeSession.user,
+    ...toPublicUser(activeSession.user),
     sessionId: activeSession.id,
   };
 };
 
 export const serializeUser = (user: PublicUser): PublicUser => ({
   id: user.id,
+  name: user.name,
   emailAddress: user.emailAddress,
   phoneNumber: user.phoneNumber,
+  roles: user.roles,
   createdAt: user.createdAt,
   updatedAt: user.updatedAt,
 });

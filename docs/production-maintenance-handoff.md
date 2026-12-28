@@ -102,6 +102,24 @@ The active revision was verified with:
 - Eventarc audience and service-account email supplied as ordinary environment
   variables
 
+`TRUST_PROXY_HOPS` isn't set. Its production default of `1` assumes this setup:
+clients call the `run.app` URL directly, and Google's front end adds the
+caller's address as the last `X-Forwarded-For` entry. Change it if a load
+balancer or another proxy is put in front of the service.
+
+To confirm this on the live service, send 11 empty sign-in requests within a
+minute, each with a made-up address. The first 10 print `400` and the last
+prints `429`. If the last also prints `400`, the made-up address was believed.
+
+```bash
+for i in $(seq 1 11); do
+  curl --silent --output /dev/null --write-out '%{http_code}\n' \
+    --header "X-Forwarded-For: 198.51.100.$i" \
+    --header 'Content-Type: application/json' --data '{}' \
+    https://vedika-xrqo2njjla-uc.a.run.app/auth/login
+done
+```
+
 There are two scaling layers in the live service:
 
 - the service-level maximum currently reports `20`
@@ -110,7 +128,8 @@ There are two scaling layers in the live service:
 With one active revision, the revision limit is the effective cap. This mismatch
 is easy to misread and could matter during traffic splits. Reconcile it
 deliberately if the intended cost/concurrency policy is a strict service-wide
-maximum of one instance.
+maximum of one instance. The limits on password guessing are counted in each
+instance's memory, so they also rely on there being only one.
 
 Minimum instances is zero, so cold starts are expected. Recent Eventarc request
 latency was below two seconds, but that is an observation rather than a
@@ -348,9 +367,11 @@ gcloud run services describe vedika \
   --region=us-central1
 ```
 
-Call `/health` on the candidate-tag URL. When possible, also perform an
-authenticated, read-only application request that reaches PostgreSQL; `/health`
-only proves the process is serving HTTP.
+Call `/health` on the candidate-tag URL. It only proves the process is serving
+HTTP, so when possible also perform an authenticated, read-only application
+request that reaches PostgreSQL. If the release has migrations,
+[run them](#database-migrations), and the [first Admin](#first-admin) job if
+needed, before trying that request. Use an account that has a role.
 
 ## Database migrations
 
@@ -417,7 +438,136 @@ The job needs the same Direct VPC path as the API. If it reports
 - PostgreSQL permits the `10.10.0.0/26` Cloud Run subnet for the application
   database and role
 
+## First Admin
+
+Public registration is closed and only an Admin can add users, so a command
+creates the first Admin. The release that introduces roles needs this order:
+
+1. Run the migrations with the job above.
+2. Run this command.
+3. Have the Admin sign in through the candidate address and assign a role to
+   everyone who needs access.
+4. Promote the new revision.
+5. Once the new revision has all traffic, run the same job again. Only then
+   delete the job, its access and the secret.
+
+The second run is needed because the old revision can still store a session for a
+sign-in that checked the old password just before the first run changed it. The
+second run ends any such session.
+
+Existing accounts start without a role, and this command gives access to one
+account only. Everyone else is denied until an Admin assigns them a role. Don't
+promote a build that has no user and role management (Phases 1b to 1d): the
+Admin couldn't give anyone else access.
+
+The command takes this JSON. Replace every placeholder:
+
+```json
+{"name":"<full name>","phoneNumber":"<10-digit mobile number>","password":"<new password>","existingEmail":"<email address of their account>"}
+```
+
+- With `existingEmail`, that account becomes the Admin. It keeps its id and other
+  roles, gets this name, number and password, and is signed out everywhere.
+- Leave `existingEmail` out to create a new account.
+- Once an Admin exists, the command refuses anyone else. For an existing Admin,
+  found by `phoneNumber` or `existingEmail`, it resets the password and signs
+  them out everywhere. Their name and number stay as they were, even if the JSON
+  has different ones.
+
+Put the JSON in a temporary secret. The command below waits for input: paste the
+JSON, press Enter, then Ctrl-D. That keeps it out of the shell history. Never put
+it in a command argument, an ordinary environment variable or a file.
+
+```bash
+ADMIN_SECRET="vedika-bootstrap-admin"
+ADMIN_JOB="vedika-bootstrap-admin"
+
+gcloud secrets create "$ADMIN_SECRET" \
+  --project=vedika-494214 \
+  --replication-policy=automatic \
+  --data-file=-
+```
+
+Let the runtime service account read only this secret:
+
+```bash
+gcloud secrets add-iam-policy-binding "$ADMIN_SECRET" \
+  --project=vedika-494214 \
+  --member=serviceAccount:vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+```
+
+Run a one-off job from the candidate image, with the migration job's network
+settings:
+
+```bash
+gcloud run jobs deploy "$ADMIN_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account=vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION},BOOTSTRAP_ADMIN_JSON=${ADMIN_SECRET}:1" \
+  --command=node \
+  --args=dist/commands/bootstrap-admin.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute "$ADMIN_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1 \
+  --wait
+```
+
+The job's log shows only the Admin's user id or, if it failed, the reason:
+
+```bash
+gcloud logging read \
+  "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"${ADMIN_JOB}\"" \
+  --project=vedika-494214 \
+  --freshness=1h \
+  --limit=20
+```
+
+If it failed, the reason decides what to do:
+
+- If the message says to try again, run the same job again with the
+  `gcloud run jobs execute` command above.
+- If the JSON was wrong, delete the job, its access and the secret with the
+  commands below, then start over with a new secret.
+- Otherwise, fix what the message names, such as a migration that hasn't run or
+  a wrong database secret version, and run the job again with the same secret.
+  If one of the job's own settings was wrong, deploy the job again first.
+
+If it succeeded, keep them. Have the Admin assign the other roles through the
+candidate address, then [promote the new revision](#promote-and-verify).
+Once it has all traffic, run the job a second time with the same
+`gcloud run jobs execute` command and check its log again. It prints the same
+user id. This also signs the Admin out, so they should sign in after it.
+
+Then delete the job, its access and the secret:
+
+```bash
+gcloud run jobs delete "$ADMIN_JOB" \
+  --project=vedika-494214 \
+  --region=us-central1
+
+gcloud secrets remove-iam-policy-binding "$ADMIN_SECRET" \
+  --project=vedika-494214 \
+  --member=serviceAccount:vedika-runtime@vedika-494214.iam.gserviceaccount.com \
+  --role=roles/secretmanager.secretAccessor
+
+gcloud secrets delete "$ADMIN_SECRET" \
+  --project=vedika-494214
+```
+
 ## Promote and verify
+
+If this release introduces roles, first finish steps 1 to 3 under
+[First Admin](#first-admin). Otherwise everyone without a role is locked out.
 
 Promote only the explicit candidate revision:
 
@@ -427,6 +577,9 @@ gcloud run services update-traffic vedika \
   --region=us-central1 \
   --to-revisions="${NEW_REVISION}=100"
 ```
+
+If this release created the [first Admin](#first-admin), run that job again now,
+then delete the job, its access and the secret.
 
 Then verify:
 
@@ -447,7 +600,8 @@ gcloud run services logs read vedika \
 Release verification should include:
 
 - canonical `/health`
-- an authenticated read-only database-backed endpoint
+- an authenticated read-only database-backed endpoint, with an account that has a
+  role
 - no new 5xx spike
 - no database connection or Prisma initialization errors
 - Eventarc authentication still succeeds
@@ -455,6 +609,8 @@ Release verification should include:
 - the traffic map points only to the intended revision
 - the active revision still has pinned secret references and the intended VPC
   settings
+- the [11-request check](#current-cloud-run-shape) that sign-in limits count the
+  caller's real address
 
 Remove the candidate tag after the rollout:
 
@@ -466,6 +622,17 @@ gcloud run services update-traffic vedika \
 ```
 
 ## Application rollback
+
+**Don't roll back past the release that introduced roles if you can fix forward.**
+Revisions from before it reopen public registration and give every account full
+access. They also accept only an email address at sign-in, so anyone without one
+can't sign in, including an Admin created without `existingEmail`. The roles
+migration itself is compatible with them.
+
+If you must roll back that far, return to the new revision as soon as possible.
+Then review every account created in the meantime and, if the
+[first Admin](#first-admin) job still exists, run it again, for the same reason as
+its second run.
 
 Traffic rollback is immediate and does not rebuild:
 
@@ -704,8 +871,9 @@ Monitoring project separately and assign ownership.
 3. Check whether failures began with a deployment or secret change.
 4. Confirm the database VM is running.
 5. Confirm the active revision still has Direct VPC egress and pinned secrets.
-6. If a new revision caused the incident, route traffic to the recorded
-   previous revision.
+6. If a new revision caused the incident, read the warning under
+   [Application rollback](#application-rollback), then route traffic to the
+   recorded previous revision if rolling back is still the right choice.
 7. If a migration caused incompatibility, use its reviewed database recovery
    procedure.
 
@@ -734,8 +902,8 @@ Monitoring project separately and assign ownership.
 
 1. Keep traffic on the old revision.
 2. Inspect candidate revision logs.
-3. Confirm `Dockerfile`, `.gcloudignore`, `.yarn`, `dist`, Prisma schema, and
-   runtime Prisma configuration were included correctly.
+3. Confirm `Dockerfile`, `.gcloudignore`, `dist`, Prisma schema, and runtime
+   Prisma configuration were included correctly.
 4. Confirm the candidate has secret references and VPC configuration.
 5. Abandon the failed candidate; do not promote it.
 
@@ -756,7 +924,7 @@ The following failures already occurred:
 - The service retained an old base-image setting; `--clear-base-image` was
   required when moving to the checked-in Dockerfile.
 - An earlier `.gcloudignore` inherited `.gitignore` and excluded `.yarn`,
-  breaking the Docker build context.
+  breaking the Docker build context. The Dockerfile no longer copies `.yarn`.
 - A migration job was configured once with a plaintext database URL. Cloud
   Audit logs retain that value even after deleting the job. Always use
   `--set-secrets`.

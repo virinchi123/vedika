@@ -1499,14 +1499,14 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     );
     assert.equal(response.body.customerInteraction.ignored, undefined);
 
-    const storedCustomerInteraction = await prisma.customerInteraction.findUnique({
+    const storedCustomerInteraction = (await prisma.customerInteraction.findUnique({
       where: {
         id: existingCustomerInteraction.id,
       },
       select: {
         ignoredOn: true,
       },
-    });
+    }))!;
 
     assert.ok(storedCustomerInteraction?.ignoredOn !== null);
     assert.ok(storedCustomerInteraction.ignoredOn.getTime() >= minimumIgnoredOn);

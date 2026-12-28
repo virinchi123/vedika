@@ -4,9 +4,10 @@ import { HttpError } from "../auth/http-error.js";
 import {
   ensureObject,
   ensureRequiredString,
+  parseId,
+  parseOptionalId,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
-import { parseOptionalString } from "../auth/auth.validation.js";
 import type {
   ListPaymentsInput,
   PaymentListCursor,
@@ -73,10 +74,8 @@ const parsePaymentPayload = (value: unknown): PaymentPayload => {
     mode: parsePaymentMode(payload.mode),
     amount: parseAmount(payload.amount),
     date: parseDateOnly(payload.date, "date"),
-    serviceId: ensureRequiredString(payload.serviceId, "serviceId"),
-    paymentProofFileId: parseOptionalString(payload.paymentProofFileId, {
-      fieldName: "paymentProofFileId",
-    }),
+    serviceId: parseId(payload.serviceId, "serviceId"),
+    paymentProofFileId: parseOptionalId(payload.paymentProofFileId, "paymentProofFileId"),
   };
 };
 
@@ -85,7 +84,7 @@ const parsePaymentListCursor = (value: string): PaymentListCursor => {
 };
 
 export const parsePaymentId = (value: unknown): string => {
-  return ensureRequiredString(value, "paymentId");
+  return parseId(value, "paymentId");
 };
 
 export const parseCreatePaymentInput = parsePaymentPayload;
@@ -99,8 +98,6 @@ export const parseListPaymentsInput = (value: unknown): ListPaymentsInput => {
 
   return {
     ...pageParams,
-    serviceId: parseOptionalString(query.serviceId, {
-      fieldName: "serviceId",
-    }),
+    serviceId: parseOptionalId(query.serviceId, "serviceId"),
   };
 };

@@ -4,6 +4,8 @@ import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import {
   ensureObject,
   ensureRequiredString,
+  parseId,
+  parseOptionalId,
 } from "../lib/crud-validation.js";
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
 import type {
@@ -72,9 +74,7 @@ const parseEventBookingIds = (value: unknown): string[] => {
   return [
     ...new Set(
       value.map((item, index) => {
-        const eventBookingId = parseOptionalString(item, {
-          fieldName: `eventBookingIds[${index}]`,
-        });
+        const eventBookingId = parseOptionalId(item, `eventBookingIds[${index}]`);
 
         if (eventBookingId === null) {
           throw new HttpError(400, `eventBookingIds[${index}] is required.`);
@@ -311,9 +311,7 @@ export const parseListCustomerInteractionsInput = (
     parseCursor: parseCustomerInteractionListCursor,
   });
 
-  const eventBookingId = parseOptionalString(query.eventBookingId, {
-    fieldName: "eventBookingId",
-  });
+  const eventBookingId = parseOptionalId(query.eventBookingId, "eventBookingId");
   const fromDate = query.fromDate === undefined ? null : parseDateOnly(query.fromDate, "fromDate");
   const ignored = parseNullableBooleanQueryParam(query.ignored, "ignored");
   const toDate = query.toDate === undefined ? null : parseDateOnly(query.toDate, "toDate");
@@ -344,7 +342,7 @@ export const parseListCustomerInteractionsInput = (
 };
 
 export const parseCustomerInteractionId = (value: unknown): string => {
-  return ensureRequiredString(value, "customerInteractionId");
+  return parseId(value, "customerInteractionId");
 };
 
 export const parseCreateCustomerInteractionInput = (

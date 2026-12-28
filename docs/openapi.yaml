@@ -6,14 +6,22 @@ info:
     OpenAPI reference for the Vedika Express API.
 
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
-    opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations.
+    opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
+    that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`, and
+    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted.
+
+    Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
+    read them. Everyone else gets 403. Only Admins can use the /users, /service-categories
+    and /role-assignments routes.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
 tags:
   - name: Health
   - name: Auth
-  - name: Booking Statuses
+  - name: Users
+  - name: Service Categories
+  - name: Role Assignments
   - name: Event Statuses
   - name: Event Types
   - name: Service Providers
@@ -41,38 +49,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/Health'
 
-  /auth/register:
-    post:
-      tags: [Auth]
-      operationId: registerUser
-      summary: Register a user
-      description: Creates a new user account and immediately issues access and refresh tokens.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AuthCredentialsRequest'
-      responses:
-        '201':
-          description: User registered successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '409':
-          $ref: '#/components/responses/ConflictResponse'
-        '429':
-          $ref: '#/components/responses/TooManyRequestsResponse'
-
   /auth/login:
     post:
       tags: [Auth]
       operationId: loginUser
       summary: Log in
-      description: Authenticates an existing user and creates a new session.
+      description: |
+        Authenticates an existing user and creates a new session. Send exactly one of `phoneNumber` and `emailAddress`.
+
+        A wrong password and an unknown account both return 401 with `Invalid sign-in details.`. After 10 failed
+        sign-ins in 15 minutes for one phone number or email address, every attempt for it returns 429, even with the
+        right password. A successful sign-in clears the count.
       requestBody:
         required: true
         content:
@@ -90,6 +77,10 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
@@ -116,6 +107,10 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
         '429':
           $ref: '#/components/responses/TooManyRequestsResponse'
 
@@ -136,6 +131,10 @@ paths:
           $ref: '#/components/responses/NoContentResponse'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /auth/me:
     get:
@@ -155,33 +154,62 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
 
-  /booking-statuses:
+  /users:
     get:
-      tags: [Booking Statuses]
-      operationId: listBookingStatuses
-      summary: List booking statuses
-      description: Returns booking statuses in descending created-at order using cursor pagination.
+      tags: [Users]
+      operationId: listUsers
+      summary: List users
+      description: |
+        Returns users in descending created-at order using cursor pagination. Only an Admin can use it.
+
+        `search` can be combined with either `role` or `excludeRole`. Sending both `role` and `excludeRole` returns 400.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/LimitParam'
         - $ref: '#/components/parameters/CursorParam'
+        - name: search
+          in: query
+          description: |
+            Case-insensitive name substring. Its digits also match part of the mobile number. Leading zeros are dropped
+            first when there are more than 10 digits, then `91` when the text starts with `+91` or still has more than
+            10. When the text has only digits, spaces, `+`, `-`, `(` and `)`, one remaining digit is enough; any other
+            text needs at least 3. The country code alone, `+91` or a half-typed `+9`, matches no numbers. A blank value
+            is the same as none.
+          schema:
+            type: string
+        - name: role
+          in: query
+          description: |
+            Returns the people who hold this role, each once. VENDOR means at least one vendor category. NONE means no
+            role and no vendor category.
+          schema:
+            type: string
+            enum: [ADMIN, MANAGER, VENDOR, VIEWER, NONE]
+        - name: excludeRole
+          in: query
+          description: Leaves out the people who hold this role.
+          schema:
+            type: string
+            enum: [ADMIN, MANAGER, VIEWER]
       responses:
         '200':
-          description: Paginated booking statuses
+          description: Paginated users
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BookingStatusListEnvelope'
+                $ref: '#/components/schemas/UserListEnvelope'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
-      tags: [Booking Statuses]
-      operationId: createBookingStatus
-      summary: Create booking status
-      description: Creates a new booking status.
+      tags: [Users]
+      operationId: createUser
+      summary: Create user
+      description: Creates a user without a role. Only an Admin can use it. Writes an audit record.
       security:
         - bearerAuth: []
       requestBody:
@@ -189,27 +217,35 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/UserRequest'
       responses:
         '201':
-          description: Booking status created
+          description: User created
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BookingStatusEnvelope'
+                $ref: '#/components/schemas/UserEnvelope'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
-  /booking-statuses/{id}:
+  /users/{id}:
     delete:
-      tags: [Booking Statuses]
-      operationId: deleteBookingStatus
-      summary: Delete booking status
-      description: Deletes a booking status by id.
+      tags: [Users]
+      operationId: deleteUser
+      summary: Delete user
+      description: |
+        Permanently deletes a user with their sessions, roles and vendor assignments. Only an Admin can use it. Writes
+        an audit record. Service categories and business records stay as they are.
       security:
         - bearerAuth: []
       parameters:
@@ -217,8 +253,336 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: Admins can't delete their own account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: You can't delete your own account.
+
+  /service-categories:
+    get:
+      tags: [Service Categories]
+      operationId: listServiceCategories
+      summary: List service categories
+      description: |
+        Returns enabled and disabled service categories in descending created-at order using cursor pagination. Only an
+        Admin can use it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+      responses:
+        '200':
+          description: Paginated service categories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoryListEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Service Categories]
+      operationId: createServiceCategory
+      summary: Create service category
+      description: Creates an enabled service category. Only an Admin can use it.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryCreateRequest'
+      responses:
+        '201':
+          description: Service category created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoryEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /service-categories/{id}:
+    put:
+      tags: [Service Categories]
+      operationId: updateServiceCategory
+      summary: Update service category
+      description: |
+        Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required.
+        A field that is left out keeps its value. The category keeps its id and its vendor assignments. Only an Admin can use it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryUpdateRequest'
+      responses:
+        '200':
+          description: Service category updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoryEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /role-assignments:
+    get:
+      tags: [Role Assignments]
+      operationId: listRoleAssignments
+      summary: List role assignments
+      description: |
+        Returns the people in every role, sorted by name, without pagination. Only an Admin can use it.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every role assignment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignments'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+
+  /role-assignments/staff:
+    post:
+      tags: [Role Assignments]
+      operationId: assignStaffRole
+      summary: Assign staff role
+      description: |
+        Gives one staff role to several people, or to nobody if one of them no longer exists. People who already hold it
+        stay as they are. Only an Admin can use it. Writes an audit record for each new role.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StaffRoleAssignmentRequest'
+      responses:
+        '200':
+          description: Every role assignment, after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignments'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /role-assignments/staff/{role}/{userId}:
+    delete:
+      tags: [Role Assignments]
+      operationId: removeStaffRole
+      summary: Remove staff role
+      description: |
+        Removes one staff role from one person, and keeps the account and its other roles. Only an Admin can use it. Writes
+        an audit record.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: role
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [ADMIN, MANAGER, VIEWER]
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: This is the only Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: At least one Admin is required.
+
+  /role-assignments/vendors:
+    post:
+      tags: [Role Assignments]
+      operationId: assignVendors
+      summary: Assign vendors
+      description: |
+        Assigns pairs of a person and a service category, all or none. Pairs that already exist stay as they are. Only an
+        Admin can use it. Writes an audit record for each new pair.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VendorAssignmentsRequest'
+      responses:
+        '200':
+          description: Every role assignment, after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignments'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: A service category is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This service category is disabled. Choose another.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /role-assignments/vendors/{id}:
+    patch:
+      tags: [Role Assignments]
+      operationId: changeVendorCategory
+      summary: Change vendor category
+      description: |
+        Changes the service category of one vendor assignment, which keeps its id. Sending its current category changes
+        nothing, even if that category is disabled. Only an Admin can use it. Writes an audit record for the category
+        removed and one for the category added.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VendorCategoryRequest'
+      responses:
+        '200':
+          description: Every role assignment, after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignments'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The service category is disabled, or this person already has it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                disabled:
+                  value:
+                    error: This service category is disabled. Choose another.
+                alreadyAssigned:
+                  value:
+                    error: This user is already assigned to that service category.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    delete:
+      tags: [Role Assignments]
+      operationId: removeVendorAssignment
+      summary: Remove vendor assignment
+      description: |
+        Removes one vendor assignment. Removing someone's last one removes their Vendor role. Only an Admin can use it.
+        Writes an audit record.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -244,6 +608,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
       tags: [Event Statuses]
       operationId: createEventStatus
@@ -268,8 +634,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-statuses/{id}:
     put:
@@ -298,10 +670,16 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Event Statuses]
       operationId: deleteEventStatus
@@ -314,8 +692,12 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -341,6 +723,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
       tags: [Event Types]
       operationId: createEventType
@@ -369,8 +753,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-types/{id}:
     put:
@@ -399,10 +789,16 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Event Types]
       operationId: deleteEventType
@@ -415,8 +811,12 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -442,6 +842,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
       tags: [Service Providers]
       operationId: createServiceProvider
@@ -466,8 +868,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /service-providers/{id}:
     put:
@@ -496,10 +904,16 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Service Providers]
       operationId: deleteServiceProvider
@@ -512,8 +926,12 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
@@ -561,6 +979,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
   /call-records/sync:
     post:
       tags: [Call Records]
@@ -586,6 +1006,12 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
         '502':
           description: Firebase Storage could not be reached
           content:
@@ -620,10 +1046,16 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /call-records/{id}:
     get:
@@ -642,8 +1074,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CallRecordEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -688,6 +1124,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
 
   /payments:
     get:
@@ -717,6 +1155,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
       tags: [Payments]
       operationId: createPayment
@@ -741,8 +1181,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /payments/{id}:
     get:
@@ -761,8 +1207,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
     put:
@@ -791,8 +1241,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /services/{id}:
     get:
@@ -811,8 +1267,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ServiceEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
     patch:
@@ -845,8 +1305,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /default-booking-configurations:
     get:
@@ -873,6 +1339,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
 
   /default-booking-configurations/{id}:
     put:
@@ -904,10 +1372,16 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-bookings:
     get:
@@ -957,6 +1431,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
       tags: [Event Bookings]
       operationId: createEventBooking
@@ -985,8 +1461,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /event-bookings/{id}:
     get:
@@ -1008,8 +1490,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
     put:
@@ -1044,8 +1530,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Event Bookings]
       operationId: deleteEventBooking
@@ -1058,8 +1550,12 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -1119,6 +1615,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
     post:
@@ -1149,8 +1647,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /customer-interactions/{id}:
     get:
@@ -1169,8 +1673,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CustomerInteractionEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
     put:
@@ -1205,8 +1713,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
     delete:
       tags: [Customer Interactions]
       operationId: deleteCustomerInteraction
@@ -1219,8 +1733,12 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -1254,8 +1772,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /customer-interactions/{id}/ignore:
     patch:
@@ -1284,8 +1808,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /followups:
     get:
@@ -1332,6 +1862,8 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
     post:
       tags: [Followups]
       operationId: createFollowup
@@ -1360,8 +1892,14 @@ paths:
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /followups/{id}:
     get:
@@ -1380,8 +1918,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FollowupEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
     delete:
@@ -1396,8 +1938,12 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
@@ -1412,7 +1958,7 @@ components:
       name: id
       in: path
       required: true
-      description: Resource identifier.
+      description: Resource identifier. A blank value or control characters return 400.
       schema:
         type: string
         minLength: 1
@@ -1446,6 +1992,14 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    ForbiddenResponse:
+      description: The signed-in user's roles don't allow this action. Returned before the request is validated or any record is looked up, except that a body that can't be read returns 400, 413 or 415 first. It returns 400 when it is incomplete, can't be decompressed or isn't valid JSON, 413 when it is over the size limit and 415 when its charset or content encoding is unsupported.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: You are not authorized to perform this action.
     NotFoundResponse:
       description: Requested resource or related resource was not found
       content:
@@ -1458,6 +2012,27 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PayloadTooLargeResponse:
+      description: The request body is larger than 100 KB. Returned before authentication and any other check.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Request body is too large.
+    UnsupportedMediaTypeResponse:
+      description: The request body uses an unsupported charset or content encoding. Returned before authentication and any other check.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            charset:
+              value:
+                error: Request body must use a supported charset, such as UTF-8.
+            contentEncoding:
+              value:
+                error: Request body must use a supported content encoding.
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -1526,16 +2101,26 @@ components:
 
     User:
       type: object
-      required: [id, emailAddress, phoneNumber, createdAt, updatedAt]
+      required: [id, name, emailAddress, phoneNumber, roles, createdAt, updatedAt]
       properties:
         id:
           type: string
+        name:
+          type: string
+          nullable: true
         emailAddress:
           type: string
           format: email
+          nullable: true
         phoneNumber:
           type: string
           nullable: true
+        roles:
+          type: array
+          description: Empty when the user has no role. VENDOR is present when the user has a vendor category.
+          items:
+            type: string
+            enum: [ADMIN, MANAGER, VENDOR, VIEWER]
         createdAt:
           type: string
           format: date-time
@@ -1550,13 +2135,235 @@ components:
         user:
           $ref: '#/components/schemas/User'
 
-    AuthCredentialsRequest:
+    UserListEnvelope:
       type: object
-      required: [emailAddress, password]
+      required: [users, total, pageInfo]
       properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        total:
+          type: integer
+          minimum: 0
+          description: Everyone who matches `search`, `role` and `excludeRole`, on every page.
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+
+    UserRequest:
+      type: object
+      required: [name, phoneNumber, password]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed. Control characters return 400.
+        phoneNumber:
+          type: string
+          description: An Indian mobile number. Spaces, `+91` and a leading `0` are allowed. Stored as 10 digits.
+          example: '9876543210'
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Needs a letter, a number and a special character. It isn't trimmed.
+
+    ServiceCategory:
+      type: object
+      required: [id, name, enabled, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ServiceCategoryEnvelope:
+      type: object
+      required: [serviceCategory]
+      properties:
+        serviceCategory:
+          $ref: '#/components/schemas/ServiceCategory'
+
+    ServiceCategoryListEnvelope:
+      type: object
+      required: [serviceCategories, pageInfo]
+      properties:
+        serviceCategories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceCategory'
+        pageInfo:
+          $ref: '#/components/schemas/PageInfo'
+
+    ServiceCategoryCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
+
+    ServiceCategoryUpdateRequest:
+      type: object
+      minProperties: 1
+      description: Needs `name`, `enabled` or both. Neither can be null.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
+        enabled:
+          type: boolean
+
+    UserSummary:
+      type: object
+      required: [id, name, phoneNumber, emailAddress]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          nullable: true
+        phoneNumber:
+          type: string
+          nullable: true
         emailAddress:
           type: string
           format: email
+          nullable: true
+
+    VendorAssignment:
+      type: object
+      required: [id, user, serviceCategory]
+      properties:
+        id:
+          type: string
+        user:
+          $ref: '#/components/schemas/UserSummary'
+        serviceCategory:
+          type: object
+          required: [id, name, enabled]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            enabled:
+              type: boolean
+              description: False when the category was disabled after it was assigned.
+
+    StaffRoleGroup:
+      type: object
+      required: [role, userCount, users]
+      properties:
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, VIEWER]
+        userCount:
+          type: integer
+          minimum: 0
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserSummary'
+
+    VendorRoleGroup:
+      type: object
+      required: [role, userCount, assignments]
+      properties:
+        role:
+          type: string
+          enum: [VENDOR]
+        userCount:
+          type: integer
+          minimum: 0
+          description: Counts people, so someone with several categories counts once.
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/VendorAssignment'
+
+    RoleAssignments:
+      type: object
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          description: Always ADMIN, MANAGER, VENDOR and VIEWER, in this order.
+          minItems: 4
+          maxItems: 4
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/StaffRoleGroup'
+              - $ref: '#/components/schemas/VendorRoleGroup'
+
+    StaffRoleAssignmentRequest:
+      type: object
+      required: [role, userIds]
+      properties:
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, VIEWER]
+        userIds:
+          type: array
+          description: A repeated id counts as one person.
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+
+    VendorAssignmentsRequest:
+      type: object
+      required: [assignments]
+      properties:
+        assignments:
+          type: array
+          description: A repeated pair counts as one.
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [userId, serviceCategoryId]
+            properties:
+              userId:
+                type: string
+              serviceCategoryId:
+                type: string
+
+    VendorCategoryRequest:
+      type: object
+      required: [serviceCategoryId]
+      properties:
+        serviceCategoryId:
+          type: string
+
+    AuthCredentialsRequest:
+      type: object
+      required: [password]
+      oneOf:
+        - required: [phoneNumber]
+        - required: [emailAddress]
+      properties:
+        phoneNumber:
+          type: string
+          description: An Indian mobile number. Spaces, `+91` and a leading `0` are allowed; anything else returns 400.
+          example: '9876543210'
+        emailAddress:
+          type: string
+          format: email
+          maxLength: 254
         password:
           type: string
           minLength: 8
@@ -1564,6 +2371,7 @@ components:
           type: string
           nullable: true
           maxLength: 120
+          description: Control characters return 400.
 
     AuthRefreshRequest:
       type: object
@@ -1576,6 +2384,7 @@ components:
           type: string
           nullable: true
           maxLength: 120
+          description: Control characters return 400.
 
     AuthLogoutRequest:
       type: object
@@ -1613,39 +2422,6 @@ components:
         name:
           type: string
           minLength: 1
-
-    BookingStatus:
-      type: object
-      required: [id, name, createdAt, updatedAt]
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-
-    BookingStatusEnvelope:
-      type: object
-      required: [bookingStatus]
-      properties:
-        bookingStatus:
-          $ref: '#/components/schemas/BookingStatus'
-
-    BookingStatusListEnvelope:
-      type: object
-      required: [bookingStatuses, pageInfo]
-      properties:
-        bookingStatuses:
-          type: array
-          items:
-            $ref: '#/components/schemas/BookingStatus'
-        pageInfo:
-          $ref: '#/components/schemas/PageInfo'
 
     EventStatus:
       type: object

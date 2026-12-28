@@ -13,15 +13,15 @@ import { findUniqueConstraintMessage } from "./prisma-errors.js";
 
 type UniqueConstraintMessages = Readonly<Record<string, string>>;
 
-type CrudModelDelegate<TPayload, TSelect, TResponse> = {
+type CrudModelDelegate<TPayload, TSelect, TResponse, TUpdatePayload> = {
   create(args: { data: TPayload; select: TSelect }): Promise<TResponse>;
   findMany(args: unknown): Promise<TResponse[]>;
-  update(args: { where: { id: string }; data: TPayload; select: TSelect }): Promise<TResponse>;
+  update(args: { where: { id: string }; data: TUpdatePayload; select: TSelect }): Promise<TResponse>;
   delete(args: { where: { id: string } }): Promise<unknown>;
 };
 
-type CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse> = {
-  delegate: CrudModelDelegate<TPayload, TSelect, TResponse>;
+type CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse, TUpdatePayload> = {
+  delegate: CrudModelDelegate<TPayload, TSelect, TResponse, TUpdatePayload>;
   select: TSelect;
   notFoundMessage: string;
   uniqueConstraintMessages?: UniqueConstraintMessages;
@@ -36,12 +36,17 @@ const toConflictError = (error: unknown, messages: UniqueConstraintMessages): Ht
   return message === null ? null : new HttpError(409, message);
 };
 
-export const createCreatedAtCrudService = <TPayload, TSelect, TResponse extends CreatedAtCursor>({
+export const createCreatedAtCrudService = <
+  TPayload,
+  TSelect,
+  TResponse extends CreatedAtCursor,
+  TUpdatePayload = TPayload,
+>({
   delegate,
   select,
   notFoundMessage,
   uniqueConstraintMessages = {},
-}: CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse>) => {
+}: CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse, TUpdatePayload>) => {
   return {
     create: async (data: TPayload): Promise<TResponse> => {
       try {
@@ -72,7 +77,7 @@ export const createCreatedAtCrudService = <TPayload, TSelect, TResponse extends 
       });
     },
 
-    update: async (id: string, data: TPayload): Promise<TResponse> => {
+    update: async (id: string, data: TUpdatePayload): Promise<TResponse> => {
       try {
         return await delegate.update({
           where: {

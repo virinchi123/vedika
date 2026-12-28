@@ -90,12 +90,36 @@ export const encodeCursor = <TCursor>(value: TCursor): string => {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 };
 
-export const decodeCursor = <TCursor>(value: string, fieldName: string): TCursor => {
+export const decodeCursor = <TCursor extends object>(value: string, fieldName: string): TCursor => {
+  let decodedCursor: unknown;
+
   try {
-    return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as TCursor;
+    decodedCursor = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
   } catch {
+    decodedCursor = null;
+  }
+
+  // PostgreSQL can't store a null character, so it fails on a value that has one.
+  if (
+    typeof decodedCursor !== "object" ||
+    decodedCursor === null ||
+    Object.values(decodedCursor).some((field) => typeof field === "string" && field.includes("\0"))
+  ) {
     throw new HttpError(400, `${fieldName} must be a valid cursor.`);
   }
+
+  return decodedCursor as TCursor;
+};
+
+export const parseCursorDate = (value: unknown, fieldName: string): Date => {
+  const date = typeof value === "string" ? new Date(value) : null;
+
+  // The database rejects years before 1.
+  if (date === null || Number.isNaN(date.getTime()) || date.getUTCFullYear() < 1) {
+    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
+  }
+
+  return date;
 };
 
 export const parseCreatedAtCursor = (value: string, fieldName = "cursor"): CreatedAtCursor => {
@@ -106,18 +130,8 @@ export const parseCreatedAtCursor = (value: string, fieldName = "cursor"): Creat
     throw new HttpError(400, `${fieldName}.id is required.`);
   }
 
-  if (typeof decodedCursor.createdAt !== "string") {
-    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
-  }
-
-  const createdAt = new Date(decodedCursor.createdAt);
-
-  if (Number.isNaN(createdAt.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
-  }
-
   return {
-    createdAt,
+    createdAt: parseCursorDate(decodedCursor.createdAt, fieldName),
     id: id.trim(),
   };
 };
@@ -166,17 +180,11 @@ export const parseOccurredAtCursor = (value: string, fieldName = "cursor"): Occu
   const decodedCursor = decodeCursor<Record<string, unknown>>(value, fieldName);
   const id = parseOptionalQueryString(decodedCursor.id, `${fieldName}.id`);
 
-  if (id === null || !id.trim() || typeof decodedCursor.occurredAt !== "string") {
+  if (id === null || !id.trim()) {
     throw new HttpError(400, `${fieldName} must be a valid cursor.`);
   }
 
-  const occurredAt = new Date(decodedCursor.occurredAt);
-
-  if (Number.isNaN(occurredAt.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
-  }
-
-  return { occurredAt, id: id.trim() };
+  return { occurredAt: parseCursorDate(decodedCursor.occurredAt, fieldName), id: id.trim() };
 };
 
 export const buildOccurredAtDescCursorWhere = (cursor: OccurredAtCursor | null) => {

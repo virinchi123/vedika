@@ -110,13 +110,13 @@ because the existing service had older source-build metadata attached to it.
 
 At one point `.gcloudignore` delegated to `.gitignore`, and `.gitignore` excluded `.yarn/*`.
 
-That conflicted with the Dockerfile, which does:
+That conflicted with the Dockerfile, which at the time did:
 
 ```dockerfile
 COPY .yarn ./.yarn
 ```
 
-The fix was to make [`.gcloudignore`](../.gcloudignore) explicit, so local junk and secrets are excluded without stripping required Docker build inputs.
+The fix was to make [`.gcloudignore`](../.gcloudignore) explicit, so local junk and secrets are excluded without stripping required Docker build inputs. The Dockerfile no longer copies `.yarn`: Git doesn't track anything in it, so a fresh clone doesn't have the folder, and Corepack provides the pinned Yarn version.
 
 ## Database Setup Assumptions
 

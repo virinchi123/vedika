@@ -4,6 +4,7 @@ import {createHash, randomUUID} from "node:crypto";
 import {authRouter} from "./auth/auth.router.js";
 import {calendarEventRouter} from "./calendar-event/calendar-event.router.js";
 import {callRecordRouter} from "./call-record/call-record.router.js";
+import {appConfig} from "./config/app.js";
 import {customerInteractionRouter} from "./customer-interaction/customer-interaction.router.js";
 import {
     defaultBookingConfigurationRouter
@@ -15,8 +16,11 @@ import {fileRouter} from "./file/file.router.js";
 import {followupRouter} from "./followup/followup.router.js";
 import {isHttpError} from "./auth/http-error.js";
 import {paymentRouter} from "./payment/payment.router.js";
+import {roleAssignmentRouter} from "./role-assignment/role-assignment.router.js";
 import {serviceRouter} from "./service/service.router.js";
+import {serviceCategoryRouter} from "./service-category/service-category.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
+import {userRouter} from "./user/user.router.js";
 
 const allowedUnexpectedErrorClasses = new Set([
     "Error",
@@ -83,7 +87,38 @@ const getRouteTemplate = (request: express.Request): string => {
     return typeof route?.path === "string" ? route.path : "unmatched";
 };
 
+type BodyFault = {statusCode: number; message: string};
+
+// The types that Express's body parser gives to faults of the caller.
+const bodyFaultsByType: ReadonlyMap<unknown, BodyFault> = new Map([
+    ["entity.too.large", {statusCode: 413, message: "Request body is too large."}],
+    ["charset.unsupported", {statusCode: 415, message: "Request body must use a supported charset, such as UTF-8."}],
+    ["encoding.unsupported", {statusCode: 415, message: "Request body must use a supported content encoding."}],
+    ["request.aborted", {statusCode: 400, message: "Request body is incomplete."}],
+]);
+
+// What zlib reports for corrupt or truncated data. The last pattern is for Brotli. Running out of memory isn't here.
+const corruptDataCodePattern = /^(?:Z_DATA_ERROR|Z_BUF_ERROR|Z_NEED_DICT|ERR_\w*_ERROR_FORMAT_\w+)$/;
+
+const getBodyFault = (error: unknown): BodyFault | null => {
+    if (!(error instanceof Error)) {
+        return null;
+    }
+
+    const {type, code, status} = error as Error & {type?: unknown; code?: unknown; status?: unknown};
+
+    // The body parser adds the status, so decompression elsewhere doesn't match.
+    if (status === 400 && typeof code === "string" && corruptDataCodePattern.test(code)) {
+        return {statusCode: 400, message: "Request body could not be decompressed."};
+    }
+
+    return bodyFaultsByType.get(type) ?? null;
+};
+
 export const app = express();
+
+// Decides which X-Forwarded-For entry request.ip is, and so which address the sign-in limits count.
+app.set("trust proxy", appConfig.trustProxyHops);
 
 app.use((_request, response, next) => {
     const requestId = randomUUID();
@@ -112,8 +147,11 @@ app.use("/event-types", eventTypeRouter);
 app.use("/files", fileRouter);
 app.use("/followups", followupRouter);
 app.use("/payments", paymentRouter);
+app.use("/role-assignments", roleAssignmentRouter);
 app.use("/services", serviceRouter);
+app.use("/service-categories", serviceCategoryRouter);
 app.use("/service-providers", serviceProviderRouter);
+app.use("/users", userRouter);
 
 app.use((error: unknown, request: express.Request, response: express.Response, _next: express.NextFunction) => {
     if (isHttpError(error)) {
@@ -126,6 +164,22 @@ app.use((error: unknown, request: express.Request, response: express.Response, _
     if (error instanceof SyntaxError && "body" in error) {
         response.status(400).json({
             error: "Request body must be valid JSON.",
+        });
+        return;
+    }
+
+    const bodyFault = getBodyFault(error);
+    if (bodyFault !== null) {
+        response.status(bodyFault.statusCode).json({
+            error: bodyFault.message,
+        });
+        return;
+    }
+
+    // Express sets this status when it can't decode a path parameter. Other URIErrors are faults of ours.
+    if (error instanceof URIError && "status" in error && error.status === 400) {
+        response.status(400).json({
+            error: "Request path must be correctly encoded.",
         });
         return;
     }

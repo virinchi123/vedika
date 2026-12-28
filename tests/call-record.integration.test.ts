@@ -68,7 +68,7 @@ const createImportedObject = ({
   receiverNumber?: string;
   extension?: string;
   timeCreated?: Date | null;
-}): CallRecordingObject => ({
+}): CallRecordingObject & { path: string } => ({
   path: `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
   timeCreated,
 });

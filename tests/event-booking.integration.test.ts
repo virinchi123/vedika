@@ -69,7 +69,7 @@ type EventBookingPayloadOverrides = Partial<{
 const buildEventBookingPayload = (
   references: Awaited<ReturnType<typeof createReferences>>,
   overrides: EventBookingPayloadOverrides = {},
-) => {
+): EventBookingPayloadOverrides => {
   return {
     mode: EventBookingMode.PHONE_IN,
     eventStatusId: references.eventStatus.id,

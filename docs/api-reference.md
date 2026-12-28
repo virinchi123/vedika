@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` protected business routes.
+Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `41` protected business routes.
 
 ## Shared Conventions
 
@@ -17,7 +17,23 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
-- List endpoints sort by `createdAt` descending, then `id` descending.
+- Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
+  - Every `/users`, `/service-categories` and `/role-assignments` endpoint needs Admin.
+  - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
+  - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
+- On every endpoint, a request body that can't be read is rejected before authentication and any other check:
+  - `400` with `Request body must be valid JSON.`
+  - `400` with `Request body could not be decompressed.` when it is corrupt or cut short
+  - `400` with `Request body is incomplete.` when the connection closes before all of it arrives
+  - `413` with `Request body is too large.` when it is over 100 KB, after decompression
+  - `415` with `Request body must use a supported charset, such as UTF-8.`
+  - `415` with `Request body must use a supported content encoding.` The supported ones are `gzip`, `deflate` and `br`.
+- After the permission check, these return `400` on every endpoint they apply to:
+  - `Request path must be correctly encoded.` when an id or role in the path has invalid percent-encoding, such as `%zz`
+  - `body must be an object.` when the body is missing or is an array, except on the `/auth` endpoints, which report the missing field instead
+  - A message naming the id, such as `serviceCategoryId is required.`, when an id in the path is blank, such as `%20`
+  - A message naming the id, such as `paymentId must not contain control characters.`, when an id in the path, query or body contains one, such as `%00`
+- List endpoints sort by `createdAt` descending, then `id` descending, unless they say otherwise.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
   - Default `limit`: `20`
@@ -28,7 +44,9 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
   - `fromDate` and `toDate` filters use `YYYY-MM-DD`
   - `defaultStartTime` responses use `HH:mm:ss`
   - `defaultStartTime` updates accept `HH:mm` or `HH:mm:ss`
-- `PUT` endpoints are full replacements, not partial updates.
+- `PUT` endpoints are full replacements, except those that say they keep omitted fields:
+  - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
+  - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create
@@ -42,12 +60,17 @@ Vedika exposes `50` JSON endpoints: `1` health check, `5` auth routes, and `44` 
 ```json
 {
   "id": "uuid",
+  "name": null,
   "emailAddress": "person@example.com",
   "phoneNumber": null,
+  "roles": [],
   "createdAt": "2026-04-12T10:00:00.000Z",
   "updatedAt": "2026-04-12T10:00:00.000Z"
 }
 ```
+
+- `name`, `emailAddress` and `phoneNumber` can be `null`.
+- `roles` holds any of `ADMIN`, `MANAGER`, `VENDOR` and `VIEWER`, in that order, and is empty when the user has no role. `VENDOR` is present when the user has at least one vendor category.
 
 ### PageInfo
 
@@ -88,54 +111,18 @@ Returns a simple liveness payload with the current server timestamp.
 
 ## Auth
 
-### POST /auth/register
-
-Creates a new user account and immediately opens an authenticated session. The response includes both tokens, their epoch-millisecond expiry timestamps, and the public user record.
-
-- Auth: none
-- Request body:
-
-```json
-{
-  "emailAddress": "person@example.com",
-  "password": "password123",
-  "deviceName": "Pixel 9"
-}
-```
-
-- Success `201`:
-
-```json
-{
-  "accessToken": "jwt",
-  "accessTokenExpiresAtMs": 1776593700000,
-  "refreshToken": "opaque-refresh-token",
-  "refreshTokenExpiresAtMs": 1779184800000,
-  "user": {
-    "id": "uuid",
-    "emailAddress": "person@example.com",
-    "phoneNumber": null,
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:00:00.000Z"
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid email, password, or string field types
-  - `409` duplicate email address
-  - `429` too many authentication attempts
-
 ### POST /auth/login
 
-Authenticates an existing user and creates a new session. The response shape matches registration.
+Authenticates an existing user and creates a new session. The response includes both tokens, their epoch-millisecond expiry timestamps, and the public user record.
+
+Send exactly one of `phoneNumber` and `emailAddress`. The phone number may include spaces, `+91` or a leading `0`.
 
 - Auth: none
 - Request body:
 
 ```json
 {
-  "emailAddress": "person@example.com",
+  "phoneNumber": "9876543210",
   "password": "password123",
   "deviceName": "iPhone 16"
 }
@@ -151,8 +138,10 @@ Authenticates an existing user and creates a new session. The response shape mat
   "refreshTokenExpiresAtMs": 1779184800000,
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
-    "phoneNumber": null,
+    "phoneNumber": "9876543210",
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -160,9 +149,12 @@ Authenticates an existing user and creates a new session. The response shape mat
 ```
 
 - Common errors:
-  - `400` invalid email, password, or string field types
-  - `401` invalid email or password
-  - `429` too many authentication attempts
+  - `400` with `Provide either phoneNumber or emailAddress.` when both or neither are sent
+  - `400` with `Enter a valid 10-digit Indian mobile number.` when `phoneNumber` isn't one
+  - `400` invalid email (including one longer than 254 characters), password, or string field types
+  - `400` with `deviceName must not contain control characters.`
+  - `401` with `Invalid sign-in details.` when the password is wrong or no such account exists
+  - `429` too many requests from one network address, or 10 failed sign-ins in 15 minutes for one phone number or email address, even if the password is now right
 
 ### POST /auth/refresh
 
@@ -188,8 +180,10 @@ Rotates a refresh token in place and returns a new access token plus a new refre
   "refreshTokenExpiresAtMs": 1779185700000,
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
     "phoneNumber": null,
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -198,6 +192,7 @@ Rotates a refresh token in place and returns a new access token plus a new refre
 
 - Common errors:
   - `400` missing or invalid `refreshToken` type
+  - `400` with `deviceName must not contain control characters.`
   - `401` invalid refresh token
   - `429` too many authentication attempts
 
@@ -230,8 +225,10 @@ Returns the currently authenticated user derived from the bearer token. The resp
 {
   "user": {
     "id": "uuid",
+    "name": null,
     "emailAddress": "person@example.com",
     "phoneNumber": null,
+    "roles": [],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -241,11 +238,117 @@ Returns the currently authenticated user derived from the bearer token. The resp
 - Common errors:
   - `401` missing, malformed, expired, or invalid bearer token
 
-## Booking Statuses
+## Users
 
-### GET /booking-statuses
+Only an Admin can use these endpoints. Creating and deleting a user each write an audit record with who did it, to whom and when.
 
-Lists booking statuses using cursor pagination.
+### GET /users
+
+Lists users, newest first, using cursor pagination.
+
+- Auth: bearer access token required
+- Query params:
+  - `search?: string` matches part of the name, in any case. Its digits also match part of the mobile number. Leading zeros are dropped first when there are more than 10 digits, then `91` when the text starts with `+91` or still has more than 10. When the text has only digits, spaces, `+`, `-`, `(` and `)`, one remaining digit is enough; any other text needs at least 3. The country code alone, `+91` or a half-typed `+9`, matches no numbers. Surrounding spaces are ignored, and a blank value is the same as none.
+  - `role?: ADMIN | MANAGER | VENDOR | VIEWER | NONE` returns the people who hold that role, each once. `VENDOR` means at least one vendor category. `NONE` means no role and no vendor category.
+  - `excludeRole?: ADMIN | MANAGER | VIEWER` leaves out the people who hold that role. It can't be combined with `role`.
+  - `limit?: integer`
+  - `cursor?: string`
+- Success `200`:
+
+```json
+{
+  "users": [
+    {
+      "id": "uuid",
+      "name": "Satish Rao",
+      "emailAddress": null,
+      "phoneNumber": "9876543210",
+      "roles": ["MANAGER", "VENDOR"],
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    }
+  ],
+  "total": 1,
+  "pageInfo": {
+    "limit": 20,
+    "hasNextPage": false,
+    "nextCursor": null
+  }
+}
+```
+
+- `total` counts everyone who matches `search`, `role` and `excludeRole`, on every page.
+- Common errors:
+  - `400` with `role must be ADMIN, MANAGER, VENDOR, VIEWER or NONE.`
+  - `400` with `excludeRole must be ADMIN, MANAGER or VIEWER.`
+  - `400` with `Use role or excludeRole, not both.`
+  - `400` invalid `search`, `limit` or `cursor`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+
+### POST /users
+
+Creates a user without a role. They can sign in, but have no access until they get a role.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "name": "Satish Rao",
+  "phoneNumber": "9876543210",
+  "password": "example-pass-1"
+}
+```
+
+- `phoneNumber` may include spaces, `+91` or a leading `0`. It is stored as 10 digits.
+- Success `201`:
+
+```json
+{
+  "user": {
+    "id": "uuid",
+    "name": "Satish Rao",
+    "emailAddress": null,
+    "phoneNumber": "9876543210",
+    "roles": [],
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:00:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `User name is required.` or `User name must be 120 characters or fewer.`
+  - `400` with `User name must not contain control characters.`
+  - `400` with `Enter a valid 10-digit Indian mobile number.`
+  - `400` with `Password must be 8 to 128 characters and include a letter, a number and a special character.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `409` with `A user with this mobile number already exists.`
+
+### DELETE /users/{id}
+
+Permanently deletes a user with their sessions, roles and vendor assignments. Their tokens stop working and their number can be used again. Service categories and business records stay as they are.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `userId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `User not found.`
+  - `409` with `You can't delete your own account.`
+
+## Service Categories
+
+Only an Admin can use these endpoints. Every vendor assignment has a service category. Categories can't be deleted, only disabled.
+
+### GET /service-categories
+
+Lists enabled and disabled service categories, newest first, using cursor pagination.
 
 - Auth: bearer access token required
 - Query params:
@@ -255,10 +358,11 @@ Lists booking statuses using cursor pagination.
 
 ```json
 {
-  "bookingStatuses": [
+  "serviceCategories": [
     {
       "id": "uuid",
-      "name": "Confirmed",
+      "name": "Lighting",
+      "enabled": true,
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z"
     }
@@ -274,17 +378,18 @@ Lists booking statuses using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
 
-### POST /booking-statuses
+### POST /service-categories
 
-Creates a booking status.
+Creates an enabled service category.
 
 - Auth: bearer access token required
 - Request body:
 
 ```json
 {
-  "name": "Confirmed"
+  "name": "Lighting"
 }
 ```
 
@@ -292,9 +397,10 @@ Creates a booking status.
 
 ```json
 {
-  "bookingStatus": {
+  "serviceCategory": {
     "id": "uuid",
-    "name": "Confirmed",
+    "name": "Lighting",
+    "enabled": true,
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -302,21 +408,233 @@ Creates a booking status.
 ```
 
 - Common errors:
-  - `400` invalid or missing `name`
+  - `400` with `Service category name must be a string.`
+  - `400` with `Service category name is required.` or `Service category name must be 80 characters or fewer.`
+  - `400` with `Service category name must not contain control characters.`
   - `401` missing or invalid bearer token
-  - `409` duplicate `name`
+  - `403` the user isn't an Admin
+  - `409` with `A service category with this name already exists.` Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
 
-### DELETE /booking-statuses/{id}
+### PUT /service-categories/{id}
 
-Deletes a booking status by id.
+Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required. A field that is left out keeps its value, so two requests that change different fields both take effect. The category keeps its id and its vendor assignments.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body:
+
+```json
+{
+  "name": "Stage lighting",
+  "enabled": false
+}
+```
+
+- Success `200`:
+
+```json
+{
+  "serviceCategory": {
+    "id": "uuid",
+    "name": "Stage lighting",
+    "enabled": false,
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:05:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `At least one of name or enabled must be provided.`
+  - `400` invalid `name`, with the same messages as `POST /service-categories`
+  - `400` with `enabled must be a boolean.`
+  - `400` with `serviceCategoryId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Service category not found.`
+  - `409` with `A service category with this name already exists.` Changing only the capitals of its own name is allowed.
+
+## Role Assignments
+
+Only an Admin can use these endpoints. Admin, Manager and Viewer are staff roles. A Vendor always has a service category: someone holds the Vendor role while they have at least one vendor assignment, and has one for each category.
+
+Each change is saved completely or not at all, together with an audit record for every role or category it adds or removes. It applies to the person's existing tokens from their next request.
+
+### GET /role-assignments
+
+Lists the people in every role. It isn't paginated.
+
+- Auth: bearer access token required
+- Request: no query params or body
+- Success `200`:
+
+```json
+{
+  "roles": [
+    {
+      "role": "ADMIN",
+      "userCount": 1,
+      "users": [
+        {
+          "id": "uuid",
+          "name": "Asha Nair",
+          "phoneNumber": "9876543210",
+          "emailAddress": null
+        }
+      ]
+    },
+    {
+      "role": "MANAGER",
+      "userCount": 0,
+      "users": []
+    },
+    {
+      "role": "VENDOR",
+      "userCount": 1,
+      "assignments": [
+        {
+          "id": "uuid",
+          "user": {
+            "id": "uuid",
+            "name": "Satish Rao",
+            "phoneNumber": "9876543211",
+            "emailAddress": null
+          },
+          "serviceCategory": {
+            "id": "uuid",
+            "name": "Lighting",
+            "enabled": true
+          }
+        }
+      ]
+    },
+    {
+      "role": "VIEWER",
+      "userCount": 0,
+      "users": []
+    }
+  ]
+}
+```
+
+- All four roles are always present, in this order.
+- People are sorted by name, ignoring capitals. One person's vendor assignments are sorted by category name.
+- `userCount` counts people, so a Vendor with two categories counts once.
+- A category that was disabled after it was assigned is still listed, with `enabled: false`.
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+
+### POST /role-assignments/staff
+
+Gives one staff role to 1 to 100 people. People who already hold it stay as they are, and a repeated id counts as one person.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "role": "MANAGER",
+  "userIds": ["uuid"]
+}
+```
+
+- `role` is `ADMIN`, `MANAGER` or `VIEWER`.
+- Success `200`: every role assignment, as in `GET /role-assignments`
+- Common errors:
+  - `400` with `role must be ADMIN, MANAGER or VIEWER.`
+  - `400` with `userIds must be an array.` or `Select between 1 and 100 users.`
+  - `400` with `userId must be a string.`, `userId is required.` or `userId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `One of the selected users no longer exists.` Nobody is assigned.
+
+### DELETE /role-assignments/staff/{role}/{userId}
+
+Removes one staff role from one person. The account and its other roles stay. Admins can remove their own Admin role while another Admin remains.
+
+- Auth: bearer access token required
+- Path params:
+  - `role: ADMIN | MANAGER | VIEWER`
+  - `userId: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `role must be ADMIN, MANAGER or VIEWER.`
+  - `400` with `userId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Role assignment not found.` when the person doesn't hold the role
+  - `409` with `At least one Admin is required.`
+
+### POST /role-assignments/vendors
+
+Assigns 1 to 100 pairs of a person and a service category. Pairs that already exist stay as they are, even if the category is disabled, and a repeated pair counts as one.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "assignments": [
+    {
+      "userId": "uuid",
+      "serviceCategoryId": "uuid"
+    }
+  ]
+}
+```
+
+- Success `200`: every role assignment, as in `GET /role-assignments`
+- Common errors, none of which assigns anybody:
+  - `400` with `Select a service category for every Vendor.`
+  - `400` with `assignments must be an array.`, `Select between 1 and 100 Vendor assignments.` or `assignment must be an object.`
+  - `400` with `userId must be a string.`, `userId is required.` or `userId must not contain control characters.`
+  - `400` with `serviceCategoryId must be a string.` or `serviceCategoryId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `One of the selected users no longer exists.` or `Service category not found.`
+  - `409` with `This service category is disabled. Choose another.`
+
+### PATCH /role-assignments/vendors/{id}
+
+Changes the service category of one vendor assignment, which keeps its id. Sending its current category changes nothing, even if that category is disabled.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body:
+
+```json
+{
+  "serviceCategoryId": "uuid"
+}
+```
+
+- Success `200`: every role assignment, as in `GET /role-assignments`
+- Common errors:
+  - `400` with `Select a service category for every Vendor.`
+  - `400` with `serviceCategoryId must be a string.` or `serviceCategoryId must not contain control characters.`
+  - `400` with `vendorAssignmentId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Role assignment not found.` or `Service category not found.`
+  - `409` with `This service category is disabled. Choose another.`
+  - `409` with `This user is already assigned to that service category.`
+
+### DELETE /role-assignments/vendors/{id}
+
+Removes one vendor assignment. Removing someone's last one removes their Vendor role. The account and its other roles stay.
 
 - Auth: bearer access token required
 - Path params:
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `vendorAssignmentId must not contain control characters.`
   - `401` missing or invalid bearer token
-  - `404` booking status not found
+  - `403` the user isn't an Admin
+  - `404` with `Role assignment not found.`
 
 ## Event Statuses
 
@@ -351,6 +669,7 @@ Lists event statuses using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /event-statuses
 
@@ -381,6 +700,7 @@ Creates an event status.
 - Common errors:
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `409` duplicate `name`
 
 ### PUT /event-statuses/{id}
@@ -413,7 +733,9 @@ Replaces an event status record. This is a full update, so `name` is always requ
 
 - Common errors:
   - `400` invalid or missing `name`
+  - `400` with `eventStatusId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event status not found
   - `409` duplicate `name`
 
@@ -426,7 +748,9 @@ Deletes an event status by id.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `eventStatusId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event status not found
 
 ## Event Types
@@ -462,6 +786,7 @@ Lists event types using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /event-types
 
@@ -492,6 +817,7 @@ Creates an event type. The server also creates a default booking configuration f
 - Common errors:
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `409` duplicate `name`
 
 ### PUT /event-types/{id}
@@ -524,7 +850,9 @@ Replaces an event type record. This is a full update, so `name` is always requir
 
 - Common errors:
   - `400` invalid or missing `name`
+  - `400` with `eventTypeId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event type not found
   - `409` duplicate `name`
 
@@ -537,7 +865,9 @@ Deletes an event type by id. Its associated default booking configuration is als
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `eventTypeId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event type not found
 
 ## Service Providers
@@ -576,6 +906,7 @@ Lists service providers using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /service-providers
 
@@ -612,6 +943,7 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
 - Common errors:
   - `400` invalid `name`, `phoneNumber`, `email`, or `commissionRate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `409` duplicate `name` or `email`
 
 ### PUT /service-providers/{id}
@@ -650,7 +982,9 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
 
 - Common errors:
   - `400` invalid or missing `name`, invalid optional fields, or invalid/missing `commissionRate`
+  - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service provider not found
   - `409` duplicate `name` or `email`
 
@@ -663,7 +997,9 @@ Deletes a service provider by id. The request is rejected if any `Service` rows 
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service provider not found
   - `409` `Cannot delete service provider while services reference it.`
 
@@ -704,6 +1040,7 @@ Creates a file directly linked to an event booking. This is the only file-create
 - Common errors:
   - `400` invalid or missing `gcsPath`, `extension`, or `eventBookingId`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
   - `409` duplicate `gcsPath`
 
@@ -748,6 +1085,7 @@ Lists imported call records using stable `occurredAt DESC, id DESC` cursor pagin
 - Common errors:
   - `400` invalid `limit`, `cursor`, `phoneNumber`, or date filter; `fromDate` must not be later than `toDate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /call-records/{id}
 
@@ -775,7 +1113,9 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 ```
 
 - Common errors:
+  - `400` with `callRecordId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` call record not found
 
 ### POST /call-records/sync
@@ -805,6 +1145,7 @@ Synchronously imports Firebase call-recording metadata from the configured bucke
 - Common errors:
   - `400` invalid, future, or over-one-year-old `fromDate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `502` Firebase Storage listing or metadata failure
   - `500` unexpected persistence failure
 
@@ -847,6 +1188,7 @@ Lists merged calendar events for a bounded date range.
 - Common errors:
   - `400` missing or invalid `fromDate` / `toDate`, or `fromDate > toDate`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ## Payments
 
@@ -882,6 +1224,10 @@ Lists payments using cursor pagination.
   }
 }
 ```
+
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### POST /payments
 
@@ -920,6 +1266,7 @@ Creates a payment linked to a service. `paymentProofFileId` is optional.
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced service or file not found
 
 ### GET /payments/{id}
@@ -929,6 +1276,11 @@ Returns a payment by id.
 - Auth: bearer access token required
 - Path params:
   - `id: string`
+- Common errors:
+  - `400` with `paymentId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` payment not found
 
 ### PUT /payments/{id}
 
@@ -951,7 +1303,9 @@ Replaces a payment using a full replacement payload.
 
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
+  - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` payment, service, or file not found
 
 ## Services
@@ -983,7 +1337,9 @@ Returns a service record by id.
 ```
 
 - Common errors:
+  - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service not found
 
 ### PATCH /services/{id}
@@ -1025,7 +1381,9 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
 
 - Common errors:
   - `400` invalid decimal strings, negative amounts, empty patch payloads, or extra fields
+  - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` service not found
 
 ## Default Booking Configurations
@@ -1063,6 +1421,7 @@ Lists default booking configurations using cursor pagination.
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### PUT /default-booking-configurations/{id}
 
@@ -1098,7 +1457,9 @@ Replaces a default booking configuration. `defaultStartTime` must be sent as `HH
 
 - Common errors:
   - `400` invalid or missing `eventTypeId`, `defaultStartTime`, or `defaultDurationInMinutes`
+  - `400` with `defaultBookingConfigurationId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` configuration not found or referenced event type not found
   - `409` another configuration already exists for the same event type
 
@@ -1150,6 +1511,7 @@ Lists event bookings using cursor pagination. Filters can be combined, and date 
 - Common errors:
   - `400` invalid `limit`, `cursor`, `fromDate`, `toDate`, or reversed date range
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /event-bookings/{id}
 
@@ -1197,7 +1559,9 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
 ```
 
 - Common errors:
+  - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event booking not found
 
 ### POST /event-bookings
@@ -1254,6 +1618,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, or missing required fields
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced booking status, event status, event type, or service provider not found
 
 ### PUT /event-bookings/{id}
@@ -1311,7 +1676,9 @@ Replaces an event booking. This is a full update, `serviceProviderIds` is requir
 
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, missing required fields, or missing `serviceProviderIds`
+  - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event booking not found, or referenced related records not found
 
 ### DELETE /event-bookings/{id}
@@ -1323,7 +1690,9 @@ Deletes an event booking by id. Linked `Service` rows are deleted automatically.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` event booking not found
 
 ## Customer Interactions
@@ -1369,6 +1738,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 - Common errors:
   - `400` invalid `limit`, `cursor`, `ignored`, `unlinkedOnly`, or invalid combination of `eventBookingId` with `unlinkedOnly`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced `eventBookingId` not found
 
 ### GET /customer-interactions/{id}
@@ -1399,7 +1769,9 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
 ```
 
 - Common errors:
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found
 
 ### POST /customer-interactions
@@ -1442,6 +1814,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, or non-array `eventBookingIds`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
 
 ### PUT /customer-interactions/{id}
@@ -1485,7 +1858,9 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
 
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, invalid `clearVoiceNote`, or non-array `eventBookingIds`
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
 
 ### DELETE /customer-interactions/{id}
@@ -1497,7 +1872,9 @@ Deletes a customer interaction by id.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found
 
 ### PATCH /customer-interactions/{id}/event-bookings
@@ -1539,7 +1916,9 @@ Replaces the event bookings associated with an existing interaction. The supplie
 
 - Common errors:
   - `400` missing, invalid, or non-array `eventBookingIds`
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
 
 ### PATCH /customer-interactions/{id}/ignore
@@ -1578,7 +1957,9 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
 
 - Common errors:
   - `400` missing or non-boolean `ignored`
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` customer interaction not found
 
 ## Followups
@@ -1623,6 +2004,7 @@ Lists followups using cursor pagination. Filters support exact-match values only
 - Common errors:
   - `400` invalid `limit`, `cursor`, `dueDate`, or `type`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /followups/{id}
 
@@ -1650,7 +2032,9 @@ Returns one followup by id.
 ```
 
 - Common errors:
+  - `400` with `followupId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` followup not found
 
 ### POST /followups
@@ -1703,6 +2087,7 @@ Creates a followup. `BOOKING` followups require `eventBookingId`; `SERVICE` foll
 - Common errors:
   - `400` invalid `dueDate`, invalid `type`, or invalid conditional field combinations
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` referenced event booking, service provider, or customer interaction not found
 
 ### DELETE /followups/{id}
@@ -1714,5 +2099,7 @@ Deletes a followup by id.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `followupId must not contain control characters.`
   - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
   - `404` followup not found

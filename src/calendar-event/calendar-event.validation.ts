@@ -3,7 +3,7 @@ import {
   ensureObject,
   ensureRequiredString,
 } from "../lib/crud-validation.js";
-import { decodeCursor, parseCursorPageParams } from "../lib/listing.js";
+import { decodeCursor, parseCursorDate, parseCursorPageParams } from "../lib/listing.js";
 import type {
   CalendarEventCursor,
   CalendarEventType,
@@ -81,18 +81,8 @@ const parseCalendarEventCursor = (value: string): CalendarEventCursor => {
   const decodedCursor = decodeCursor<Record<string, unknown>>(value, "cursor");
   const objectId = ensureRequiredString(decodedCursor.objectId, "cursor.objectId");
 
-  if (typeof decodedCursor.date !== "string") {
-    throw new HttpError(400, "cursor must be a valid cursor.");
-  }
-
-  const date = new Date(decodedCursor.date);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, "cursor must be a valid cursor.");
-  }
-
   return {
-    date,
+    date: parseCursorDate(decodedCursor.date, "cursor"),
     type: parseCalendarEventType(decodedCursor.type, "cursor.type"),
     objectId,
   };

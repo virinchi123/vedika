@@ -55,7 +55,7 @@ beforeEach(() => {
 afterEach(resetCallRecordStorageForTesting);
 
 const createRecords = async () => {
-  const eventStatus = await prisma.eventStatus.create({ data: { name: "Booked" } });
+  const eventStatus = await prisma.eventStatus.create({ data: { name: "Enquiry", type: "PURSUIT" } });
   const eventType = await prisma.eventType.create({
     data: { name: "Wedding", defaultBookingConfiguration: { create: {} } },
     include: { defaultBookingConfiguration: true },

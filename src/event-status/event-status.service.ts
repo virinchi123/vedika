@@ -15,6 +15,7 @@ import {
 } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { nextStatusTypes } from "./event-status-transitions.js";
 import { eventStatusTypeLabels } from "./event-status-types.js";
 
 const eventStatusSelect = {
@@ -26,9 +27,11 @@ const eventStatusSelect = {
   updatedAt: true,
 } satisfies EventStatusSelect;
 
-export type EventStatusResponse = EventStatusGetPayload<{
+type EventStatusRecord = EventStatusGetPayload<{
   select: typeof eventStatusSelect;
 }>;
+
+export type EventStatusResponse = EventStatusRecord & { nextTypes: readonly EventStatusType[] };
 
 export type ListEventStatusesInput = CursorPageParams<CreatedAtCursor>;
 export type ListEventStatusesResponse = CursorListResult<EventStatusResponse>;
@@ -38,7 +41,12 @@ export type EventStatusChanges = {
   update: { id: string; name?: string; enabled?: boolean }[];
 };
 
-type TypeAndName = Pick<EventStatusResponse, "type" | "name">;
+type TypeAndName = Pick<EventStatusRecord, "type" | "name">;
+
+const serializeEventStatus = (status: EventStatusRecord): EventStatusResponse => ({
+  ...status,
+  nextTypes: nextStatusTypes[status.type],
+});
 
 export const listEventStatuses = async ({
   limit,
@@ -51,7 +59,7 @@ export const listEventStatuses = async ({
     select: eventStatusSelect,
   });
 
-  return buildCursorPage({ items, limit, getCursor: getCreatedAtCursor });
+  return buildCursorPage({ items: items.map(serializeEventStatus), limit, getCursor: getCreatedAtCursor });
 };
 
 // Any fixed number works, as long as nothing else in this database locks the same one.
@@ -66,7 +74,7 @@ const lockEventStatuses = async (transactionClient: Prisma.TransactionClient): P
 };
 
 // PostgreSQL sorts types in the order in which the schema declares them, which is their display order.
-const readEventStatuses = (transactionClient: Prisma.TransactionClient): Promise<EventStatusResponse[]> =>
+const readEventStatuses = (transactionClient: Prisma.TransactionClient): Promise<EventStatusRecord[]> =>
   transactionClient.eventStatus.findMany({
     orderBy: [{ type: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     select: eventStatusSelect,
@@ -157,5 +165,5 @@ export const saveEventStatusChanges = (changes: EventStatusChanges): Promise<Eve
       );
     }
 
-    return readEventStatuses(transactionClient);
+    return (await readEventStatuses(transactionClient)).map(serializeEventStatus);
   });

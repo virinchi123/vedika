@@ -641,7 +641,15 @@ Removes one vendor assignment. Removing someone's last one removes their Vendor 
 
 ### GET /event-statuses
 
-Lists enabled and disabled event statuses using cursor pagination.
+Lists enabled and disabled event statuses using cursor pagination. `nextTypes` holds the types to which an event with that status may move:
+
+| Type of the event's status | `nextTypes` |
+|---|---|
+| `PURSUIT` | `CONFIRMED`, `CLOSED_LOST` |
+| `CONFIRMED` | `CANCELLED`, `CLOSED` |
+| `CLOSED` | none |
+| `CANCELLED` | `CONFIRMED` |
+| `CLOSED_LOST` | `PURSUIT` |
 
 - Auth: bearer access token required
 - Query params:
@@ -658,7 +666,8 @@ Lists enabled and disabled event statuses using cursor pagination.
       "type": "CONFIRMED",
       "enabled": true,
       "createdAt": "2026-04-12T10:00:00.000Z",
-      "updatedAt": "2026-04-12T10:00:00.000Z"
+      "updatedAt": "2026-04-12T10:00:00.000Z",
+      "nextTypes": ["CANCELLED", "CLOSED"]
     }
   ],
   "pageInfo": {
@@ -715,7 +724,8 @@ Adds, renames, enables and disables event statuses. Every change in the request 
       "type": "PURSUIT",
       "enabled": true,
       "createdAt": "2026-04-12T10:05:00.000Z",
-      "updatedAt": "2026-04-12T10:05:00.000Z"
+      "updatedAt": "2026-04-12T10:05:00.000Z",
+      "nextTypes": ["CONFIRMED", "CLOSED_LOST"]
     },
     {
       "id": "uuid",
@@ -723,7 +733,8 @@ Adds, renames, enables and disables event statuses. Every change in the request 
       "type": "CONFIRMED",
       "enabled": false,
       "createdAt": "2026-04-12T10:00:00.000Z",
-      "updatedAt": "2026-04-12T10:05:00.000Z"
+      "updatedAt": "2026-04-12T10:05:00.000Z",
+      "nextTypes": ["CANCELLED", "CLOSED"]
     }
   ]
 }
@@ -1560,7 +1571,7 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
 
 ### POST /event-bookings
 
-Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. A disabled event status can't be chosen.
+Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. The event status must be enabled and have the type `PURSUIT`.
 
 - Auth: bearer access token required
 - Request body:
@@ -1611,6 +1622,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, or missing required fields
+  - `400` with `New events must start with a Pursuit status.`
   - `400` with `This event status is disabled. Choose another.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
@@ -1620,7 +1632,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 Replaces an event booking. This is a full update, `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
 
-An event can't change to a disabled event status. An event whose own status is disabled keeps it when that status is sent again, and its other fields can still be changed.
+An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)). Sending the status that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
 - Auth: bearer access token required
 - Path params:
@@ -1677,6 +1689,8 @@ An event can't change to a disabled event status. An event whose own status is d
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found, or referenced related records not found
+  - `409` with a message such as `An event can't move from Pursuit to Closed.`
+  - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`
 
 ### DELETE /event-bookings/{id}

@@ -20,6 +20,14 @@ const createEventStatusRecord = async (name: string, createdAt: string) => {
   });
 };
 
+const nextTypes: Record<EventStatusType, EventStatusType[]> = {
+  PURSUIT: ["CONFIRMED", "CLOSED_LOST"],
+  CONFIRMED: ["CANCELLED", "CLOSED"],
+  CLOSED: [],
+  CANCELLED: ["CONFIRMED"],
+  CLOSED_LOST: ["PURSUIT"],
+};
+
 setupIntegrationTestLifecycle();
 
 describe("GET /event-statuses", () => {
@@ -47,7 +55,7 @@ describe("GET /event-statuses", () => {
     assert.equal(response.body.eventStatuses[0].id, newestEventStatus.id);
   });
 
-  it("lists each status with its type and whether it is enabled", async () => {
+  it("lists each status with its type, whether it is enabled, and the types that may follow it", async () => {
     const accessToken = await registerAndAuthenticate();
     const booked = await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED", enabled: false } });
 
@@ -62,6 +70,7 @@ describe("GET /event-statuses", () => {
         enabled: false,
         createdAt: booked.createdAt.toISOString(),
         updatedAt: booked.updatedAt.toISOString(),
+        nextTypes: nextTypes.CONFIRMED,
       },
     ]);
   });
@@ -244,7 +253,10 @@ describe("PATCH /event-statuses", () => {
     const stored = await readStatuses();
     const listed = [...response.body.eventStatuses].sort((a, b) => (a.id < b.id ? -1 : 1));
 
-    assert.deepEqual(JSON.parse(JSON.stringify(stored)), listed);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(stored.map((status) => ({ ...status, nextTypes: nextTypes[status.type] })))),
+      listed,
+    );
 
     for (const { id, type, createdAt } of before) {
       const kept = stored.find((status) => status.id === id);
@@ -571,7 +583,7 @@ describe("event status changes at the same time", () => {
 
   // Newest first, so reading them without an order wouldn't happen to give the order of their ids.
   const createTwoStatusesAndEvent = async () => {
-    await createStatuses(["PURSUIT", "Enquiry"], ["CONFIRMED", "B"], ["CONFIRMED", "A"]);
+    await createStatuses(["PURSUIT", "Enquiry"], ["CLOSED", "B"], ["CONFIRMED", "A"]);
     const eventType = await prisma.eventType.create({ data: { name: "Wedding" } });
     const event = {
       mode: "PHONE_IN",
@@ -588,7 +600,7 @@ describe("event status changes at the same time", () => {
   };
   // B comes first here, so that the order of the request isn't the order of the ids either.
   const renameBAndDisableA = { update: [{ id: "b", name: "Renamed" }, { id: "a", enabled: false }] };
-  const statusesAfterSave = ["PURSUIT Enquiry", "CONFIRMED Renamed", "CONFIRMED A (disabled)"];
+  const statusesAfterSave = ["PURSUIT Enquiry", "CONFIRMED A (disabled)", "CLOSED Renamed"];
 
   // Holds B until both requests wait. If they locked A and B in different orders, the first in the queue for B would
   // then need A from the other one, which needs B: a deadlock.
@@ -604,7 +616,7 @@ describe("event status changes at the same time", () => {
               .put(`/event-bookings/${id}`)
               .set("Authorization", `Bearer ${accessToken}`)
               .send({ ...event, eventStatusId: "b", serviceProviderIds: [] }),
-          blockedStatement: 'SELECT "id", "enabled" FROM "EventStatus"',
+          blockedStatement: 'SELECT "id", "type", "enabled" FROM "EventStatus"',
         },
       };
       const responses: Partial<Record<keyof typeof requests, ReturnType<typeof save>>> = {};

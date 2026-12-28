@@ -1,7 +1,7 @@
 import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { FollowupType } from "../generated/prisma/enums.js";
-import { createCrudValidators, ensureObject } from "../lib/crud-validation.js";
+import { createCrudValidators, ensureObject, parseOptionalId } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   FollowupListCursor,
@@ -45,15 +45,9 @@ const parseFollowupType = (value: unknown, fieldName: string): FollowupType => {
 
 const parseFollowupPayload = (payload: Record<string, unknown>): FollowupPayload => {
   const type = parseFollowupType(payload.type, "type");
-  const eventBookingId = parseOptionalString(payload.eventBookingId, {
-    fieldName: "eventBookingId",
-  });
-  const serviceProviderId = parseOptionalString(payload.serviceProviderId, {
-    fieldName: "serviceProviderId",
-  });
-  const customerInteractionId = parseOptionalString(payload.customerInteractionId, {
-    fieldName: "customerInteractionId",
-  });
+  const eventBookingId = parseOptionalId(payload.eventBookingId, "eventBookingId");
+  const serviceProviderId = parseOptionalId(payload.serviceProviderId, "serviceProviderId");
+  const customerInteractionId = parseOptionalId(payload.customerInteractionId, "customerInteractionId");
 
   if (type === FollowupType.BOOKING) {
     if (eventBookingId === null) {
@@ -109,12 +103,8 @@ export const parseListFollowupsInput = (value: unknown): ListFollowupsInput => {
   const type = query.type === undefined
     ? null
     : parseFollowupType(query.type, "type");
-  const eventBookingId = parseOptionalString(query.eventBookingId, {
-    fieldName: "eventBookingId",
-  });
-  const serviceProviderId = parseOptionalString(query.serviceProviderId, {
-    fieldName: "serviceProviderId",
-  });
+  const eventBookingId = parseOptionalId(query.eventBookingId, "eventBookingId");
+  const serviceProviderId = parseOptionalId(query.serviceProviderId, "serviceProviderId");
 
   return {
     ...pageParams,

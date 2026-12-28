@@ -1,12 +1,11 @@
 import {
-  assertNoControlCharacters,
   parseIndianMobileNumber,
   parseNewPassword,
   parseOptionalString,
 } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { StaffRole } from "../generated/prisma/enums.js";
-import { ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
+import { assertNoControlCharacters, ensureObject, ensureRequiredString, parseId } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type { CreateUserInput, ListUsersInput, UserRoleFilter } from "./user.service.js";
 
@@ -77,8 +76,5 @@ export const parseCreateUserInput = (value: unknown): CreateUserInput => {
 };
 
 export const parseUserId = (value: unknown): string => {
-  const userId = ensureRequiredString(value, "userId");
-  assertNoControlCharacters(userId, "userId");
-
-  return userId;
+  return parseId(value, "userId");
 };

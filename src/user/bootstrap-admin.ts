@@ -1,5 +1,4 @@
 import {
-  assertNoControlCharacters,
   parseEmailAddress,
   parseIndianMobileNumber,
   parseNewPassword,
@@ -7,7 +6,7 @@ import {
 import { HttpError } from "../auth/http-error.js";
 import { hashPassword } from "../auth/password.js";
 import type { Prisma } from "../generated/prisma/client.js";
-import { ensureRequiredString } from "../lib/crud-validation.js";
+import { assertNoControlCharacters, ensureRequiredString } from "../lib/crud-validation.js";
 import { prisma } from "../lib/prisma.js";
 import { lockUserAdministration } from "./user-admin-lock.js";
 import { recordUserAudit } from "./user-audit.js";

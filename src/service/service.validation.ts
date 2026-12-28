@@ -1,6 +1,6 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
-import { ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
+import { ensureObject, parseId } from "../lib/crud-validation.js";
 import type { ServiceUpdatePayload } from "./service.service.js";
 
 const editableFields = [
@@ -47,7 +47,7 @@ const parseOptionalDecimalField = (
 };
 
 export const parseServiceId = (value: unknown): string => {
-  return ensureRequiredString(value, "serviceId");
+  return parseId(value, "serviceId");
 };
 
 export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload => {

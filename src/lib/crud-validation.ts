@@ -29,6 +29,28 @@ export const ensureRequiredString = (value: unknown, fieldName: string): string 
   return normalizedValue;
 };
 
+// PostgreSQL can't store a null character, and the others don't belong in a name or an id.
+export const assertNoControlCharacters = (value: string, fieldName: string): void => {
+  if (/\p{Cc}/u.test(value)) {
+    throw new HttpError(400, `${fieldName} must not contain control characters.`);
+  }
+};
+
+export const parseId = (value: unknown, fieldName: string): string => {
+  const id = ensureRequiredString(value, fieldName);
+  assertNoControlCharacters(id, fieldName);
+
+  return id;
+};
+
+export const parseOptionalId = (value: unknown, fieldName: string): string | null => {
+  if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
+    return null;
+  }
+
+  return parseId(value, fieldName);
+};
+
 export const createCrudValidators = <TPayload, TCursor>({
   idFieldName,
   parseCursor,
@@ -36,7 +58,7 @@ export const createCrudValidators = <TPayload, TCursor>({
 }: CreateCrudValidatorsOptions<TPayload, TCursor>) => {
   return {
     parseId: (value: unknown): string => {
-      return ensureRequiredString(value, idFieldName);
+      return parseId(value, idFieldName);
     },
 
     parseListInput: (value: unknown): CursorPageParams<TCursor> => {

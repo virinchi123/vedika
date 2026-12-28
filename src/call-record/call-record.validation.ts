@@ -1,6 +1,6 @@
 import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
-import { ensureRequiredString, ensureObject } from "../lib/crud-validation.js";
+import { ensureObject, parseId } from "../lib/crud-validation.js";
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
 import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import type {
@@ -30,7 +30,7 @@ const parseCallRecordListCursor = (value: string): CallRecordListCursor => {
 };
 
 export const parseCallRecordId = (value: unknown): string => {
-  return ensureRequiredString(value, "callRecordId");
+  return parseId(value, "callRecordId");
 };
 
 const parseDateOnly = (value: unknown, fieldName: string): CalendarDate => {

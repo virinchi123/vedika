@@ -2,6 +2,7 @@ import { HttpError } from "../auth/http-error.js";
 import {
   createCrudValidators,
   ensureRequiredString,
+  parseId,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor } from "../lib/listing.js";
 import type {
@@ -57,7 +58,7 @@ const parseDefaultBookingConfigurationPayload = (
   payload: Record<string, unknown>,
 ): DefaultBookingConfigurationPayload => {
   return {
-    eventTypeId: ensureRequiredString(payload.eventTypeId, "eventTypeId"),
+    eventTypeId: parseId(payload.eventTypeId, "eventTypeId"),
     defaultStartTime: parseDefaultStartTime(payload.defaultStartTime),
     defaultDurationInMinutes: parseDefaultDurationInMinutes(
       payload.defaultDurationInMinutes,

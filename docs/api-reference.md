@@ -32,6 +32,7 @@ Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user 
   - `Request path must be correctly encoded.` when an id or role in the path has invalid percent-encoding, such as `%zz`
   - `body must be an object.` when the body is missing or is an array, except on the `/auth` endpoints, which report the missing field instead
   - A message naming the id, such as `serviceCategoryId is required.`, when an id in the path is blank, such as `%20`
+  - A message naming the id, such as `paymentId must not contain control characters.`, when an id in the path, query or body contains one, such as `%00`
 - List endpoints sort by `createdAt` descending, then `id` descending, unless they say otherwise.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
@@ -732,6 +733,7 @@ Replaces an event status record. This is a full update, so `name` is always requ
 
 - Common errors:
   - `400` invalid or missing `name`
+  - `400` with `eventStatusId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event status not found
@@ -746,6 +748,7 @@ Deletes an event status by id.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `eventStatusId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event status not found
@@ -847,6 +850,7 @@ Replaces an event type record. This is a full update, so `name` is always requir
 
 - Common errors:
   - `400` invalid or missing `name`
+  - `400` with `eventTypeId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event type not found
@@ -861,6 +865,7 @@ Deletes an event type by id. Its associated default booking configuration is als
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `eventTypeId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event type not found
@@ -977,6 +982,7 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
 
 - Common errors:
   - `400` invalid or missing `name`, invalid optional fields, or invalid/missing `commissionRate`
+  - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service provider not found
@@ -991,6 +997,7 @@ Deletes a service provider by id. The request is rejected if any `Service` rows 
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service provider not found
@@ -1106,6 +1113,7 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 ```
 
 - Common errors:
+  - `400` with `callRecordId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` call record not found
@@ -1269,6 +1277,7 @@ Returns a payment by id.
 - Path params:
   - `id: string`
 - Common errors:
+  - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` payment not found
@@ -1294,6 +1303,7 @@ Replaces a payment using a full replacement payload.
 
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
+  - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` payment, service, or file not found
@@ -1327,6 +1337,7 @@ Returns a service record by id.
 ```
 
 - Common errors:
+  - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service not found
@@ -1370,6 +1381,7 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
 
 - Common errors:
   - `400` invalid decimal strings, negative amounts, empty patch payloads, or extra fields
+  - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service not found
@@ -1445,6 +1457,7 @@ Replaces a default booking configuration. `defaultStartTime` must be sent as `HH
 
 - Common errors:
   - `400` invalid or missing `eventTypeId`, `defaultStartTime`, or `defaultDurationInMinutes`
+  - `400` with `defaultBookingConfigurationId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` configuration not found or referenced event type not found
@@ -1546,6 +1559,7 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
 ```
 
 - Common errors:
+  - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found
@@ -1662,6 +1676,7 @@ Replaces an event booking. This is a full update, `serviceProviderIds` is requir
 
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, missing required fields, or missing `serviceProviderIds`
+  - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found, or referenced related records not found
@@ -1675,6 +1690,7 @@ Deletes an event booking by id. Linked `Service` rows are deleted automatically.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found
@@ -1753,6 +1769,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
 ```
 
 - Common errors:
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found
@@ -1841,6 +1858,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
 
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, invalid `clearVoiceNote`, or non-array `eventBookingIds`
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
@@ -1854,6 +1872,7 @@ Deletes a customer interaction by id.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found
@@ -1897,6 +1916,7 @@ Replaces the event bookings associated with an existing interaction. The supplie
 
 - Common errors:
   - `400` missing, invalid, or non-array `eventBookingIds`
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
@@ -1937,6 +1957,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
 
 - Common errors:
   - `400` missing or non-boolean `ignored`
+  - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found
@@ -2011,6 +2032,7 @@ Returns one followup by id.
 ```
 
 - Common errors:
+  - `400` with `followupId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` followup not found
@@ -2077,6 +2099,7 @@ Deletes a followup by id.
   - `id: string`
 - Success `204`: no response body
 - Common errors:
+  - `400` with `followupId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` followup not found

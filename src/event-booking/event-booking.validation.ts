@@ -3,6 +3,7 @@ import { EventBookingMode } from "../generated/prisma/enums.js";
 import {
   ensureObject,
   ensureRequiredString,
+  parseId,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
@@ -122,7 +123,7 @@ const parseServiceProviderIds = (value: unknown): string[] => {
     throw new HttpError(400, "serviceProviderIds must be an array.");
   }
 
-  return [...new Set(value.map((item, index) => ensureRequiredString(item, `serviceProviderIds[${index}]`)))];
+  return [...new Set(value.map((item, index) => parseId(item, `serviceProviderIds[${index}]`)))];
 };
 
 const parseEventBookingMode = (value: unknown): EventBookingMode => {
@@ -153,8 +154,8 @@ const parseEventBookingPayload = (
 
   return {
     mode: parseEventBookingMode(payload.mode),
-    eventStatusId: ensureRequiredString(payload.eventStatusId, "eventStatusId"),
-    eventTypeId: ensureRequiredString(payload.eventTypeId, "eventTypeId"),
+    eventStatusId: parseId(payload.eventStatusId, "eventStatusId"),
+    eventTypeId: parseId(payload.eventTypeId, "eventTypeId"),
     bookingStart: parseRequiredDateTime(payload.bookingStart, "bookingStart"),
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
     muhurat: parseOptionalDateTime(payload.muhurat, "muhurat"),
@@ -170,7 +171,7 @@ const parseEventBookingPayload = (
 };
 
 export const parseEventBookingId = (value: unknown): string => {
-  return ensureRequiredString(value, "eventBookingId");
+  return parseId(value, "eventBookingId");
 };
 
 export const parseListEventBookingsInput = (value: unknown): ListEventBookingsInput => {

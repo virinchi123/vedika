@@ -690,6 +690,8 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -807,6 +809,8 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -920,6 +924,8 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1066,6 +1072,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CallRecordEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1197,6 +1205,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1255,6 +1265,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ServiceEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1476,6 +1488,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1534,6 +1548,8 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1655,6 +1671,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CustomerInteractionEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1713,6 +1731,8 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1896,6 +1916,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FollowupEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1914,6 +1936,8 @@ paths:
       responses:
         '204':
           $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1932,7 +1956,7 @@ components:
       name: id
       in: path
       required: true
-      description: Resource identifier.
+      description: Resource identifier. A blank value or control characters return 400.
       schema:
         type: string
         minLength: 1

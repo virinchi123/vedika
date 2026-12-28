@@ -383,6 +383,62 @@ describe("business routes", () => {
     );
   });
 
+  it("answer 400 to a control character in an id, without logging an error", async (context) => {
+    const logError = context.mock.method(console, "error", () => undefined);
+    const accessToken = await authenticateAs("ADMIN");
+    const requests = buildRequests(await createRecords());
+    const before = await readDatabase();
+    const assertRejected = async (route: string, businessRequest: BusinessRequest, fieldName?: string) => {
+      const response = await sendRoute(route, businessRequest, accessToken);
+      const label = `${route} ${fieldName ?? "path"}: ${response.status} ${response.text}`;
+
+      assert.equal(response.status, 400, label);
+      assert.match(response.body.error, /^\S+ must not contain control characters\.$/, label);
+
+      if (fieldName !== undefined) {
+        assert.equal(response.body.error.split(" ")[0], fieldName, label);
+      }
+    };
+
+    for (const [route, businessRequest] of Object.entries(requests)) {
+      if (businessRequest.id !== undefined) {
+        await assertRejected(route, { ...businessRequest, id: "%00" });
+      }
+    }
+
+    const badId = "a\0b";
+    const serviceFollowup = { type: "SERVICE", eventBookingId: null };
+
+    for (const [route, change, fieldName] of [
+      ["POST /event-bookings", { eventStatusId: badId }, "eventStatusId"],
+      ["POST /event-bookings", { eventTypeId: badId }, "eventTypeId"],
+      ["POST /event-bookings", { serviceProviderIds: [badId] }, "serviceProviderIds[0]"],
+      ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
+      ["PUT /default-booking-configurations/:id", { eventTypeId: badId }, "eventTypeId"],
+      ["POST /files", { eventBookingId: badId }, "eventBookingId"],
+      ["POST /followups", { eventBookingId: badId }, "eventBookingId"],
+      ["POST /followups", { ...serviceFollowup, serviceProviderId: badId }, "serviceProviderId"],
+      ["POST /followups", { customerInteractionId: badId }, "customerInteractionId"],
+      ["POST /payments", { serviceId: badId }, "serviceId"],
+      ["POST /payments", { paymentProofFileId: badId }, "paymentProofFileId"],
+    ] as const) {
+      const { body, ...request } = requests[route]!;
+      await assertRejected(route, { ...request, body: { ...body, ...change } }, fieldName);
+    }
+
+    for (const [route, fieldName] of [
+      ["GET /customer-interactions", "eventBookingId"],
+      ["GET /followups", "eventBookingId"],
+      ["GET /followups", "serviceProviderId"],
+      ["GET /payments", "serviceId"],
+    ] as const) {
+      await assertRejected(route, { query: `?${fieldName}=%00` }, fieldName);
+    }
+
+    assert.equal(logError.mock.callCount(), 0);
+    assert.deepEqual(await readDatabase(), before);
+  });
+
   for (const [caller, authenticate] of [
     ["an Admin", () => authenticateAs("ADMIN")],
     ["registerAndAuthenticate()", () => registerAndAuthenticate()],

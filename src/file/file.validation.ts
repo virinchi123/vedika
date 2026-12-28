@@ -1,5 +1,5 @@
 import { parseOptionalString } from "../auth/auth.validation.js";
-import { ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
+import { ensureObject, ensureRequiredString, parseId } from "../lib/crud-validation.js";
 import type { CreateFileInput } from "./file.service.js";
 
 export const parseCreateFileInput = (value: unknown): CreateFileInput => {
@@ -11,6 +11,6 @@ export const parseCreateFileInput = (value: unknown): CreateFileInput => {
     originalName: parseOptionalString(payload.originalName, {
       fieldName: "originalName",
     }),
-    eventBookingId: ensureRequiredString(payload.eventBookingId, "eventBookingId"),
+    eventBookingId: parseId(payload.eventBookingId, "eventBookingId"),
   };
 };

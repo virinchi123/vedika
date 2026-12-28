@@ -1,6 +1,10 @@
-import { assertNoControlCharacters } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
-import { createCrudValidators, ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
+import {
+  assertNoControlCharacters,
+  createCrudValidators,
+  ensureObject,
+  ensureRequiredString,
+} from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, type CreatedAtCursor } from "../lib/listing.js";
 import type { ServiceCategoryPayload, ServiceCategoryUpdate } from "./service-category.service.js";
 
@@ -38,13 +42,7 @@ const serviceCategoryValidators = createCrudValidators<ServiceCategoryPayload, C
   parseCreateBody: (body) => ({ name: parseName(body.name), enabled: true }),
 });
 
-export const parseServiceCategoryId = (value: unknown): string => {
-  const serviceCategoryId = serviceCategoryValidators.parseId(value);
-  assertNoControlCharacters(serviceCategoryId, "serviceCategoryId");
-
-  return serviceCategoryId;
-};
-
+export const parseServiceCategoryId = serviceCategoryValidators.parseId;
 export const parseListServiceCategoriesInput = serviceCategoryValidators.parseListInput;
 export const parseCreateServiceCategoryInput = serviceCategoryValidators.parseCreateInput;
 

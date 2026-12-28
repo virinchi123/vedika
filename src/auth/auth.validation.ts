@@ -1,3 +1,4 @@
+import { assertNoControlCharacters } from "../lib/crud-validation.js";
 import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import {HttpError} from "./http-error.js";
 
@@ -134,13 +135,6 @@ export const parseOptionalString = (
   }
 
   return normalizedValue;
-};
-
-// PostgreSQL can't store a null character, and the others don't belong in a name.
-export const assertNoControlCharacters = (value: string, fieldName: string): void => {
-  if (/\p{Cc}/u.test(value)) {
-    throw new HttpError(400, `${fieldName} must not contain control characters.`);
-  }
 };
 
 export const parseDeviceName = (value: unknown): string | null => {

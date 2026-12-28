@@ -1,7 +1,6 @@
-import { assertNoControlCharacters } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { StaffRole } from "../generated/prisma/enums.js";
-import { ensureObject, ensureRequiredString } from "../lib/crud-validation.js";
+import { ensureObject, parseId } from "../lib/crud-validation.js";
 import { parseServiceCategoryId } from "../service-category/service-category.validation.js";
 import { parseUserId } from "../user/user.validation.js";
 import type { StaffRoleAssignment, VendorPair } from "./role-assignment.service.js";
@@ -73,8 +72,5 @@ export const parseChangeVendorCategoryInput = (value: unknown): string =>
   parseSelectedCategoryId(ensureObject(value, "body").serviceCategoryId);
 
 export const parseVendorAssignmentId = (value: unknown): string => {
-  const vendorAssignmentId = ensureRequiredString(value, "vendorAssignmentId");
-  assertNoControlCharacters(vendorAssignmentId, "vendorAssignmentId");
-
-  return vendorAssignmentId;
+  return parseId(value, "vendorAssignmentId");
 };

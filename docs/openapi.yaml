@@ -173,7 +173,9 @@ paths:
           description: |
             Case-insensitive name substring. Its digits also match part of the mobile number. Leading zeros are dropped
             first when there are more than 10 digits, then `91` when the text starts with `+91` or still has more than
-            10. At least 3 digits must remain. A blank value is the same as none.
+            10. When the text has only digits, spaces, `+`, `-`, `(` and `)`, one remaining digit is enough; any other
+            text needs at least 3. The country code alone, `+91` or a half-typed `+9`, matches no numbers. A blank value
+            is the same as none.
           schema:
             type: string
         - name: role

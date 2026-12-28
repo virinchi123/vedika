@@ -106,13 +106,18 @@ export type CreateUserInput = { name: string; phoneNumber: string; password: str
 // Prisma passes these to LIKE unchanged, where they are wildcards and the escape character.
 const escapeLikePattern = (value: string): string => value.replace(/[\\%_]/g, "\\$&");
 
-const minPhoneSearchDigits = 3;
+// Text that can only be a mobile number is searched from its first digit. Other text needs a few digits, so that
+// "Manager 1" doesn't match every number with a 1.
+const phoneTextPattern = /^[\d\s+()-]+$/;
+const minPhoneDigitsInOtherText = 3;
 
 // Numbers are stored as 10 digits, so this drops what people may write before them: 0, 91, +91 or 0091.
 const toPhoneSearchDigits = (search: string): string => {
   const allDigits = search.replace(/\D/g, "");
   const digits = allDigits.length > 10 ? allDigits.replace(/^0+/, "") : allDigits;
-  const hasCountryCode = search.startsWith("+91") || (digits.length > 10 && digits.startsWith("91"));
+  // "+9" is a +91 that is still being typed.
+  const hasCountryCode =
+    search === "+9" || search.startsWith("+91") || (digits.length > 10 && digits.startsWith("91"));
 
   return hasCountryCode ? digits.slice(2) : digits;
 };
@@ -121,9 +126,11 @@ const buildSearchWhere = (search: string): Prisma.UserWhereInput => {
   const nameMatches: Prisma.UserWhereInput = {
     name: { contains: escapeLikePattern(search), mode: "insensitive" },
   };
-  const digits = toPhoneSearchDigits(search);
+  const isPhoneText = phoneTextPattern.test(search);
+  const digits = toPhoneSearchDigits(isPhoneText ? search.replace(/[\s()-]/g, "") : search);
 
-  if (digits.length < minPhoneSearchDigits) {
+  // With no digits left, every number would match.
+  if (digits.length < (isPhoneText ? 1 : minPhoneDigitsInOtherText)) {
     return nameMatches;
   }
 

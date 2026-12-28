@@ -372,10 +372,6 @@ describe("GET /users", () => {
       ["00919876543210", ["Satish Rao"]],
       ["543", ["Satish Rao"]],
       ["8123", ["Priya 100%"]],
-      // Fewer than three digits, not counting the country code, are too few to search numbers.
-      ["98", []],
-      ["+91 9", []],
-      ["+91 98", []],
       ["+91 987", ["Satish Rao"]],
       ["00000000000", []],
       ["%", ["Priya 100%"]],
@@ -386,6 +382,43 @@ describe("GET /users", () => {
       ["nobody", []],
     ] as Array<[string, string[]]>) {
       assert.deepEqual(await listNames(accessToken, { search }), names, search);
+    }
+  });
+
+  it("searches numbers from the first digit when the text can only be a number", async () => {
+    const { accessToken } = await signInAdmin();
+    await createTestUser({ name: "Satish Rao", phoneNumber: "9876543210" });
+    await createTestUser({ name: "Hall 98 +91", phoneNumber: "8123456777" });
+    await createTestUser({ name: "Priya", phoneNumber: "7199456700" });
+
+    for (const [search, names] of [
+      ["98", ["Hall 98 +91", "Satish Rao"]],
+      ["9-8", ["Satish Rao"]],
+      ["(98)", ["Satish Rao"]],
+      ["2", ["Hall 98 +91", "Satish Rao"]],
+      ["32", ["Satish Rao"]],
+      ["19", ["Priya"]],
+      // The country code alone, even half typed, says nothing about the number.
+      ["+", ["Hall 98 +91"]],
+      ["+9", ["Hall 98 +91"]],
+      ["+91", ["Hall 98 +91"]],
+      ["+91 ", ["Hall 98 +91"]],
+      ["(+91)", []],
+      ["+ 91", []],
+      ["-", []],
+      ["( )", []],
+      ["+91 2", ["Hall 98 +91", "Satish Rao"]],
+      ["+91 98", ["Satish Rao"]],
+      ["(+91) 98", ["Satish Rao"]],
+      ["+91-98765-43210", ["Satish Rao"]],
+      // Letters or other signs still need three digits.
+      ["Hall 9", ["Hall 98 +91"]],
+      ["no 98", []],
+      ["no 987", ["Satish Rao"]],
+      ["98%", []],
+    ] as Array<[string, string[]]>) {
+      // Leaves out the Admin, whose number differs from run to run.
+      assert.deepEqual(await listNames(accessToken, { search, role: "NONE" }), names, search);
     }
   });
 

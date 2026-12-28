@@ -1,36 +1,39 @@
+import { asyncHandler } from "../lib/async-handler.js";
 import { createCrudRouter } from "../lib/crud-router.js";
-import {
-  createEventType,
-  deleteEventType,
-  listEventTypes,
-  updateEventType,
-} from "./event-type.service.js";
-import {
-  parseCreateEventTypeInput,
-  parseEventTypeId,
-  parseListEventTypesInput,
-  parseUpdateEventTypeInput,
-} from "./event-type.validation.js";
+import { createEventType, listEventTypes, saveEventTypeChanges, updateEventType } from "./event-type.service.js";
+import { parseEventTypeChanges, parseEventTypeId, parseEventTypeInput } from "./event-type.validation.js";
 
+// Without a delete: event types are disabled instead, so events keep theirs.
 export const eventTypeRouter = createCrudRouter({
-  list: {
-    responseKey: "eventTypes",
-    parseInput: parseListEventTypesInput,
-    handler: listEventTypes,
-  },
   create: {
     responseKey: "eventType",
-    parseInput: parseCreateEventTypeInput,
+    parseInput: parseEventTypeInput,
     handler: createEventType,
   },
   update: {
     responseKey: "eventType",
     parseId: parseEventTypeId,
-    parseInput: parseUpdateEventTypeInput,
+    parseInput: parseEventTypeInput,
     handler: updateEventType,
   },
-  delete: {
-    parseId: parseEventTypeId,
-    handler: deleteEventType,
-  },
 });
+
+eventTypeRouter.get(
+  "/",
+  asyncHandler(async (_request, response) => {
+    response.status(200).json({
+      eventTypes: await listEventTypes(),
+    });
+  }),
+);
+
+eventTypeRouter.patch(
+  "/",
+  asyncHandler(async (request, response) => {
+    const eventTypes = await saveEventTypeChanges(parseEventTypeChanges(request.body));
+
+    response.status(200).json({
+      eventTypes,
+    });
+  }),
+);

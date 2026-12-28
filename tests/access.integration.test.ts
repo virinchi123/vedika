@@ -58,10 +58,7 @@ const createRecords = async () => {
   const eventStatus = await prisma.eventStatus.create({ data: { name: "Enquiry", type: "PURSUIT" } });
   const nextEventStatus = await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED" } });
   const eventBaseType = await prisma.eventBaseType.findFirstOrThrow({ where: { name: "Marriage" } });
-  const eventType = await prisma.eventType.create({
-    data: { name: "Wedding", defaultBookingConfiguration: { create: {} } },
-    include: { defaultBookingConfiguration: true },
-  });
+  const eventType = await prisma.eventType.create({ data: { name: "Wedding" } });
   const serviceProvider = await prisma.serviceProvider.create({ data: { name: "Lights", commissionRate: 10 } });
   const bookingData = {
     mode: "PHONE_IN",
@@ -98,7 +95,6 @@ const createRecords = async () => {
     nextEventStatus,
     eventBaseType,
     eventType,
-    defaultBookingConfiguration: eventType.defaultBookingConfiguration!,
     serviceProvider,
     eventBooking,
     service,
@@ -108,7 +104,6 @@ const createRecords = async () => {
     callRecord,
     // Nothing refers to these, so a permitted DELETE succeeds.
     unused: {
-      eventType: await prisma.eventType.create({ data: { name: "Unused" } }),
       serviceProvider: await prisma.serviceProvider.create({ data: { name: "Unused", commissionRate: 10 } }),
       eventBooking: await prisma.eventBooking.create({ data: bookingData }),
       customerInteraction: await prisma.customerInteraction.create({ data: interactionData }),
@@ -158,11 +153,6 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     },
     "PATCH /customer-interactions/:id/ignore": { id: records.customerInteraction.id, body: { ignored: true } },
     "DELETE /customer-interactions/:id": { id: unused.customerInteraction.id },
-    "GET /default-booking-configurations": {},
-    "PUT /default-booking-configurations/:id": {
-      id: records.defaultBookingConfiguration.id,
-      body: { eventTypeId: records.eventType.id, defaultStartTime: "09:30", defaultDurationInMinutes: 60 },
-    },
     "GET /event-base-types": {},
     "POST /event-base-types": {
       body: { name: "New base type", defaultStartTime: "09:30:00", defaultDurationInMinutes: 60 },
@@ -176,9 +166,14 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       },
     },
     "GET /event-types": {},
-    "POST /event-types": { body: { name: "New type" } },
-    "PUT /event-types/:id": { id: records.eventType.id, body: { name: "Changed" } },
-    "DELETE /event-types/:id": { id: unused.eventType.id },
+    "POST /event-types": { body: { name: "New type", eventBaseTypeId: records.eventBaseType.id } },
+    "PUT /event-types/:id": {
+      id: records.eventType.id,
+      body: { name: "Changed", eventBaseTypeId: records.eventBaseType.id },
+    },
+    "PATCH /event-types": {
+      body: { order: [records.eventType.id], update: [{ id: records.eventType.id, enabled: false }] },
+    },
     "POST /files": { body: { gcsPath: "files/new.pdf", extension: "pdf", eventBookingId: records.eventBooking.id } },
     "GET /followups": {},
     "GET /followups/:id": { id: records.followup.id },
@@ -432,9 +427,11 @@ describe("business routes", () => {
       ["PUT /event-bookings/:id", { eventStatusId: badId }, "eventStatusId"],
       ["PATCH /event-bookings/:id/status", { eventStatusId: badId }, "eventStatusId"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
-      ["PUT /default-booking-configurations/:id", { eventTypeId: badId }, "eventTypeId"],
       ["PATCH /event-base-types", { update: [{ id: badId, enabled: true }] }, "eventBaseTypeId"],
       ["PATCH /event-statuses", { update: [{ id: badId, enabled: true }] }, "eventStatusId"],
+      ["POST /event-types", { eventBaseTypeId: badId }, "eventBaseTypeId"],
+      ["PATCH /event-types", { order: [badId] }, "order[0]"],
+      ["PATCH /event-types", { update: [{ id: badId, enabled: true }] }, "eventTypeId"],
       ["POST /files", { eventBookingId: badId }, "eventBookingId"],
       ["POST /followups", { eventBookingId: badId }, "eventBookingId"],
       ["POST /followups", { ...serviceFollowup, serviceProviderId: badId }, "serviceProviderId"],

@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `61` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `43` protected business routes.
+Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `41` protected business routes.
 
 ## Shared Conventions
 
@@ -895,14 +895,13 @@ Changes the start times and lengths of base types, and enables or disables them.
 
 ## Event Types
 
+Each event type belongs to an event base type, which holds its default start time and length. Event types can't be deleted, only disabled, so existing events keep theirs. `position` is the place in the list, counted from 1, without gaps or repeats.
+
 ### GET /event-types
 
-Lists event types using cursor pagination.
+Lists every event type, enabled or disabled, in the order that staff chose and without pagination.
 
 - Auth: bearer access token required
-- Query params:
-  - `limit?: integer`
-  - `cursor?: string`
 - Success `200`:
 
 ```json
@@ -910,34 +909,40 @@ Lists event types using cursor pagination.
   "eventTypes": [
     {
       "id": "uuid",
-      "name": "Conference",
+      "name": "Hindu Marriage",
+      "enabled": true,
+      "position": 1,
+      "eventBaseType": {
+        "id": "uuid",
+        "name": "Marriage",
+        "enabled": true,
+        "defaultStartTime": "08:00:00",
+        "defaultDurationInMinutes": 240,
+        "createdAt": "2026-04-12T10:00:00.000Z",
+        "updatedAt": "2026-04-12T10:00:00.000Z"
+      },
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z"
     }
-  ],
-  "pageInfo": {
-    "limit": 20,
-    "hasNextPage": false,
-    "nextCursor": null
-  }
+  ]
 }
 ```
 
 - Common errors:
-  - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
 
 ### POST /event-types
 
-Creates an event type. The server also creates a default booking configuration for the new event type, but the response only returns the event type.
+Creates an enabled event type at the end of the list. Both fields are required.
 
 - Auth: bearer access token required
 - Request body:
 
 ```json
 {
-  "name": "Conference"
+  "name": "Conference",
+  "eventBaseTypeId": "uuid"
 }
 ```
 
@@ -948,6 +953,17 @@ Creates an event type. The server also creates a default booking configuration f
   "eventType": {
     "id": "uuid",
     "name": "Conference",
+    "enabled": true,
+    "position": 2,
+    "eventBaseType": {
+      "id": "uuid",
+      "name": "Corporate Event",
+      "enabled": true,
+      "defaultStartTime": "08:00:00",
+      "defaultDurationInMinutes": 240,
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    },
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -955,14 +971,51 @@ Creates an event type. The server also creates a default booking configuration f
 ```
 
 - Common errors:
-  - `400` invalid or missing `name`
+  - `400` with `Event type name must be a string.`
+  - `400` with `Event type name is required.` or `Event type name must be 80 characters or fewer.`
+  - `400` with `Event type name must not contain control characters.`
+  - `400` with `eventBaseTypeId is required.`, `eventBaseTypeId must be a string.` or `eventBaseTypeId must not contain control characters.`
+  - `400` with `This event base type is disabled. Choose another.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `409` with `An event type with that name already exists.` Names that differ only in capitals count as the same.
+  - `404` with `Event base type not found.`
+  - `409` with `An Event Type with this name already exists. Please enter a different name.` Names are unique across all base types, counting disabled event types. Names that differ only in capitals, in outer spaces, in how an accent is encoded, or in zero-width spaces count as the same.
+
+### PATCH /event-types
+
+Puts event types in a new order, and enables or disables them. Every change in the request is saved, or none is.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "order": ["uuid", "uuid"],
+  "update": [
+    { "id": "uuid", "enabled": false }
+  ]
+}
+```
+
+- `order` and `update` may each be empty or left out, but one of them needs an item.
+- `order` holds ids in their new order. Event types that aren't listed follow after these, in their present order.
+- Disabling an event type keeps its place.
+- Success `200`: every event type, in the same shape and order as `GET /event-types`.
+- Common errors:
+  - `400` with `At least one change must be provided.`
+  - `400` with `order must be an array.` or `update must be an array.`
+  - `400` with a message naming `order[0]` when an id in `order` isn't a string, is blank or contains control characters
+  - `400` with `update[0] must be an object.`
+  - `400` with a message naming `eventTypeId` when an `id` in `update` is missing, blank or contains control characters
+  - `400` with `enabled must be a boolean.`
+  - `400` with `Each event type can be changed only once.` when an id appears twice in the same list
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Event type not found.`
 
 ### PUT /event-types/{id}
 
-Replaces an event type record. This is a full update, so `name` is always required.
+Replaces the name and the base type of an event type. Both are always required. Its place in the list, and whether it is enabled, stay the same.
 
 - Auth: bearer access token required
 - Path params:
@@ -971,7 +1024,8 @@ Replaces an event type record. This is a full update, so `name` is always requir
 
 ```json
 {
-  "name": "Workshop"
+  "name": "Workshop",
+  "eventBaseTypeId": "uuid"
 }
 ```
 
@@ -982,6 +1036,17 @@ Replaces an event type record. This is a full update, so `name` is always requir
   "eventType": {
     "id": "uuid",
     "name": "Workshop",
+    "enabled": true,
+    "position": 2,
+    "eventBaseType": {
+      "id": "uuid",
+      "name": "Corporate Event",
+      "enabled": true,
+      "defaultStartTime": "08:00:00",
+      "defaultDurationInMinutes": 240,
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    },
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:05:00.000Z"
   }
@@ -989,26 +1054,16 @@ Replaces an event type record. This is a full update, so `name` is always requir
 ```
 
 - Common errors:
-  - `400` invalid or missing `name`
+  - `400` with `Event type name must be a string.`
+  - `400` with `Event type name is required.` or `Event type name must be 80 characters or fewer.`
+  - `400` with `Event type name must not contain control characters.`
+  - `400` with `eventBaseTypeId is required.`, `eventBaseTypeId must be a string.` or `eventBaseTypeId must not contain control characters.`
   - `400` with `eventTypeId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` event type not found
-  - `409` with `An event type with that name already exists.` Names that differ only in capitals count as the same.
-
-### DELETE /event-types/{id}
-
-Deletes an event type by id. Its associated default booking configuration is also removed through the data model.
-
-- Auth: bearer access token required
-- Path params:
-  - `id: string`
-- Success `204`: no response body
-- Common errors:
-  - `400` with `eventTypeId must not contain control characters.`
-  - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
-  - `404` event type not found
+  - `404` with `Event type not found.` or `Event base type not found.`
+  - `409` with `An Event Type with this name already exists. Please enter a different name.` Names are unique across all base types, counting disabled event types. Names that differ only in capitals, in outer spaces, in how an accent is encoded, or in zero-width spaces count as the same.
+  - `409` with `This event base type is disabled. Choose another.` when the event type would move to a disabled base type. It can keep the one it has.
 
 ## Service Providers
 
@@ -1525,83 +1580,6 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service not found
-
-## Default Booking Configurations
-
-### GET /default-booking-configurations
-
-Lists default booking configurations using cursor pagination.
-
-- Auth: bearer access token required
-- Query params:
-  - `limit?: integer`
-  - `cursor?: string`
-- Success `200`:
-
-```json
-{
-  "defaultBookingConfigurations": [
-    {
-      "id": "uuid",
-      "createdAt": "2026-04-12T10:00:00.000Z",
-      "updatedAt": "2026-04-12T10:00:00.000Z",
-      "eventTypeId": "uuid",
-      "defaultStartTime": "08:00:00",
-      "defaultDurationInMinutes": 240
-    }
-  ],
-  "pageInfo": {
-    "limit": 20,
-    "hasNextPage": false,
-    "nextCursor": null
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid `limit` or `cursor`
-  - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
-
-### PUT /default-booking-configurations/{id}
-
-Replaces a default booking configuration. `defaultStartTime` must be sent as `HH:mm` or `HH:mm:ss` and is always returned as `HH:mm:ss`.
-
-- Auth: bearer access token required
-- Path params:
-  - `id: string`
-- Request body:
-
-```json
-{
-  "eventTypeId": "uuid",
-  "defaultStartTime": "09:30",
-  "defaultDurationInMinutes": 150
-}
-```
-
-- Success `200`:
-
-```json
-{
-  "defaultBookingConfiguration": {
-    "id": "uuid",
-    "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:05:00.000Z",
-    "eventTypeId": "uuid",
-    "defaultStartTime": "09:30:00",
-    "defaultDurationInMinutes": 150
-  }
-}
-```
-
-- Common errors:
-  - `400` invalid or missing `eventTypeId`, `defaultStartTime`, or `defaultDurationInMinutes`
-  - `400` with `defaultBookingConfigurationId must not contain control characters.`
-  - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
-  - `404` configuration not found or referenced event type not found
-  - `409` another configuration already exists for the same event type
 
 ## Event Bookings
 

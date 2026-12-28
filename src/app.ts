@@ -6,9 +6,6 @@ import {calendarEventRouter} from "./calendar-event/calendar-event.router.js";
 import {callRecordRouter} from "./call-record/call-record.router.js";
 import {appConfig} from "./config/app.js";
 import {customerInteractionRouter} from "./customer-interaction/customer-interaction.router.js";
-import {
-    defaultBookingConfigurationRouter
-} from "./default-booking-configuration/default-booking-configuration.router.js";
 import {eventBaseTypeRouter} from "./event-base-type/event-base-type.router.js";
 import {eventBookingRouter} from "./event-booking/event-booking.router.js";
 import {eventStatusRouter} from "./event-status/event-status.router.js";
@@ -142,7 +139,6 @@ app.use("/event-bookings", eventBookingRouter);
 app.use("/calendar-events", calendarEventRouter);
 app.use("/call-records", callRecordRouter);
 app.use("/customer-interactions", customerInteractionRouter);
-app.use("/default-booking-configurations", defaultBookingConfigurationRouter);
 app.use("/event-base-types", eventBaseTypeRouter);
 app.use("/event-statuses", eventStatusRouter);
 app.use("/event-types", eventTypeRouter);

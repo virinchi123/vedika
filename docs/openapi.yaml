@@ -23,6 +23,7 @@ tags:
   - name: Service Categories
   - name: Role Assignments
   - name: Event Statuses
+  - name: Event Base Types
   - name: Event Types
   - name: Service Providers
   - name: Files
@@ -686,6 +687,99 @@ paths:
                 noPursuitStatus:
                   value:
                     error: Keep at least one Pursuit status enabled, so new events can be created.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /event-base-types:
+    get:
+      tags: [Event Base Types]
+      operationId: listEventBaseTypes
+      summary: List event base types
+      description: Returns every event base type, enabled or disabled, oldest first and without pagination.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every event base type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBaseTypesEnvelope'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Event Base Types]
+      operationId: createEventBaseType
+      summary: Create event base type
+      description: Creates an enabled event base type.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBaseTypeRequest'
+      responses:
+        '201':
+          description: Event base type created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBaseTypeEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The name is already used by another event base type, enabled or disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: An Event Base Type with this name already exists. Please enter a different name.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Event Base Types]
+      operationId: saveEventBaseTypeChanges
+      summary: Save event base type changes
+      description: |
+        Changes the start times and lengths of event base types, and enables or disables them. Every change in the
+        request is saved, or none is. An event base type can't be deleted or renamed. Disabling one leaves its event
+        types and their events unchanged.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBaseTypeChangesRequest'
+      responses:
+        '200':
+          description: Every event base type, after the changes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBaseTypesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2600,6 +2694,91 @@ components:
             $ref: '#/components/schemas/EventStatus'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
+
+    EventBaseType:
+      type: object
+      required: [id, name, enabled, defaultStartTime, defaultDurationInMinutes, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Unique, ignoring capitals.
+        enabled:
+          type: boolean
+        defaultStartTime:
+          type: string
+          pattern: '^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$'
+          description: Time of day in `HH:mm:ss` format.
+        defaultDurationInMinutes:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    EventBaseTypeRequest:
+      type: object
+      required: [name, defaultStartTime, defaultDurationInMinutes]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
+        defaultStartTime:
+          type: string
+          pattern: '^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$'
+          description: Time of day in `HH:mm` or `HH:mm:ss` format.
+        defaultDurationInMinutes:
+          type: integer
+          minimum: 1
+          maximum: 59940
+
+    EventBaseTypeChangesRequest:
+      type: object
+      required: [update]
+      properties:
+        update:
+          type: array
+          description: Each item needs `defaultStartTime`, `defaultDurationInMinutes` or `enabled`. A field that is left out keeps its value. An id can appear only once, and a `name` returns 400.
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [id]
+            properties:
+              id:
+                type: string
+              defaultStartTime:
+                type: string
+                pattern: '^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$'
+                description: Time of day in `HH:mm` or `HH:mm:ss` format.
+              defaultDurationInMinutes:
+                type: integer
+                minimum: 1
+                maximum: 59940
+              enabled:
+                type: boolean
+
+    EventBaseTypeEnvelope:
+      type: object
+      required: [eventBaseType]
+      properties:
+        eventBaseType:
+          $ref: '#/components/schemas/EventBaseType'
+
+    EventBaseTypesEnvelope:
+      type: object
+      required: [eventBaseTypes]
+      properties:
+        eventBaseTypes:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: '#/components/schemas/EventBaseType'
 
     EventType:
       type: object

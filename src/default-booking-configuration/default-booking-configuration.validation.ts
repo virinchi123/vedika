@@ -1,43 +1,12 @@
 import { HttpError } from "../auth/http-error.js";
-import {
-  createCrudValidators,
-  ensureRequiredString,
-  parseId,
-} from "../lib/crud-validation.js";
+import { createCrudValidators, parseId } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor } from "../lib/listing.js";
+import { parseTimeOfDay } from "../lib/time-of-day.js";
 import type {
   DefaultBookingConfigurationListCursor,
   DefaultBookingConfigurationPayload,
   ListDefaultBookingConfigurationsInput,
 } from "./default-booking-configuration.service.js";
-
-const timeOfDayPattern = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
-
-const parseDefaultStartTime = (value: unknown): Date => {
-  const defaultStartTime = ensureRequiredString(value, "defaultStartTime");
-  const timeMatch = defaultStartTime.match(timeOfDayPattern);
-
-  if (timeMatch === null) {
-    throw new HttpError(
-      400,
-      "defaultStartTime must be a valid time of day in HH:mm or HH:mm:ss format.",
-    );
-  }
-
-  const [, hours, minutes, seconds = "00"] = timeMatch;
-
-  return new Date(
-    Date.UTC(
-      1970,
-      0,
-      1,
-      Number(hours),
-      Number(minutes),
-      Number(seconds),
-      0,
-    ),
-  );
-};
 
 const parseDefaultDurationInMinutes = (value: unknown): number => {
   if (
@@ -59,7 +28,7 @@ const parseDefaultBookingConfigurationPayload = (
 ): DefaultBookingConfigurationPayload => {
   return {
     eventTypeId: parseId(payload.eventTypeId, "eventTypeId"),
-    defaultStartTime: parseDefaultStartTime(payload.defaultStartTime),
+    defaultStartTime: parseTimeOfDay(payload.defaultStartTime, "defaultStartTime"),
     defaultDurationInMinutes: parseDefaultDurationInMinutes(
       payload.defaultDurationInMinutes,
     ),

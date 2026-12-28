@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `58` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `40` protected business routes.
+Vedika exposes `61` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `43` protected business routes.
 
 ## Shared Conventions
 
@@ -43,7 +43,7 @@ Vedika exposes `58` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - Datetimes use ISO-8601 UTC strings such as `2026-04-20T10:00:00.000Z`
   - `fromDate` and `toDate` filters use `YYYY-MM-DD`
   - `defaultStartTime` responses use `HH:mm:ss`
-  - `defaultStartTime` updates accept `HH:mm` or `HH:mm:ss`
+  - `defaultStartTime` requests accept `HH:mm` or `HH:mm:ss`
 - `PUT` endpoints are full replacements, except those that say they keep omitted fields:
   - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
   - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
@@ -785,6 +785,113 @@ Adds, renames, enables and disables event statuses. Every change in the request 
   - `404` with `Event status not found.`
   - `409` with a message such as `"Booked" already exists under Confirmed.` Names are unique within a type, counting disabled statuses. Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
   - `409` with `Keep at least one Pursuit status enabled, so new events can be created.`
+
+## Event Base Types
+
+An event base type holds the default start time and length of the events whose types belong to it. Base types can't be deleted or renamed, only disabled. Disabling one leaves its event types and their events unchanged.
+
+### GET /event-base-types
+
+Lists every base type, enabled or disabled, oldest first and without pagination.
+
+- Auth: bearer access token required
+- Success `200`:
+
+```json
+{
+  "eventBaseTypes": [
+    {
+      "id": "uuid",
+      "name": "Marriage",
+      "enabled": true,
+      "defaultStartTime": "08:00:00",
+      "defaultDurationInMinutes": 240,
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    }
+  ]
+}
+```
+
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+
+### POST /event-base-types
+
+Creates an enabled base type. Every field is required.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "name": "Housewarming",
+  "defaultStartTime": "06:30:00",
+  "defaultDurationInMinutes": 90
+}
+```
+
+- Success `201`:
+
+```json
+{
+  "eventBaseType": {
+    "id": "uuid",
+    "name": "Housewarming",
+    "enabled": true,
+    "defaultStartTime": "06:30:00",
+    "defaultDurationInMinutes": 90,
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:00:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `Event base type name must be a string.`
+  - `400` with `Event base type name is required.` or `Event base type name must be 80 characters or fewer.`
+  - `400` with `Event base type name must not contain control characters.`
+  - `400` with `defaultStartTime must be a string.`, `defaultStartTime is required.` or `defaultStartTime must be a valid time of day in HH:mm or HH:mm:ss format.`
+  - `400` with `defaultDurationInMinutes must be a whole number from 1 to 59940.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `409` with `An Event Base Type with this name already exists. Please enter a different name.` Disabled base types count too. Names that differ only in capitals, in outer spaces, in how an accent is encoded, or in zero-width spaces count as the same.
+
+### PATCH /event-base-types
+
+Changes the start times and lengths of base types, and enables or disables them. Every change in the request is saved, or none is.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "update": [
+    {
+      "id": "uuid",
+      "defaultStartTime": "18:30:00",
+      "defaultDurationInMinutes": 180,
+      "enabled": false
+    }
+  ]
+}
+```
+
+- `update` holds 1 to 100 items. Each needs `defaultStartTime`, `defaultDurationInMinutes` or `enabled`. A field that is left out keeps its value.
+- Success `200`: every base type, in the same shape and order as `GET /event-base-types`.
+- Common errors:
+  - `400` with `At least one change must be provided.` or `At most 100 changes can be saved at once.`
+  - `400` with `update must be an array.` or `update[0] must be an object.`
+  - `400` with `An event base type can't be renamed.` when an item has a `name`
+  - `400` with `At least one of defaultStartTime, defaultDurationInMinutes or enabled must be provided.`
+  - `400` invalid `defaultStartTime` or `defaultDurationInMinutes`, with the same messages as `POST /event-base-types`
+  - `400` with `enabled must be a boolean.`
+  - `400` with `Each event base type can be changed only once.`
+  - `400` with a message naming `eventBaseTypeId` when an `id` is missing, blank or contains control characters
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Event base type not found.`
 
 ## Event Types
 

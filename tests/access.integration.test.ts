@@ -57,6 +57,7 @@ afterEach(resetCallRecordStorageForTesting);
 const createRecords = async () => {
   const eventStatus = await prisma.eventStatus.create({ data: { name: "Enquiry", type: "PURSUIT" } });
   const nextEventStatus = await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED" } });
+  const eventBaseType = await prisma.eventBaseType.findFirstOrThrow({ where: { name: "Marriage" } });
   const eventType = await prisma.eventType.create({
     data: { name: "Wedding", defaultBookingConfiguration: { create: {} } },
     include: { defaultBookingConfiguration: true },
@@ -95,6 +96,7 @@ const createRecords = async () => {
   return {
     eventStatus,
     nextEventStatus,
+    eventBaseType,
     eventType,
     defaultBookingConfiguration: eventType.defaultBookingConfiguration!,
     serviceProvider,
@@ -161,6 +163,11 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       id: records.defaultBookingConfiguration.id,
       body: { eventTypeId: records.eventType.id, defaultStartTime: "09:30", defaultDurationInMinutes: 60 },
     },
+    "GET /event-base-types": {},
+    "POST /event-base-types": {
+      body: { name: "New base type", defaultStartTime: "09:30:00", defaultDurationInMinutes: 60 },
+    },
+    "PATCH /event-base-types": { body: { update: [{ id: records.eventBaseType.id, defaultDurationInMinutes: 60 }] } },
     "GET /event-statuses": {},
     "PATCH /event-statuses": {
       body: {
@@ -426,6 +433,7 @@ describe("business routes", () => {
       ["PATCH /event-bookings/:id/status", { eventStatusId: badId }, "eventStatusId"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
       ["PUT /default-booking-configurations/:id", { eventTypeId: badId }, "eventTypeId"],
+      ["PATCH /event-base-types", { update: [{ id: badId, enabled: true }] }, "eventBaseTypeId"],
       ["PATCH /event-statuses", { update: [{ id: badId, enabled: true }] }, "eventStatusId"],
       ["POST /files", { eventBookingId: badId }, "eventBookingId"],
       ["POST /followups", { eventBookingId: badId }, "eventBookingId"],

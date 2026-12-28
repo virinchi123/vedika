@@ -12,6 +12,7 @@ import {
 import { createCreatedAtCrudService } from "../lib/crud-service.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { formatTimeOfDay } from "../lib/time-of-day.js";
 
 const defaultBookingConfigurationSelect = {
   id: true,
@@ -60,14 +61,6 @@ const defaultBookingConfigurationCrud = createCreatedAtCrudService<
   notFoundMessage: "Default booking configuration not found.",
   uniqueConstraintMessages: defaultBookingConfigurationConflictMessages,
 });
-
-const formatTimeOfDay = (value: Date): string => {
-  const hours = String(value.getUTCHours()).padStart(2, "0");
-  const minutes = String(value.getUTCMinutes()).padStart(2, "0");
-  const seconds = String(value.getUTCSeconds()).padStart(2, "0");
-
-  return `${hours}:${minutes}:${seconds}`;
-};
 
 const toResponse = (
   record: DefaultBookingConfigurationRecord,

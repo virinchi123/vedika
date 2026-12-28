@@ -56,6 +56,7 @@ afterEach(resetCallRecordStorageForTesting);
 
 const createRecords = async () => {
   const eventStatus = await prisma.eventStatus.create({ data: { name: "Enquiry", type: "PURSUIT" } });
+  const nextEventStatus = await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED" } });
   const eventType = await prisma.eventType.create({
     data: { name: "Wedding", defaultBookingConfiguration: { create: {} } },
     include: { defaultBookingConfiguration: true },
@@ -93,6 +94,7 @@ const createRecords = async () => {
 
   return {
     eventStatus,
+    nextEventStatus,
     eventType,
     defaultBookingConfiguration: eventType.defaultBookingConfiguration!,
     serviceProvider,
@@ -135,6 +137,10 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /event-bookings/:id": { id: records.eventBooking.id },
     "POST /event-bookings": { body: eventBooking },
     "PUT /event-bookings/:id": { id: records.eventBooking.id, body: eventBooking },
+    "PATCH /event-bookings/:id/status": {
+      id: records.eventBooking.id,
+      body: { eventStatusId: records.nextEventStatus.id },
+    },
     "DELETE /event-bookings/:id": { id: unused.eventBooking.id },
     "GET /calendar-events": { query: "?fromDate=2026-04-01&toDate=2026-04-30" },
     "GET /call-records": {},
@@ -415,6 +421,8 @@ describe("business routes", () => {
       ["POST /event-bookings", { eventStatusId: badId }, "eventStatusId"],
       ["POST /event-bookings", { eventTypeId: badId }, "eventTypeId"],
       ["POST /event-bookings", { serviceProviderIds: [badId] }, "serviceProviderIds[0]"],
+      ["PUT /event-bookings/:id", { eventStatusId: badId }, "eventStatusId"],
+      ["PATCH /event-bookings/:id/status", { eventStatusId: badId }, "eventStatusId"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
       ["PUT /default-booking-configurations/:id", { eventTypeId: badId }, "eventTypeId"],
       ["PATCH /event-statuses", { update: [{ id: badId, enabled: true }] }, "eventStatusId"],

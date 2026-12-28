@@ -1,6 +1,7 @@
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import {
+  changeEventBookingStatus,
   createEventBooking,
   deleteEventBooking,
   getEventBookingById,
@@ -8,6 +9,7 @@ import {
   updateEventBooking,
 } from "./event-booking.service.js";
 import {
+  parseChangeEventBookingStatusInput,
   parseCreateEventBookingInput,
   parseEventBookingId,
   parseListEventBookingsInput,
@@ -42,6 +44,20 @@ eventBookingRouter.get(
   asyncHandler(async (request, response) => {
     const eventBooking = await getEventBookingById(
       parseEventBookingId(request.params.id),
+    );
+
+    response.status(200).json({
+      eventBooking,
+    });
+  }),
+);
+
+eventBookingRouter.patch(
+  "/:id/status",
+  asyncHandler(async (request, response) => {
+    const eventBooking = await changeEventBookingStatus(
+      parseEventBookingId(request.params.id),
+      parseChangeEventBookingStatusInput(request.body),
     );
 
     response.status(200).json({

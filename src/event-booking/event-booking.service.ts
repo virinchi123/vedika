@@ -83,6 +83,13 @@ export type EventBookingPayload = {
   serviceProviderIds: string[];
 };
 
+// Without a status, an update keeps the one that the event has.
+export type EventBookingUpdatePayload = Omit<EventBookingPayload, "eventStatusId"> & {
+  eventStatusId: string | undefined;
+};
+
+type EventBookingReferences = Pick<EventBookingPayload, "eventTypeId" | "serviceProviderIds">;
+
 export type EventBookingResponse = EventBookingRecord;
 export type EventBookingDetailResponse = Omit<
   EventBookingDetailRecord,
@@ -181,14 +188,14 @@ const assertServiceProvidersExist = async (
 // The event status isn't checked here, because event-status-rules.ts does that.
 const assertReferencesExist = async (
   tx: Prisma.TransactionClient,
-  data: EventBookingPayload,
+  data: EventBookingReferences,
 ): Promise<void> => {
   await assertEventTypeExists(tx, data.eventTypeId);
   await assertServiceProvidersExist(tx, data.serviceProviderIds);
 };
 
 const findMissingReferenceError = async (
-  data: EventBookingPayload,
+  data: EventBookingReferences,
 ): Promise<HttpError | null> => {
   const eventType = await prisma.eventType.findUnique({
     where: {
@@ -427,23 +434,58 @@ export const createEventBooking = async (
   }
 };
 
+// Until the transaction ends, other changes to this event wait, but payments and follow-ups for it can still be added.
+const lockEventBooking = async (
+  tx: Prisma.TransactionClient,
+  id: string,
+): Promise<{ eventStatusId: string }> => {
+  const [eventBooking] = await tx.$queryRaw<Array<{ eventStatusId: string }>>`
+    SELECT "eventStatusId" FROM "EventBooking" WHERE "id" = ${id} FOR NO KEY UPDATE
+  `;
+
+  if (eventBooking === undefined) {
+    throw eventBookingNotFoundError();
+  }
+
+  return eventBooking;
+};
+
+export const changeEventBookingStatus = (
+  id: string,
+  eventStatusId: string,
+): Promise<EventBookingResponse> =>
+  prisma.$transaction(async (tx) => {
+    const current = await lockEventBooking(tx, id);
+    await assertStatusChangeAllowed(tx, current.eventStatusId, eventStatusId);
+
+    return tx.eventBooking.update({
+      where: { id },
+      data: { eventStatusId },
+      select: eventBookingSelect,
+    });
+  });
+
 export const updateEventBooking = async (
   id: string,
-  data: EventBookingPayload,
+  data: EventBookingUpdatePayload,
 ): Promise<EventBookingResponse> => {
   const { serviceProviderIds, ...eventBookingData } = data;
 
   try {
     return await prisma.$transaction(async (tx) => {
-      // Later changes to this event wait, but payments and follow-ups for it can still be added.
-      await tx.$queryRaw`SELECT 1 FROM "EventBooking" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      const current = await lockEventBooking(tx, id);
 
-      const existingEventBooking = await tx.eventBooking.findUnique({
+      if (data.eventStatusId !== undefined) {
+        await assertStatusChangeAllowed(tx, current.eventStatusId, data.eventStatusId);
+      }
+
+      await assertReferencesExist(tx, data);
+
+      const existingEventBooking = await tx.eventBooking.findUniqueOrThrow({
         where: {
           id,
         },
         select: {
-          eventStatusId: true,
           serviceProviders: {
             select: {
               id: true,
@@ -456,13 +498,6 @@ export const updateEventBooking = async (
           },
         },
       });
-
-      if (existingEventBooking === null) {
-        throw eventBookingNotFoundError();
-      }
-
-      await assertStatusChangeAllowed(tx, existingEventBooking.eventStatusId, data.eventStatusId);
-      await assertReferencesExist(tx, data);
 
       const updatedEventBooking = await tx.eventBooking.update({
         where: {

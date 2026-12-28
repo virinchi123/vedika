@@ -9,6 +9,7 @@ import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   EventBookingListCursor,
   EventBookingPayload,
+  EventBookingUpdatePayload,
   ListEventBookingsInput,
 } from "./event-booking.service.js";
 
@@ -144,17 +145,16 @@ const parseRequiredServiceProviderIds = (value: unknown): string[] => {
   return parseServiceProviderIds(value);
 };
 
-const parseEventBookingPayload = (
-  value: unknown,
-  options?: {
-    requireServiceProviderIds?: boolean;
-  },
-): EventBookingPayload => {
-  const payload = ensureObject(value, "body");
+const parseEventStatusId = (value: unknown): string => {
+  return parseId(value, "eventStatusId");
+};
 
+// The fields that create and update read in the same way.
+const parseCommonFields = (
+  payload: Record<string, unknown>,
+): Omit<EventBookingPayload, "eventStatusId" | "serviceProviderIds"> => {
   return {
     mode: parseEventBookingMode(payload.mode),
-    eventStatusId: parseId(payload.eventStatusId, "eventStatusId"),
     eventTypeId: parseId(payload.eventTypeId, "eventTypeId"),
     bookingStart: parseRequiredDateTime(payload.bookingStart, "bookingStart"),
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
@@ -164,9 +164,6 @@ const parseEventBookingPayload = (
     phoneNumber2: parseOptionalString(payload.phoneNumber2, "phoneNumber2"),
     phoneNumber3: parseOptionalString(payload.phoneNumber3, "phoneNumber3"),
     referredBy: parseOptionalString(payload.referredBy, "referredBy"),
-    serviceProviderIds: options?.requireServiceProviderIds
-      ? parseRequiredServiceProviderIds(payload.serviceProviderIds)
-      : parseServiceProviderIds(payload.serviceProviderIds),
   };
 };
 
@@ -204,9 +201,26 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
   };
 };
 
-export const parseCreateEventBookingInput = parseEventBookingPayload;
-export const parseUpdateEventBookingInput = (value: unknown): EventBookingPayload => {
-  return parseEventBookingPayload(value, {
-    requireServiceProviderIds: true,
-  });
+export const parseCreateEventBookingInput = (value: unknown): EventBookingPayload => {
+  const payload = ensureObject(value, "body");
+
+  return {
+    ...parseCommonFields(payload),
+    eventStatusId: parseEventStatusId(payload.eventStatusId),
+    serviceProviderIds: parseServiceProviderIds(payload.serviceProviderIds),
+  };
+};
+
+export const parseUpdateEventBookingInput = (value: unknown): EventBookingUpdatePayload => {
+  const payload = ensureObject(value, "body");
+
+  return {
+    ...parseCommonFields(payload),
+    eventStatusId: payload.eventStatusId === undefined ? undefined : parseEventStatusId(payload.eventStatusId),
+    serviceProviderIds: parseRequiredServiceProviderIds(payload.serviceProviderIds),
+  };
+};
+
+export const parseChangeEventBookingStatusInput = (value: unknown): string => {
+  return parseEventStatusId(ensureObject(value, "body").eventStatusId);
 };

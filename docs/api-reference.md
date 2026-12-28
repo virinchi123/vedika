@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `56` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `39` protected business routes.
+Vedika exposes `57` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `40` protected business routes.
 
 ## Shared Conventions
 
@@ -47,6 +47,7 @@ Vedika exposes `56` JSON endpoints: `1` health check, `4` auth routes, `3` user 
 - `PUT` endpoints are full replacements, except those that say they keep omitted fields:
   - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
   - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
+  - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create
@@ -1630,7 +1631,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 ### PUT /event-bookings/{id}
 
-Replaces an event booking. This is a full update, `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
+Replaces an event booking. This is a full update, except that the event keeps its status when `eventStatusId` is omitted. `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
 
 An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)). Sending the status that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
@@ -1689,6 +1690,32 @@ An event can change only to an enabled event status whose type is in the `nextTy
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found, or referenced related records not found
+  - `409` with a message such as `An event can't move from Pursuit to Closed.`
+  - `409` with `This event is closed, so its status can't change.`
+  - `409` with `This event status is disabled. Choose another.`
+
+### PATCH /event-bookings/{id}/status
+
+Changes only the event status. The event's other fields, linked providers, `Service` rows and payments stay as they are. The status rules are those of [PUT /event-bookings/{id}](#put-event-bookingsid).
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body:
+
+```json
+{
+  "eventStatusId": "uuid"
+}
+```
+
+- Success `200`: the event booking, in the same shape as the `PUT` response
+- Common errors:
+  - `400` missing, `null` or blank `eventStatusId`
+  - `400` with `eventBookingId must not contain control characters.` or the same message for `eventStatusId`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Event booking not found.` or `Event status not found.`
   - `409` with a message such as `An event can't move from Pursuit to Closed.`
   - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`

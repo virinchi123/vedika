@@ -1466,7 +1466,8 @@ paths:
       description: |
         Replaces an event booking.
 
-        This is a full update. `serviceProviderIds` is required; send an empty array to clear all linked providers.
+        This is a full update, except that the event keeps its status when `eventStatusId` is omitted.
+        `serviceProviderIds` is required; send an empty array to clear all linked providers.
         The response still does not echo provider ids back. The final provider selection is also synced to backing
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
@@ -1539,6 +1540,63 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+
+  /event-bookings/{id}/status:
+    patch:
+      tags: [Event Bookings]
+      operationId: changeEventBookingStatus
+      summary: Change event booking status
+      description: |
+        Changes only the event status. The event's other fields, linked providers, `Service` rows and payments stay as
+        they are.
+
+        An event can change only to an enabled event status whose type is in the `nextTypes` of its current one.
+        Sending the status that the event already has isn't a change, and is always accepted.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBookingStatusPatchRequest'
+      responses:
+        '200':
+          description: Event booking updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBookingEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The event can't move to that event status, or the status is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                changeNotAllowed:
+                  value:
+                    error: An event can't move from Pursuit to Closed.
+                eventClosed:
+                  value:
+                    error: This event is closed, so its status can't change.
+                statusDisabled:
+                  value:
+                    error: This event status is disabled. Choose another.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /customer-interactions:
     get:
@@ -2940,13 +2998,12 @@ components:
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
 
-    EventBookingRequest:
+    EventBookingCommonFields:
       type: object
       required:
         [
           mode,
           bookingStatusId,
-          eventStatusId,
           eventTypeId,
           bookingStart,
           bookingEnd,
@@ -2957,9 +3014,6 @@ components:
         mode:
           $ref: '#/components/schemas/EventBookingMode'
         bookingStatusId:
-          type: string
-          minLength: 1
-        eventStatusId:
           type: string
           minLength: 1
         eventTypeId:
@@ -2990,25 +3044,47 @@ components:
         referredBy:
           type: string
           nullable: true
-        serviceProviderIds:
-          type: array
-          description: Optional array of service-provider ids on create. Omitted or empty means no linked providers.
-          items:
-            type: string
-            minLength: 1
+
+    EventBookingRequest:
+      allOf:
+        - $ref: '#/components/schemas/EventBookingCommonFields'
+        - type: object
+          required: [eventStatusId]
+          properties:
+            eventStatusId:
+              type: string
+              minLength: 1
+            serviceProviderIds:
+              type: array
+              description: Optional array of service-provider ids on create. Omitted or empty means no linked providers.
+              items:
+                type: string
+                minLength: 1
 
     EventBookingUpdateRequest:
       allOf:
-        - $ref: '#/components/schemas/EventBookingRequest'
+        - $ref: '#/components/schemas/EventBookingCommonFields'
         - type: object
           required: [serviceProviderIds]
           properties:
+            eventStatusId:
+              type: string
+              minLength: 1
+              description: Omit it to keep the event's current status.
             serviceProviderIds:
               type: array
               description: Required on update. Send an empty array to clear all linked providers.
               items:
                 type: string
                 minLength: 1
+
+    EventBookingStatusPatchRequest:
+      type: object
+      required: [eventStatusId]
+      properties:
+        eventStatusId:
+          type: string
+          minLength: 1
 
     EventBooking:
       type: object

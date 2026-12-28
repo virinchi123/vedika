@@ -53,7 +53,7 @@ const createServiceProviderRecord = async (name: string) => {
 
 type EventBookingPayloadOverrides = Partial<{
   mode: EventBookingMode;
-  eventStatusId: string;
+  eventStatusId: string | null;
   eventTypeId: string;
   bookingStart: string;
   bookingEnd: string;
@@ -152,7 +152,7 @@ const listServicesForEventBooking = async (eventBookingId: string) => {
 
 const disabledStatusMessage = "This event status is disabled. Choose another.";
 const lockStatuses = 'SELECT "id", "type", "enabled" FROM "EventStatus"';
-const lockEvent = 'SELECT 1 FROM "EventBooking"';
+const lockEvent = 'SELECT "eventStatusId" FROM "EventBooking"';
 
 const createEvent = async (accessToken: string, payload: EventBookingPayloadOverrides) =>
   api.post("/event-bookings").set("Authorization", `Bearer ${accessToken}`).send(payload);
@@ -160,8 +160,17 @@ const createEvent = async (accessToken: string, payload: EventBookingPayloadOver
 const updateEvent = async (accessToken: string, id: string, payload: EventBookingPayloadOverrides) =>
   api.put(`/event-bookings/${id}`).set("Authorization", `Bearer ${accessToken}`).send(payload);
 
+const changeStatus = async (accessToken: string, id: string, eventStatusId: string) =>
+  api.patch(`/event-bookings/${id}/status`).set("Authorization", `Bearer ${accessToken}`).send({ eventStatusId });
+
 const readEvent = (id: string) =>
-  prisma.eventBooking.findUniqueOrThrow({ where: { id }, include: { serviceProviders: true, services: true } });
+  prisma.eventBooking.findUniqueOrThrow({
+    where: { id },
+    include: {
+      serviceProviders: { orderBy: { id: "asc" } },
+      services: { orderBy: { id: "asc" }, include: { payments: { orderBy: { id: "asc" } } } },
+    },
+  });
 
 const assertRefused = (response: Awaited<ReturnType<typeof updateEvent>>, status: number, error: string) => {
   assert.equal(response.status, status, `${error} ${response.text}`);
@@ -1288,13 +1297,18 @@ describe("event status rules", { skip: !eventBookingTableExists }, () => {
       const accessToken = await registerAndAuthenticate();
       const references = await createReferences(from);
       const { id: eventStatusId } = await createEventStatus(to);
-      const { id } = await createEventBookingRecord(references);
 
-      const response = await updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId }));
+      for (const send of [
+        (id: string) => updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId })),
+        (id: string) => changeStatus(accessToken, id, eventStatusId),
+      ]) {
+        const { id } = await createEventBookingRecord(references);
+        const response = await send(id);
 
-      assert.equal(response.status, 200, response.text);
-      assert.equal(response.body.eventBooking.eventStatusId, eventStatusId);
-      assert.equal((await readEvent(id)).eventStatusId, eventStatusId);
+        assert.equal(response.status, 200, response.text);
+        assert.equal(response.body.eventBooking.eventStatusId, eventStatusId);
+        assert.equal((await readEvent(id)).eventStatusId, eventStatusId);
+      }
     });
   }
 
@@ -1328,6 +1342,7 @@ describe("event status rules", { skip: !eventBookingTableExists }, () => {
         );
 
         assertRefused(response, 409, error);
+        assertRefused(await changeStatus(accessToken, id, eventStatusId), 409, error);
         assert.deepEqual(await readEvent(id), before);
       }
     });
@@ -1352,26 +1367,28 @@ describe("event status rules", { skip: !eventBookingTableExists }, () => {
     );
   });
 
-  for (const [first, second, error] of [
-    ["CANCELLED", "CLOSED", "An event can't move from Cancelled to Closed."],
-    ["CLOSED", "CANCELLED", closedMessage],
+  for (const [first, second, error, firstRequest] of [
+    ["CANCELLED", "CLOSED", "An event can't move from Cancelled to Closed.", "PUT"],
+    ["CLOSED", "CANCELLED", closedMessage, "PATCH"],
   ] as const) {
-    it(`accept one of two changes at the same time, when ${first} comes before ${second}`, async () => {
+    it(`accept one of two changes at the same time, when ${first} by ${firstRequest} comes before ${second}`, async () => {
       const accessToken = await registerAndAuthenticate();
       const references = await createReferences("CONFIRMED");
       const firstStatus = await createEventStatus(first);
       const secondStatus = await createEventStatus(second);
       const { id } = await createEventBookingRecord(references);
-      const moveTo = (eventStatusId: string) =>
+      const put = (eventStatusId: string) =>
         updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId }));
+      const patch = (eventStatusId: string) => changeStatus(accessToken, id, eventStatusId);
+      const [sendFirst, sendSecond] = firstRequest === "PUT" ? [put, patch] : [patch, put];
       let responses: Array<ReturnType<typeof updateEvent>> = [];
 
       // Holds the first request after it has locked the event, so the second one starts before the first is saved.
       await prisma.$transaction(async (transactionClient) => {
         await transactionClient.$queryRaw`SELECT 1 FROM "EventStatus" WHERE "id" = ${firstStatus.id} FOR NO KEY UPDATE`;
-        const firstResponse = moveTo(firstStatus.id);
+        const firstResponse = sendFirst(firstStatus.id);
         await waitForBlockedStatement(lockStatuses);
-        responses = [firstResponse, moveTo(secondStatus.id)];
+        responses = [firstResponse, sendSecond(secondStatus.id)];
         await waitForBlockedStatement(lockEvent);
       });
 
@@ -1382,6 +1399,135 @@ describe("event status rules", { skip: !eventBookingTableExists }, () => {
       assert.equal((await readEvent(id)).eventStatusId, firstStatus.id);
     });
   }
+});
+
+describe("changing only an event's status", { skip: !eventBookingTableExists }, () => {
+  it("leaves its vendors, services, payments and other fields as they were", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const nextStatus = await createEventStatus("CONFIRMED");
+    const lights = await createServiceProviderRecord("Lights");
+    const catering = await createServiceProviderRecord("Catering");
+    const { id } = await createEventBookingRecord(references, {
+      serviceProviders: { connect: [{ id: lights.id }, { id: catering.id }] },
+    });
+    await prisma.service.create({
+      data: {
+        serviceProviderId: lights.id,
+        eventBookingId: id,
+        contractedAmount: "12000.00",
+        customerPaidAmount: "11800.00",
+        grossCommission: "1200.00",
+        deduction: "50.00",
+        commissionPaidAmount: "1150.00",
+        payments: { create: { mode: "CASH", amount: "100.00", date: new Date("2026-04-12") } },
+      },
+    });
+    await prisma.service.create({
+      data: { serviceProviderId: catering.id, eventBookingId: id, contractedAmount: "45000.00" },
+    });
+    const before = await readEvent(id);
+
+    const response = await changeStatus(accessToken, id, nextStatus.id);
+
+    assert.equal(response.status, 200, response.text);
+    const after = await readEvent(id);
+    assert.deepEqual(after, { ...before, eventStatusId: nextStatus.id, updatedAt: after.updatedAt });
+    const { serviceProviders, services, ...eventBooking } = after;
+    assert.deepEqual(response.body, { eventBooking: JSON.parse(JSON.stringify(eventBooking)) });
+  });
+
+  it("accepts the status that the event already has, even a closed and disabled one", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id: eventStatusId } = await createEventStatus("CLOSED", false);
+    const { id } = await createEventBookingRecord(references, { eventStatusId });
+
+    const response = await changeStatus(accessToken, id, eventStatusId);
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.eventBooking.eventStatusId, eventStatusId);
+  });
+
+  it("answers 404 to an unknown event, then to an unknown status", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+
+    assertRefused(await changeStatus(accessToken, "missing-event", "missing-status"), 404, "Event booking not found.");
+    assertRefused(await changeStatus(accessToken, id, "missing-status"), 404, "Event status not found.");
+    assert.equal((await readEvent(id)).eventStatusId, references.eventStatus.id);
+  });
+
+  it("requires a status", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id } = await createEventBookingRecord(await createReferences());
+
+    for (const body of [{}, { eventStatusId: null }]) {
+      const response = await api
+        .patch(`/event-bookings/${id}/status`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(body);
+
+      assertRefused(response, 400, "eventStatusId must be a string.");
+    }
+  });
+});
+
+describe("event booking requests without a status", { skip: !eventBookingTableExists }, () => {
+  it("keep the event's status on update, even a closed and disabled one", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id: closedStatusId } = await createEventStatus("CLOSED", false);
+    const { id } = await createEventBookingRecord(references, { eventStatusId: closedStatusId });
+    const { eventStatusId: _, ...payload } = buildEventBookingPayload(references, { customerName: "Ananya Rao" });
+
+    const response = await updateEvent(accessToken, id, payload);
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.eventBooking.eventStatusId, closedStatusId);
+    const { eventStatusId, customerName } = await readEvent(id);
+    assert.deepEqual({ eventStatusId, customerName }, { eventStatusId: closedStatusId, customerName: "Ananya Rao" });
+  });
+
+  it("keep a status that changes while the update waits", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const nextStatus = await createEventStatus("CONFIRMED");
+    const { id } = await createEventBookingRecord(references);
+    const { eventStatusId: _, ...payload } = buildEventBookingPayload(references, { customerName: "Ananya Rao" });
+    let pending: ReturnType<typeof updateEvent> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.eventBooking.update({ where: { id }, data: { eventStatusId: nextStatus.id } });
+      pending = updateEvent(accessToken, id, payload);
+      await waitForBlockedStatement(lockEvent);
+    });
+
+    const response = await pending!;
+    assert.equal(response.status, 200, response.text);
+    const { eventStatusId, customerName } = await readEvent(id);
+    assert.deepEqual({ eventStatusId, customerName }, { eventStatusId: nextStatus.id, customerName: "Ananya Rao" });
+  });
+
+  it("are refused when the status is null, or when the event is new", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    const before = await readEvent(id);
+    const { eventStatusId: _, ...payload } = buildEventBookingPayload(references);
+
+    for (const response of [
+      await updateEvent(accessToken, id, { ...payload, eventStatusId: null }),
+      await createEvent(accessToken, { ...payload, eventStatusId: null }),
+      await createEvent(accessToken, payload),
+    ]) {
+      assertRefused(response, 400, "eventStatusId must be a string.");
+    }
+
+    assert.deepEqual(await readEvent(id), before);
+    assert.equal(await prisma.eventBooking.count(), 1);
+  });
 });
 
 describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
@@ -1417,6 +1563,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
     );
 
     assertRefused(response, 409, disabledStatusMessage);
+    assertRefused(await changeStatus(accessToken, id, disabled.id), 409, disabledStatusMessage);
     assert.deepEqual(await readEvent(id), before);
   });
 

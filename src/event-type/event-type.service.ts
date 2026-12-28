@@ -32,8 +32,9 @@ export type EventTypeResponse = EventTypeGetPayload<{
 export type ListEventTypesInput = CursorPageParams<EventTypeListCursor>;
 export type ListEventTypesResponse = CursorListResult<EventTypeResponse>;
 
+// The unique index is on lower(name). Prisma's adapter cuts that at its first closing bracket.
 const eventTypeConflictMessages = {
-  name: "An event type with that name already exists.",
+  "lower(name": "An event type with that name already exists.",
 } as const;
 
 const eventTypeCrud = createCreatedAtCrudService<EventTypePayload, typeof eventTypeSelect, EventTypeResponse>({

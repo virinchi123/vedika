@@ -851,7 +851,7 @@ Creates an event type. The server also creates a default booking configuration f
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `409` duplicate `name`
+  - `409` with `An event type with that name already exists.` Names that differ only in capitals count as the same.
 
 ### PUT /event-types/{id}
 
@@ -887,7 +887,7 @@ Replaces an event type record. This is a full update, so `name` is always requir
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event type not found
-  - `409` duplicate `name`
+  - `409` with `An event type with that name already exists.` Names that differ only in capitals count as the same.
 
 ### DELETE /event-types/{id}
 

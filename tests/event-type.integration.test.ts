@@ -240,6 +240,27 @@ describe("event type routes", () => {
     assert.equal(response.body.error, "An event type with that name already exists.");
   });
 
+  it("rejects names that differ only in capitals", async () => {
+    const accessToken = await registerAndAuthenticate();
+    await prisma.eventType.create({ data: { name: "Conference" } });
+    const { id } = await prisma.eventType.create({ data: { name: "Workshop" } });
+
+    for (const pendingResponse of [
+      api.post("/event-types"),
+      api.put(`/event-types/${id}`),
+    ]) {
+      const response = await pendingResponse
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ name: "CONFERENCE" });
+
+      assert.equal(response.status, 409);
+      assert.equal(response.body.error, "An event type with that name already exists.");
+    }
+
+    const eventTypes = await prisma.eventType.findMany({ orderBy: { name: "asc" } });
+    assert.deepEqual(eventTypes.map(({ name }) => name), ["Conference", "Workshop"]);
+  });
+
   it("requires name on full replacement updates", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingEventType = await prisma.eventType.create({

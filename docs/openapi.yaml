@@ -2609,6 +2609,7 @@ components:
           type: string
         name:
           type: string
+          description: Unique, ignoring capitals.
         createdAt:
           type: string
           format: date-time

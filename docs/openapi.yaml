@@ -591,7 +591,7 @@ paths:
       tags: [Event Statuses]
       operationId: listEventStatuses
       summary: List event statuses
-      description: Returns event statuses in descending created-at order using cursor pagination.
+      description: Returns enabled and disabled event statuses in descending created-at order using cursor pagination.
       security:
         - bearerAuth: []
       parameters:
@@ -614,7 +614,7 @@ paths:
       tags: [Event Statuses]
       operationId: createEventStatus
       summary: Create event status
-      description: Creates a new event status.
+      description: Creates an enabled event status of type `PURSUIT`.
       security:
         - bearerAuth: []
       requestBody:
@@ -648,7 +648,7 @@ paths:
       tags: [Event Statuses]
       operationId: updateEventStatus
       summary: Replace event status
-      description: Replaces an event status. This is a full update and always requires `name`.
+      description: Renames an event status, which keeps its type and stays enabled or disabled. This is a full update and always requires `name`.
       security:
         - bearerAuth: []
       parameters:
@@ -2083,6 +2083,10 @@ components:
       type: string
       enum: [PHONE_IN, WALK_IN]
 
+    EventStatusType:
+      type: string
+      enum: [PURSUIT, CONFIRMED, CLOSED, CANCELLED, CLOSED_LOST]
+
     CustomerInteractionType:
       type: string
       enum: [WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL]
@@ -2425,12 +2429,17 @@ components:
 
     EventStatus:
       type: object
-      required: [id, name, createdAt, updatedAt]
+      required: [id, name, type, enabled, createdAt, updatedAt]
       properties:
         id:
           type: string
         name:
           type: string
+          description: Unique within its type, ignoring capitals.
+        type:
+          $ref: '#/components/schemas/EventStatusType'
+        enabled:
+          type: boolean
         createdAt:
           type: string
           format: date-time

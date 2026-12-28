@@ -85,6 +85,7 @@ Vedika exposes `58` JSON endpoints: `1` health check, `4` auth routes, `3` user 
 ## Enums
 
 - `EventBookingMode`: `PHONE_IN`, `WALK_IN`
+- `EventStatusType`: `PURSUIT`, `CONFIRMED`, `CLOSED`, `CANCELLED`, `CLOSED_LOST`
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
 - `PaymentMode`: `CASH`, `BANK_TRANSFER`, `UPI`
@@ -640,7 +641,7 @@ Removes one vendor assignment. Removing someone's last one removes their Vendor 
 
 ### GET /event-statuses
 
-Lists event statuses using cursor pagination.
+Lists enabled and disabled event statuses using cursor pagination.
 
 - Auth: bearer access token required
 - Query params:
@@ -653,7 +654,9 @@ Lists event statuses using cursor pagination.
   "eventStatuses": [
     {
       "id": "uuid",
-      "name": "Pending",
+      "name": "Booked",
+      "type": "CONFIRMED",
+      "enabled": true,
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z"
     }
@@ -673,14 +676,14 @@ Lists event statuses using cursor pagination.
 
 ### POST /event-statuses
 
-Creates an event status.
+Creates an enabled event status of type `PURSUIT`.
 
 - Auth: bearer access token required
 - Request body:
 
 ```json
 {
-  "name": "Completed"
+  "name": "Follow-up"
 }
 ```
 
@@ -690,7 +693,9 @@ Creates an event status.
 {
   "eventStatus": {
     "id": "uuid",
-    "name": "Completed",
+    "name": "Follow-up",
+    "type": "PURSUIT",
+    "enabled": true,
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -701,11 +706,11 @@ Creates an event status.
   - `400` invalid or missing `name`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `409` duplicate `name`
+  - `409` with `An event status with that name already exists.` Names are unique within a type, ignoring capitals.
 
 ### PUT /event-statuses/{id}
 
-Replaces an event status record. This is a full update, so `name` is always required.
+Renames an event status, which keeps its type and stays enabled or disabled. This is a full update, so `name` is always required.
 
 - Auth: bearer access token required
 - Path params:
@@ -714,7 +719,7 @@ Replaces an event status record. This is a full update, so `name` is always requ
 
 ```json
 {
-  "name": "Completed"
+  "name": "Follow-up"
 }
 ```
 
@@ -724,7 +729,9 @@ Replaces an event status record. This is a full update, so `name` is always requ
 {
   "eventStatus": {
     "id": "uuid",
-    "name": "Completed",
+    "name": "Follow-up",
+    "type": "PURSUIT",
+    "enabled": true,
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:05:00.000Z"
   }
@@ -737,7 +744,7 @@ Replaces an event status record. This is a full update, so `name` is always requ
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event status not found
-  - `409` duplicate `name`
+  - `409` with `An event status with that name already exists.` Names are unique within a type, ignoring capitals.
 
 ### DELETE /event-statuses/{id}
 

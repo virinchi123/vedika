@@ -44,6 +44,25 @@ describe("event status routes", () => {
     assert.equal(response.body.eventStatuses[0].id, newestEventStatus.id);
   });
 
+  it("lists each status with its type and whether it is enabled", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const booked = await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED", enabled: false } });
+
+    const response = await api.get("/event-statuses").set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.eventStatuses, [
+      {
+        id: booked.id,
+        name: "Booked",
+        type: "CONFIRMED",
+        enabled: false,
+        createdAt: booked.createdAt.toISOString(),
+        updatedAt: booked.updatedAt.toISOString(),
+      },
+    ]);
+  });
+
   it("lists the next page when a cursor is provided", async () => {
     const accessToken = await registerAndAuthenticate();
     await createEventStatusRecord("Oldest Status", "2026-04-10T10:00:00.000Z");
@@ -121,6 +140,8 @@ describe("event status routes", () => {
 
     assert.equal(response.status, 201);
     assert.equal(response.body.eventStatus.name, "Confirmed");
+    assert.equal(response.body.eventStatus.type, "PURSUIT");
+    assert.equal(response.body.eventStatus.enabled, true);
 
     const eventStatus = await prisma.eventStatus.findUnique({
       where: {
@@ -198,6 +219,19 @@ describe("event status routes", () => {
       .send({
         name: "Confirmed",
       });
+
+    assert.equal(response.status, 409);
+    assert.equal(response.body.error, "An event status with that name already exists.");
+  });
+
+  it("rejects a name that differs only in capitals on create", async () => {
+    const accessToken = await registerAndAuthenticate();
+    await prisma.eventStatus.create({ data: { name: "Enquiry" } });
+
+    const response = await api
+      .post("/event-statuses")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ name: "ENQUIRY" });
 
     assert.equal(response.status, 409);
     assert.equal(response.body.error, "An event status with that name already exists.");

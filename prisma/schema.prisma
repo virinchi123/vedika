@@ -31,6 +31,14 @@ enum PaymentMode {
   UPI
 }
 
+enum EventStatusType {
+  PURSUIT
+  CONFIRMED
+  CLOSED
+  CANCELLED
+  CLOSED_LOST
+}
+
 enum StaffRole {
   ADMIN
   MANAGER
@@ -184,11 +192,14 @@ model DefaultBookingConfiguration {
   eventType                EventType @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
 }
 
+/// The migration also adds a unique index on ("type", lower("name")), which Prisma can't express here.
 model EventStatus {
-  id            String         @id @default(uuid())
-  createdAt     DateTime       @default(now())
-  name          String         @unique
-  updatedAt     DateTime       @updatedAt
+  id            String          @id @default(uuid())
+  createdAt     DateTime        @default(now())
+  name          String
+  type          EventStatusType @default(PURSUIT)
+  enabled       Boolean         @default(true)
+  updatedAt     DateTime        @updatedAt
   eventBookings EventBooking[]
 }
 

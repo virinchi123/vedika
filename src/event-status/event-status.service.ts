@@ -13,6 +13,8 @@ import { prisma } from "../lib/prisma.js";
 const eventStatusSelect = {
   id: true,
   name: true,
+  type: true,
+  enabled: true,
   createdAt: true,
   updatedAt: true,
 } satisfies EventStatusSelect;
@@ -30,8 +32,10 @@ export type EventStatusResponse = EventStatusGetPayload<{
 export type ListEventStatusesInput = CursorPageParams<EventStatusListCursor>;
 export type ListEventStatusesResponse = CursorListResult<EventStatusResponse>;
 
+// The unique index is on (type, lower(name)). Prisma's adapter cuts that at its first closing bracket,
+// and conflict keys are sorted.
 const eventStatusConflictMessages = {
-  name: "An event status with that name already exists.",
+  "lower(name,type": "An event status with that name already exists.",
 } as const;
 
 const eventStatusCrud = createCreatedAtCrudService<

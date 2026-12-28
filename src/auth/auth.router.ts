@@ -4,6 +4,7 @@ import { appConfig } from "../config/app.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import { requireAuth } from "./auth.middleware.js";
 import {
+  changePassword,
   isPhoneWhitelisted,
   loginUser,
   refreshAuthSession,
@@ -11,9 +12,11 @@ import {
   serializeUser,
 } from "./auth.service.js";
 import {
+  parseCurrentPassword,
   parseDeviceName,
   parseDevicePhoneNumber,
   parseLoginIdentifier,
+  parseNewPassword,
   parsePassword,
   parseRefreshToken,
 } from "./auth.validation.js";
@@ -89,6 +92,19 @@ authRouter.post(
   "/logout",
   asyncHandler(async (request, response) => {
     await revokeAuthSession(parseRefreshToken(request.body?.refreshToken));
+    response.status(204).send();
+  }),
+);
+
+authRouter.post(
+  "/change-password",
+  requireAuth,
+  asyncHandler(async (request, response) => {
+    await changePassword(request.user!, {
+      currentPassword: parseCurrentPassword(request.body?.currentPassword),
+      newPassword: parseNewPassword(request.body?.newPassword),
+    });
+
     response.status(204).send();
   }),
 );

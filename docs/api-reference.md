@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `58` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `40` protected business routes.
+Vedika exposes `59` JSON endpoints: `1` health check, `6` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `40` protected business routes.
 
 ## Shared Conventions
 
@@ -17,7 +17,7 @@ Vedika exposes `58` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
-- Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
+- Every protected endpoint except `GET /auth/me` and `POST /auth/change-password` also checks the user's roles, which are read on each request:
   - Every `/users`, `/service-categories` and `/role-assignments` endpoint needs Admin.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
@@ -156,7 +156,7 @@ Send exactly one of `phoneNumber` and `emailAddress`. The phone number may inclu
   - `400` invalid email (including one longer than 254 characters), password, or string field types
   - `400` with `deviceName must not contain control characters.`
   - `401` with `Invalid sign-in details.` when the password is wrong or no such account exists
-  - `429` too many requests from one network address, or 10 failed sign-ins in 15 minutes for one phone number or email address, even if the password is now right
+  - `429` too many requests from one network address, or 10 failed sign-ins in 15 minutes for one phone number or email address, even if the password is now right. Wrong current passwords sent to `POST /auth/change-password` count too.
 
 ### POST /auth/device-phone-whitelist
 
@@ -241,6 +241,28 @@ Revokes the session identified by the supplied refresh token. This route is idem
 - Success `204`: no response body
 - Common errors:
   - `400` missing or invalid `refreshToken` type
+
+### POST /auth/change-password
+
+Changes the caller's own password. It ends their other sessions, keeps the one that sent the request, and writes an audit record.
+
+- Auth: bearer access token required, whatever the user's roles
+- Request body:
+
+```json
+{
+  "currentPassword": "password123",
+  "newPassword": "example-pass-1"
+}
+```
+
+- Success `204`: no response body
+- Common errors:
+  - `400` with `Current password is incorrect.`, also when another request changed the password at the same moment
+  - `400` with `Password must be 8 to 128 characters and include a letter, a number and a special character.` when `newPassword` doesn't follow this rule
+  - `400` missing `currentPassword`, or one that isn't text
+  - `401` missing, malformed, expired, or invalid bearer token
+  - `429` after 10 failures in 15 minutes, even if the current password is now right. Wrong current passwords and failed sign-ins share one count for the user's phone number, or for their email address if they have no phone number. A successful change clears it.
 
 ### GET /auth/me
 

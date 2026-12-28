@@ -369,6 +369,7 @@ describe("business routes", () => {
         "POST /auth/device-phone-whitelist",
         "POST /auth/refresh",
         "POST /auth/logout",
+        "POST /auth/change-password",
         "GET /auth/me",
         "GET /users",
         "POST /users",

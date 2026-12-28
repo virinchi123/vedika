@@ -65,6 +65,11 @@ export const parsePassword = (value: unknown): string => {
   return password;
 };
 
+// Has no length rule: a password that is too short is just an incorrect one.
+export const parseCurrentPassword = (value: unknown): string => {
+  return ensureString(value, "currentPassword", false);
+};
+
 export const parseNewPassword = (value: unknown): string => {
   if (
     typeof value !== "string" ||

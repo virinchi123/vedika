@@ -90,7 +90,6 @@ The API uses short-lived bearer access tokens and opaque rotating refresh tokens
 - `POST /auth/device-phone-whitelist` with `{ phoneNumber }`
 - `POST /auth/refresh` with `{ refreshToken, deviceName? }`
 - `POST /auth/logout` with `{ refreshToken }`
-- `POST /auth/change-password` with `{ currentPassword, newPassword }` and `Authorization: Bearer <accessToken>`
 - `GET /auth/me` with `Authorization: Bearer <accessToken>`
 
 There is no public registration.
@@ -98,7 +97,7 @@ There is no public registration.
 Password guessing is limited in two ways, both answered with `429`:
 
 - 10 sign-in requests a minute from one network address. All IPv6 addresses in one `/64` network count as one, because one caller usually controls all of them. `/auth/refresh` has its own count of 10. `AUTH_RATE_LIMIT_WINDOW_MS` and `AUTH_RATE_LIMIT_MAX_REQUESTS` change this limit.
-- 10 failed sign-ins in 15 minutes for one phone number or email address, from any address and whether or not the account exists. A wrong current password sent to `/auth/change-password` counts too. A successful sign-in or password change clears the count. Sessions that are already open keep working.
+- 10 failed sign-ins in 15 minutes for one phone number or email address, from any address and whether or not the account exists. A successful sign-in clears the count. Sessions that are already open keep working.
 
 `/auth/device-phone-whitelist` allows 10 requests a minute from one network address, counted on its own. Those variables don't change it.
 

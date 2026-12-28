@@ -108,6 +108,19 @@ export const parseIndianMobileNumber = (value: unknown): string => {
   return phoneNumber;
 };
 
+// Null means text that isn't an Indian mobile number, such as the number of a foreign SIM.
+export const parseDevicePhoneNumber = (value: unknown): string | null => {
+  if (typeof value !== "string") {
+    throw new HttpError(400, "phoneNumber must be a string.");
+  }
+
+  try {
+    return parseIndianMobileNumber(value);
+  } catch {
+    return null;
+  }
+};
+
 export const parseRefreshToken = (value: unknown): string => {
   return ensureString(value, "refreshToken");
 };

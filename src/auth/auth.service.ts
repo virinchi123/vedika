@@ -166,6 +166,16 @@ export const loginUser = async ({
   return buildAuthResponse({ ...session, user: toPublicUser(session.user) });
 };
 
+// Whitelisted means that a user has this number. There is no separate list.
+export const isPhoneWhitelisted = async (phoneNumber: string): Promise<boolean> => {
+  const user = await prisma.user.findUnique({
+    where: { phoneNumber },
+    select: { id: true },
+  });
+
+  return user !== null;
+};
+
 const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionRecord | null> => {
   return prisma.session.findUnique({
     where: {

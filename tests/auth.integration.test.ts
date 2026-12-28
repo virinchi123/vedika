@@ -528,6 +528,61 @@ describe("POST /auth/login", () => {
   });
 });
 
+describe("POST /auth/device-phone-whitelist", () => {
+  const checkPhone = (body: object) => api.post("/auth/device-phone-whitelist").send(body);
+
+  it("finds a user's number, however it is written and whatever their roles", async () => {
+    await createTestUser({ phoneNumber: "9876543210", roles: [] });
+
+    for (const phoneNumber of ["+91 98765 43210", "9876543210", "09876543210"]) {
+      const response = await checkPhone({ phoneNumber });
+
+      assert.equal(response.status, 200, phoneNumber);
+      assert.deepEqual(response.body, { whitelisted: true }, phoneNumber);
+    }
+  });
+
+  it("answers false for an unknown number and for text that isn't an Indian mobile number", async () => {
+    // The digits of the Singapore number below.
+    await createTestUser({ phoneNumber: "6591234567" });
+
+    for (const phoneNumber of ["9876543210", "+1 555 521 5570", "+65 9123 4567", "12345", ""]) {
+      const response = await checkPhone({ phoneNumber });
+
+      assert.equal(response.status, 200, phoneNumber);
+      assert.deepEqual(response.body, { whitelisted: false }, phoneNumber);
+    }
+  });
+
+  it("rejects a number that is missing or isn't text", async () => {
+    for (const body of [{}, { phoneNumber: null }, { phoneNumber: 9876543210 }, { phoneNumber: ["9876543210"] }]) {
+      const response = await checkPhone(body);
+
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.deepEqual(response.body, { error: "phoneNumber must be a string." });
+    }
+  });
+
+  it("allows 10 checks a minute from one address, counted apart from sign-ins", async (context) => {
+    const user = await createTestUser();
+    context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      assert.equal((await checkPhone({ phoneNumber: user.phoneNumber })).status, 200);
+    }
+
+    context.mock.timers.tick(59_999);
+    const response = await checkPhone({ phoneNumber: user.phoneNumber });
+
+    assert.equal(response.status, 429);
+    assert.deepEqual(response.body, tooManyAttempts);
+    assert.equal((await signIn(user)).status, 200);
+
+    context.mock.timers.tick(1);
+    assert.equal((await checkPhone({ phoneNumber: user.phoneNumber })).status, 200);
+  });
+});
+
 describe("oversized and malformed sign-in input", () => {
   it("rejects a device name with control characters when signing in and refreshing", async () => {
     const user = await createTestUser();

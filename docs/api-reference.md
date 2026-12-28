@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `57` JSON endpoints: `1` health check, `4` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `40` protected business routes.
+Vedika exposes `58` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `40` protected business routes.
 
 ## Shared Conventions
 
@@ -157,6 +157,33 @@ Send exactly one of `phoneNumber` and `emailAddress`. The phone number may inclu
   - `400` with `deviceName must not contain control characters.`
   - `401` with `Invalid sign-in details.` when the password is wrong or no such account exists
   - `429` too many requests from one network address, or 10 failed sign-ins in 15 minutes for one phone number or email address, even if the password is now right
+
+### POST /auth/device-phone-whitelist
+
+Says whether a phone number is whitelisted, which means that a user has it. The app calls it before sign-in, to decide whether to ask for a password. The number is neither stored nor logged.
+
+The phone number may include spaces, `+91` or a leading `0`. Any other text, such as a foreign number, returns `false`.
+
+- Auth: none
+- Request body:
+
+```json
+{
+  "phoneNumber": "+91 98765 43210"
+}
+```
+
+- Success `200`:
+
+```json
+{
+  "whitelisted": true
+}
+```
+
+- Common errors:
+  - `400` with `phoneNumber must be a string.` when it is missing or isn't text
+  - `429` more than 10 requests in one minute from one network address. Sign-ins are counted separately.
 
 ### POST /auth/refresh
 

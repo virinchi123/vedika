@@ -1684,7 +1684,7 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
 
 ### POST /event-bookings
 
-Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. The event status must be enabled and have the type `PURSUIT`.
+Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled.
 
 - Auth: bearer access token required
 - Request body:
@@ -1737,6 +1737,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
   - `400` invalid enum values, invalid datetime strings, or missing required fields
   - `400` with `New events must start with a Pursuit status.`
   - `400` with `This event status is disabled. Choose another.`
+  - `400` with `This event type is disabled. Choose another.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced booking status, event status, event type, or service provider not found
@@ -1745,7 +1746,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 Replaces an event booking. This is a full update, except that the event keeps its status when `eventStatusId` is omitted. `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
 
-An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)). Sending the status that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
+An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)), and only to an enabled event type. Sending the status or the event type that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
 - Auth: bearer access token required
 - Path params:
@@ -1805,6 +1806,7 @@ An event can change only to an enabled event status whose type is in the `nextTy
   - `409` with a message such as `An event can't move from Pursuit to Closed.`
   - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`
+  - `409` with `This event type is disabled. Choose another.`
 
 ### PATCH /event-bookings/{id}/status
 

@@ -1478,7 +1478,8 @@ paths:
         `serviceProviderIds` can be supplied on create. Each selected provider is linked to the booking and
         automatically synced to a backing `Service` row. The response does not currently return provider ids.
 
-        The event status must be enabled and have the type `PURSUIT`. Otherwise the answer is 400.
+        The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. Otherwise the
+        answer is 400.
       security:
         - bearerAuth: []
       requestBody:
@@ -1548,9 +1549,10 @@ paths:
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
 
-        An event can change only to an enabled event status whose type is in the `nextTypes` of its current one.
-        Sending the status that the event already has isn't a change: it is always accepted, and the other fields can
-        still be changed. When a change is refused, nothing in the request is saved.
+        An event can change only to an enabled event status whose type is in the `nextTypes` of its current one, and
+        only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
+        it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the
+        request is saved.
       security:
         - bearerAuth: []
       parameters:
@@ -1577,7 +1579,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The event can't move to that event status, or the status is disabled
+          description: The event can't move to that event status, or the status or the event type is disabled
           content:
             application/json:
               schema:
@@ -1592,6 +1594,9 @@ paths:
                 statusDisabled:
                   value:
                     error: This event status is disabled. Choose another.
+                eventTypeDisabled:
+                  value:
+                    error: This event type is disabled. Choose another.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':

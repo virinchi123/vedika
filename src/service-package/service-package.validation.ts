@@ -1,6 +1,6 @@
 import { HttpError } from "../auth/http-error.js";
 import { parseOptionalString } from "../auth/auth.validation.js";
-import { ensureBoolean, ensureObject, parseId } from "../lib/crud-validation.js";
+import { ensureBoolean, ensureObject, parseId, parseList } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
 import { largestAmount } from "../payment/paid-totals.js";
 import { decimalPattern } from "../payment/payment.validation.js";
@@ -41,23 +41,6 @@ const parseComments = (value: unknown): string | null => {
   }
 
   return comments;
-};
-
-// A list that is left out has no items.
-const parseList = <TItem>(
-  value: unknown,
-  fieldName: string,
-  parseItem: (item: unknown, itemName: string) => TItem,
-): TItem[] => {
-  if (value === undefined) {
-    return [];
-  }
-
-  if (!Array.isArray(value)) {
-    throw new HttpError(400, `${fieldName} must be an array.`);
-  }
-
-  return value.map((item, index) => parseItem(item, `${fieldName}[${index}]`));
 };
 
 export const parseCreateServicePackageInput = (

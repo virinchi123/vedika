@@ -9,6 +9,7 @@ import pg from "pg";
 
 import { HttpError } from "../src/auth/http-error.js";
 import { importFinalizedCallRecord } from "../src/call-record/call-record.service.js";
+import { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   fetchRecordings,
@@ -330,7 +331,9 @@ describe("one run of the recording fetch", () => {
 
       if (isPending && text?.startsWith('INSERT INTO "public"."File"') && values?.includes(pathOf(3))) {
         isPending = false;
-        return Promise.reject(new Error("The database is down."));
+        return Promise.reject(
+          new Prisma.PrismaClientKnownRequestError(`No answer for ${pathOf(3)}`, { code: "P2028", clientVersion: "test" }),
+        );
       }
 
       return Reflect.apply(query, this, args) as unknown;
@@ -352,7 +355,7 @@ describe("one run of the recording fetch", () => {
         return [errorClass, errorCode];
       }).sort(),
       [
-        ["Error", "unclassified"],
+        ["PrismaClientKnownRequestError", "P2028"],
         ["RecordingSourceError", 404],
         ["TypeError", "unclassified"],
       ],
@@ -434,7 +437,8 @@ describe("one run of the recording fetch", () => {
 
   it("stops the copies under way when its time is up", async (t) => {
     const log = captureLog(t);
-    const recordings = [1, 2, 3, 4].map((number) => createRecording(number));
+    // Nothing else is waiting then, so only the copies under way are left for the next run.
+    const recordings = [1, 2, 3].map((number) => createRecording(number));
     const source = new MemorySource(recordings);
 
     for (const id of ["recording-2", "recording-3"]) {
@@ -459,7 +463,7 @@ describe("one run of the recording fetch", () => {
     assert.deepEqual(log, [finished(expected)]);
 
     assert.deepEqual(await run(new MemorySource(recordings), store), {
-      created: 3,
+      created: 2,
       alreadyImported: 1,
       skipped: 0,
       failed: 0,
@@ -467,11 +471,30 @@ describe("one run of the recording fetch", () => {
     });
   });
 
+  it("isn't complete when recordings are waiting, even if no copy was cut off", async () => {
+    const source = new MemorySource([1, 2, 3].map((number) => createRecording(number)));
+    const store = new MemoryStore();
+    const stop = new AbortController();
+    store.afterSaving = async () => {
+      await waitUntil(() => store.files.size === 2);
+      stop.abort();
+    };
+
+    assert.deepEqual(await run(source, store, stop.signal), {
+      created: 2,
+      alreadyImported: 0,
+      skipped: 0,
+      failed: 0,
+      isComplete: false,
+    });
+    assert.equal(source.opened.length, 2);
+  });
+
   for (const { step, method } of [
     { step: "numbers", method: "listOwnNumbers" },
     { step: "list", method: "listRecordings" },
   ] as const) {
-    it(`answers with zeros when its time is up while reading the ${step}`, async (t) => {
+    it(`answers with zeros and logs the step when its time is up while reading the ${step}`, async (t) => {
       const log = captureLog(t);
       const source = new MemorySource([createRecording(1)]);
       const stop = new AbortController();
@@ -484,7 +507,10 @@ describe("one run of the recording fetch", () => {
 
       const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
       assert.deepEqual(await run(source, new MemoryStore(), stop.signal), expected);
-      assert.deepEqual(log, [finished(expected)]);
+      assert.deepEqual(log, [
+        `[recording-fetch] time was up while reading ${JSON.stringify({ step })}`,
+        finished(expected),
+      ]);
     });
 
     for (const { error, status } of [

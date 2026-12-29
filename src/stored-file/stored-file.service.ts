@@ -1,6 +1,6 @@
 import { HttpError } from "../auth/http-error.js";
+import { getErrorCode } from "../lib/error-code.js";
 import {
-  getStorageErrorCode,
   GoogleStoredFileStorage,
   type StoredFile,
   type StoredFileStorage,
@@ -65,7 +65,7 @@ const callStorage = async <TResult>(
       JSON.stringify({
         operation,
         errorClass: error instanceof Error ? error.constructor.name : "unclassified",
-        errorCode: getStorageErrorCode(error),
+        errorCode: getErrorCode(error),
       }),
     );
 

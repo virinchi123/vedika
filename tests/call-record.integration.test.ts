@@ -621,6 +621,8 @@ describe("call record routes", () => {
     assert.equal(serializedLogs.includes("8877665544"), false);
     assert.equal(serializedLogs.includes(object.path!), false);
 
+    assert.ok(errorLogs.some(([message]) => message === "[call-records] import failed"));
+
     const globalLog = errorLogs.find(
       ([message]) => message === "[http] unhandled request error",
     );

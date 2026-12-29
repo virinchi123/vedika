@@ -5,6 +5,8 @@ import { RecordingSourceError, type RecordingSource, type SourceRecording } from
 
 const answerTimeoutMs = 15_000;
 const largestPage = 20;
+// Far below the 300 requests in 5 seconds that Plivo allows.
+const pagesAtOnce = 4;
 const mostRedirects = 3;
 const dayInMs = 24 * 60 * 60_000;
 // Plivo refuses more than 30 days.
@@ -186,6 +188,7 @@ export class PlivoRecordingSource implements RecordingSource {
     return url;
   }
 
+  /** An object can be there twice when others are added meanwhile. */
   private async readAll(
     kind: "Number" | "Recording",
     filter: Record<string, string>,
@@ -193,33 +196,80 @@ export class PlivoRecordingSource implements RecordingSource {
   ): Promise<Record<string, unknown>[]> {
     const objects: Record<string, unknown>[] = [];
 
-    for (;;) {
-      const query = new URLSearchParams({ ...filter, limit: String(largestPage), offset: String(objects.length) });
-      const page = await this.request(
-        new URL(`${this.accountUrl}/${kind}/?${query}`),
-        { authorization: this.authorization },
-        signal,
-        async (response) => {
-          if (response.status !== 200) {
-            throw refuse(response);
-          }
+    // The first page tells how many there are. The others are read a few at a time.
+    let offsets = [0];
 
-          const value: unknown = await response.json();
+    while (offsets.length > 0) {
+      const pages = await this.readPages(kind, filter, offsets, signal);
+      let total = 0;
 
-          if (!isPage(value)) {
-            throw new RecordingSourceError(null);
-          }
+      for (const [index, page] of pages.entries()) {
+        // Something could be missing between this page and the one in front of it: that one ended elsewhere, or it was
+        // answered later and an addition had moved it. This page is read again.
+        if (index > 0 && (page.meta.total_count < total || offsets[index] !== objects.length)) {
+          break;
+        }
 
-          return value;
-        },
-      );
+        if (page.objects.length === 0) {
+          return objects;
+        }
 
-      objects.push(...page.objects);
-
-      if (page.objects.length === 0 || objects.length >= page.meta.total_count) {
-        return objects;
+        objects.push(...page.objects);
+        total = page.meta.total_count;
       }
+
+      offsets = Array.from({ length: pagesAtOnce }, (_, index) => objects.length + index * largestPage).filter(
+        (offset) => offset < total,
+      );
     }
+
+    return objects;
+  }
+
+  /** The first failure ends the other requests. */
+  private async readPages(
+    kind: "Number" | "Recording",
+    filter: Record<string, string>,
+    offsets: number[],
+    signal: AbortSignal,
+  ): Promise<Page[]> {
+    const failure = new AbortController();
+    const eitherSignal = AbortSignal.any([signal, failure.signal]);
+
+    try {
+      return await Promise.all(offsets.map((offset) => this.readPage(kind, filter, offset, eitherSignal)));
+    } catch (error) {
+      failure.abort();
+      throw error;
+    }
+  }
+
+  private readPage(
+    kind: "Number" | "Recording",
+    filter: Record<string, string>,
+    offset: number,
+    signal: AbortSignal,
+  ): Promise<Page> {
+    const query = new URLSearchParams({ ...filter, limit: String(largestPage), offset: String(offset) });
+
+    return this.request(
+      new URL(`${this.accountUrl}/${kind}/?${query}`),
+      { authorization: this.authorization },
+      signal,
+      async (response) => {
+        if (response.status !== 200) {
+          throw refuse(response);
+        }
+
+        const value: unknown = await response.json();
+
+        if (!isPage(value)) {
+          throw new RecordingSourceError(null);
+        }
+
+        return value;
+      },
+    );
   }
 
   /** `read` belongs to the wait for the answer. A stream that it returns can take longer. */

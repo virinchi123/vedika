@@ -1,8 +1,8 @@
 import { HttpError } from "../auth/http-error.js";
 import { importFinalizedCallRecord } from "../call-record/call-record.service.js";
 import { getCallRecordingObjectLogId } from "../call-record/call-record-sync.js";
+import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
-import { getStorageErrorCode } from "../stored-file/stored-file.storage.js";
 import { toIndianNumber, toRecordingObject, type RecordingObject, type SkipReason } from "./recording-object.js";
 import { RecordingSourceError, type RecordingSource, type SourceRecording } from "./recording-source.js";
 import type { RecordingStore } from "./recording-store.js";
@@ -66,6 +66,8 @@ export const readFromProvider = async (
     return { ownNumbers, recordings: await source.listRecordings(range, signal) };
   } catch (error) {
     if (signal.aborted) {
+      // Explains the zeros of the line at the end.
+      console.warn("[recording-fetch] time was up while reading", JSON.stringify({ step }));
       return null;
     }
 
@@ -114,7 +116,7 @@ const logFailure = (path: string, error: unknown): void =>
     JSON.stringify({
       objectId: getCallRecordingObjectLogId(path),
       errorClass: error instanceof Error ? error.constructor.name : typeof error,
-      errorCode: getStorageErrorCode(error),
+      errorCode: getErrorCode(error),
     }),
   );
 

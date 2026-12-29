@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { inspect } from "node:util";
 
 import { PlivoRecordingSource } from "../src/recording-fetch/plivo-source.js";
@@ -20,7 +21,7 @@ const weekInMs = 7 * dayInMs;
 let plivo: FakePlivo;
 let source: PlivoRecordingSource;
 let data: FakePlivoData;
-let readData: () => FakePlivoData;
+let readData: () => FakePlivoData | Promise<FakePlivoData>;
 
 const never = (): AbortSignal => new AbortController().signal;
 const toPlivoTime = (time: Date | number): string =>
@@ -50,10 +51,21 @@ const audioAt = (audioUrl: string): SourceRecording => ({
   audioUrl,
 });
 
+/** By offset, because pages that are asked for together can arrive in any order. */
 const queriesTo = (kind: "Number" | "Recording"): Record<string, string>[] =>
   plivo.requests
     .filter(({ url }) => url.pathname === `/v1/Account/${authId}/${kind}/`)
-    .map(({ url }) => Object.fromEntries(url.searchParams));
+    .map(({ url }) => Object.fromEntries(url.searchParams))
+    .sort((first, second) => Number(first.offset) - Number(second.offset));
+
+/** For `readData`: the offset of the page that is being answered. */
+const askedOffset = (): string | null => plivo.requests.at(-1)!.url.searchParams.get("offset");
+
+/** Each a minute after the one before. */
+const manyRecordings = (count: number): FakePlivoRecording[] =>
+  Array.from({ length: count }, (_, index) =>
+    recordingAt(`recording-${index}`, Date.parse("2026-12-01T10:00:00Z") + index * minuteInMs),
+  );
 
 const isSourceError =
   (status: number | null, address = plivo.url) =>
@@ -231,9 +243,7 @@ describe("the list of recordings", () => {
   });
 
   it("is read page by page, for everything added until a day after the range", async () => {
-    data.recordings = Array.from({ length: 45 }, (_, index) =>
-      recordingAt(`recording-${index}`, Date.parse("2026-12-01T10:00:00Z") + index * minuteInMs),
-    );
+    data.recordings = manyRecordings(45);
 
     const ids = await listIds("2026-11-30T18:30:00.750Z", "2026-12-02T18:30:00Z");
 
@@ -297,9 +307,7 @@ describe("the list of recordings", () => {
   });
 
   it("misses nothing and holds nothing twice when a recording is added between two pages", async () => {
-    const older = Array.from({ length: 45 }, (_, index) =>
-      recordingAt(`recording-${index}`, Date.parse("2026-12-01T10:00:00Z") + index * minuteInMs),
-    );
+    const older = manyRecordings(45);
     const added = recordingAt("added", "2026-12-01T12:00:00Z");
     readData = () => ({ numbers: [], recordings: plivo.requests.length === 1 ? older : [...older, added] });
 
@@ -310,6 +318,87 @@ describe("the list of recordings", () => {
       ids.filter((id) => id !== "added").sort(),
       older.map((recording) => recording.recording_id).sort(),
     );
+  });
+
+  it("is read four pages at a time after the first, each page once", async () => {
+    const recordings = manyRecordings(230);
+    let open = 0;
+    const openAtOnce: number[] = [];
+    readData = async () => {
+      open += 1;
+      openAtOnce.push(open);
+      await delay(50);
+      open -= 1;
+      return { numbers: [], recordings };
+    };
+
+    const ids = await listIds("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z");
+
+    assert.deepEqual(ids.sort(), recordings.map((recording) => recording.recording_id).sort());
+    assert.deepEqual(
+      queriesTo("Recording").map(({ offset }) => offset),
+      Array.from({ length: 12 }, (_, page) => String(page * 20)),
+    );
+    assert.deepEqual(openAtOnce.slice(0, 2), [1, 1]);
+    assert.equal(Math.max(...openAtOnce), 4);
+  });
+
+  it("misses nothing when a recording is added between two pages that are read together", async () => {
+    const older = manyRecordings(45);
+    const added = recordingAt("added", "2026-12-01T12:00:00Z");
+    // The last page is answered as it was before, and the page in front of it as it is afterwards.
+    readData = () => {
+      const isBefore = askedOffset() === "0" || (askedOffset() === "40" && plivo.requests.length <= 3);
+      return { numbers: [], recordings: isBefore ? older : [...older, added] };
+    };
+
+    const ids = await listIds("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z");
+
+    assert.deepEqual(
+      ids.filter((id) => id !== "added").sort(),
+      older.map((recording) => recording.recording_id).sort(),
+    );
+  });
+
+  it("is read on when it has grown by a page", async () => {
+    const older = manyRecordings(60);
+    const added = recordingAt("added", "2026-12-01T12:00:00Z");
+    // Only the last page of those that are read together shows it.
+    readData = () => ({ numbers: [], recordings: Number(askedOffset()) < 40 ? older : [...older, added] });
+
+    const ids = await listIds("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z");
+
+    assert.deepEqual(ids.sort(), older.map((recording) => recording.recording_id).sort());
+    assert.deepEqual(queriesTo("Recording").map(({ offset }) => offset), ["0", "20", "40", "60"]);
+  });
+
+  it("misses nothing when Plivo hands out smaller pages than it is asked for", async () => {
+    data.recordings = manyRecordings(95);
+    const { fetch } = globalThis;
+    mock.method(globalThis, "fetch", (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input);
+      url.searchParams.set("limit", "10");
+      return fetch(url, init);
+    });
+
+    const ids = await listIds("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z");
+
+    assert.deepEqual(ids.sort(), data.recordings.map((recording) => recording.recording_id).sort());
+  });
+
+  it("ends at an empty page, even if Plivo counts more recordings than it hands out", async () => {
+    const recordings = manyRecordings(20);
+    const answerWith = (objects: unknown[]) => (response: ServerResponse) =>
+      void response.end(JSON.stringify({ meta: { total_count: 21 }, objects }));
+    plivo.answerNext((response) => {
+      plivo.answerNext(answerWith([]));
+      answerWith(recordings)(response);
+    });
+
+    const ids = await listIds("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z");
+
+    assert.deepEqual(ids, recordings.map((recording) => recording.recording_id));
+    assert.equal(plivo.requests.length, 2);
   });
 });
 
@@ -498,6 +587,45 @@ describe("a request that fails", () => {
 
       controller.abort(reason);
       await failed;
+    });
+  }
+
+  for (const end of ["a failure", "the caller's signal"]) {
+    it(`ends the pages that are read together at once, and asks for no more, after ${end}`, async () => {
+      const { fetch } = globalThis;
+      let open = 0;
+      mock.method(globalThis, "fetch", async (...input: Parameters<typeof fetch>) => {
+        open += 1;
+        return fetch(...input).finally(() => (open -= 1));
+      });
+      const recordings = manyRecordings(200);
+      const controller = new AbortController();
+      const reason = new Error("The time is up.");
+      readData = () => {
+        if (askedOffset() === "0") {
+          return { numbers: [], recordings };
+        }
+
+        if (plivo.requests.length === 5) {
+          if (end === "a failure") {
+            throw new Error("The fake answers 500.");
+          }
+
+          controller.abort(reason);
+        }
+
+        return new Promise<never>(() => undefined);
+      };
+
+      await assert.rejects(
+        requests.recordings(controller.signal),
+        end === "a failure" ? isSourceError(500) : (error) => error === reason,
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(open, 0);
+      await delay(50);
+      assert.equal(plivo.requests.length, 5);
     });
   }
 

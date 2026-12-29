@@ -1041,12 +1041,16 @@ gcloud pubsub topics get-iam-policy \
   --project=vedika-494214
 
 gcloud logging read \
-  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND textPayload:"[call-records/eventarc]"' \
+  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND (textPayload:"[call-records/eventarc]" OR textPayload:"[call-records] import failed")' \
   --project=vedika-494214 \
   --freshness=24h \
   --limit=100 \
   --order=desc
 ```
+
+`[call-records] import failed` can also come from the
+[recording fetch](#recording-fetch). Then `[recording-fetch] recording failed` with
+the same `objectId` usually follows it.
 
 The repository's local fixture script is ignored by Git and is not part of a
 clean checkout. Do not make production maintenance depend on that untracked
@@ -1275,8 +1279,10 @@ Useful application log markers:
 - `[call-records/sync] completed`
 - `[call-records/sync] failed`
 - `[call-records/eventarc] finalized object processed`
-- `[call-records/eventarc] finalized object persistence failed`
+- `[call-records] recording skipped`
+- `[call-records] import failed`
 - `[recording-fetch] finished`
+- `[recording-fetch] time was up while reading`
 - `[recording-fetch] recordings skipped`
 - `[recording-fetch] recording failed`
 - `[recording-fetch] provider request failed`
@@ -1332,7 +1338,7 @@ Monitoring project separately and assign ownership.
 2. Confirm the push audience, service-account email, endpoint, and application
    environment variables are identical.
 3. Search Cloud Run logs for Eventarc authentication, validation, and
-   persistence failures.
+   persistence failures. The last are `[call-records] import failed`.
 4. Check Pub/Sub delivery metrics and retry age.
 5. Confirm the Storage service agent still publishes to the generated topic.
 6. After recovery, run the authenticated reconciliation endpoint for the

@@ -1,8 +1,9 @@
 // Removes the download tokens of stored files, or only counts them. Prints numbers, never paths: they contain phone
 // numbers. See docs/production-maintenance-handoff.md.
 import { fail } from "../lib/command-line.js";
+import { getErrorCode } from "../lib/error-code.js";
 import { removeDownloadTokens } from "../stored-file/remove-download-tokens.js";
-import { getStorageErrorCode, GoogleStoredFileStorage } from "../stored-file/stored-file.storage.js";
+import { GoogleStoredFileStorage } from "../stored-file/stored-file.storage.js";
 
 const run = async (): Promise<void> => {
   const [option, ...rest] = process.argv.slice(2);
@@ -24,5 +25,5 @@ const run = async (): Promise<void> => {
 };
 
 await run().catch((error: unknown) =>
-  fail(`File storage could not be reached. Error code: ${getStorageErrorCode(error)}.`),
+  fail(`File storage could not be reached. Error code: ${getErrorCode(error)}.`),
 );

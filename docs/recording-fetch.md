@@ -17,7 +17,8 @@ in the time zone `Asia/Kolkata`: every two hours from 8 am to 8 pm. The requests
 
 All three use the same code. A run:
 
-1. asks Plivo for the account's own phone numbers and for the recordings of the range
+1. asks Plivo for the account's own phone numbers and for the recordings of the range, 20 to a page and, after the first
+   page, four pages at a time
 2. skips the recordings that can't be a call in Vedika, and those that Vedika has already
 3. copies the others as a stream into the storage, newest first and two at a time
 4. hands each file to the [importer](./call-records-firebase-sync-spec.md), which makes the call
@@ -97,9 +98,14 @@ call a second time, so choose only days whose recordings came from nowhere else.
 | Line | Meaning |
 |---|---|
 | `[recording-fetch] finished` | a run ended, with the five values that the requests answer. `isComplete` is `false` when the time was up first |
+| `[recording-fetch] time was up while reading` | the run ended while it read the `numbers` or the `list`, so nothing was copied and `finished` has only zeros |
 | `[recording-fetch] recordings skipped` | a reason and how many |
-| `[recording-fetch] recording failed` | the kind of error and its code, with a hash in place of the file |
+| `[recording-fetch] recording failed` | the kind of error and its code, with a hash in place of the file. The code is a status, a system code such as `ECONNRESET` or a database code such as `P2028`, and otherwise `unclassified` |
+| `[call-records] recording skipped` | the import skipped one, with its reason and the same hash. It counts as `skipped` too |
+| `[call-records] import failed` | the import couldn't save the call. `recording failed` follows with the same hash and the error's code, unless the time was up by then |
 | `[recording-fetch] provider request failed` | Plivo's status for the numbers, the list or, in the report, the audio. `null` means that there was no usable answer |
+
+The two `[call-records]` lines also come from other imports, such as Eventarc's.
 
 Phone numbers, file paths, Plivo's links and the texts of its errors are never logged.
 

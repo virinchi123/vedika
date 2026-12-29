@@ -463,7 +463,7 @@ export const importFinalizedCallRecording = async (
     }
   } catch (error) {
     console.error(
-      "[call-records/eventarc] finalized object persistence failed",
+      "[call-records] import failed",
       JSON.stringify({
         objectId: getCallRecordingObjectLogId(object.path),
         errorCode: "persistence_failure",

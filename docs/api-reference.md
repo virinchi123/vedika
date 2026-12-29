@@ -378,7 +378,7 @@ Permanently deletes a user with their sessions, roles and vendor assignments. Th
 
 An Admin, a Manager and a Viewer can read the categories, and only an Admin can change them. Every vendor assignment has a service category. Categories can't be deleted, only disabled.
 
-`grades` holds the links between a category and its [service grades](#service-grades), oldest link first. The `id` of an item is the link's id, and `enabled` is the grade's switch in this category only. A link can't be deleted, only disabled or given another grade.
+`grades` holds the links between a category and its [service grades](#service-grades), oldest link first. The `id` of an item is the link's id, and `enabled` is the grade's switch in this category only. A link can't be deleted, only disabled or, while no service package uses it, given another grade.
 
 ### GET /service-categories
 
@@ -550,6 +550,7 @@ Adds, renames, enables and disables service categories, and adds, changes, enabl
 - An item in `update` needs `name`, `enabled`, or an item in `addGrades` or `updateGrades`. A field that is left out keeps its value.
 - The `id` of an item in `updateGrades` is the link's id, from the category's `grades`. Send `serviceGradeId`, `enabled` or both. The link keeps its id and its place, and the grade stays as it is in other categories.
 - Names and grades are checked against the result of the whole request, so two categories can swap names, and two links of a category can swap grades.
+- A link that a service package uses keeps its grade. It can still be disabled, which leaves the package as it is.
 - Success `200`: every service category, without pagination, in the same shape as `GET /service-categories`, newest first. The first category in `add` becomes the newest. Added grades follow the ones that are there, in the order in which they were sent.
 
 ```json
@@ -591,6 +592,7 @@ Adds, renames, enables and disables service categories, and adds, changes, enabl
   - `404` with `Service grade not found.` when a grade or a link doesn't exist, or the link belongs to another category
   - `409` with `A service category with this name already exists.`
   - `409` with `This service grade is already in this service category.` Disabled grades count too.
+  - `409` with a message such as `A service package uses A in Lighting. Disable that grade and add another.` when an item in `updateGrades` changes a grade that a package uses. It names the grade and category as they are saved. If there are several, it names the first in the request.
 
 ## Service Grades
 

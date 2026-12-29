@@ -34,7 +34,16 @@ const conflictMessages = {
 const currentCategorySelect = {
   id: true,
   name: true,
-  grades: { select: { id: true, serviceGradeId: true, enabled: true, createdAt: true } },
+  grades: {
+    select: {
+      id: true,
+      serviceGradeId: true,
+      enabled: true,
+      createdAt: true,
+      serviceGrade: { select: { name: true } },
+      servicePackage: { select: { id: true } },
+    },
+  },
 } satisfies Prisma.ServiceCategorySelect;
 
 type CurrentCategory = Prisma.ServiceCategoryGetPayload<{ select: typeof currentCategorySelect }>;
@@ -52,8 +61,10 @@ const lockCategories = async (
     throw new HttpError(404, "Service category not found.");
   }
 
+  // FOR UPDATE also waits for packages that are being added to these links, and holds back new ones. So the packages
+  // read below are the ones that count until this save ends.
   await transactionClient.$queryRaw`
-    SELECT "id" FROM "ServiceCategoryGrade" WHERE "serviceCategoryId" = ANY(${ids}) ORDER BY "id" FOR NO KEY UPDATE
+    SELECT "id" FROM "ServiceCategoryGrade" WHERE "serviceCategoryId" = ANY(${ids}) ORDER BY "id" FOR UPDATE
   `;
 
   const categories = await transactionClient.serviceCategory.findMany({
@@ -142,19 +153,30 @@ const saveLinks = async (
 ): Promise<void> => {
   const changedLinks = update.flatMap(({ id: serviceCategoryId, updateGrades }) =>
     updateGrades.map(({ id, serviceGradeId, enabled }) => {
-      const link = currentById.get(serviceCategoryId)?.grades.find((candidate) => candidate.id === id);
+      const category = currentById.get(serviceCategoryId);
+      const link = category?.grades.find((candidate) => candidate.id === id);
 
-      if (link === undefined) {
+      if (category === undefined || link === undefined) {
         throw serviceGradeNotFound();
       }
 
+      const isMoved = serviceGradeId !== undefined && serviceGradeId !== link.serviceGradeId;
+
+      if (isMoved && link.servicePackage !== null) {
+        throw new HttpError(
+          409,
+          `A service package uses ${link.serviceGrade.name} in ${category.name}. Disable that grade and add another.`,
+        );
+      }
+
       return {
-        isMoved: serviceGradeId !== undefined && serviceGradeId !== link.serviceGradeId,
+        isMoved,
         data: {
-          ...link,
+          id,
           serviceCategoryId,
           serviceGradeId: serviceGradeId ?? link.serviceGradeId,
           enabled: enabled ?? link.enabled,
+          createdAt: link.createdAt,
         },
       };
     }),

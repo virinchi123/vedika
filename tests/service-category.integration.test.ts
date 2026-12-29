@@ -440,6 +440,21 @@ describe("PUT /service-categories/:id", () => {
   });
 });
 
+const createPackage = (
+  serviceCategoryId: string,
+  serviceGradeId: string,
+  client: Pick<typeof prisma, "servicePackage"> = prisma,
+) =>
+  client.servicePackage.create({
+    data: {
+      name: `Package ${serviceGradeId}`,
+      serviceCategoryId,
+      serviceGradeId,
+      vendorPrice: "100",
+      customerPrice: "150",
+    },
+  });
+
 describe("PATCH /service-categories", () => {
   const save = async (accessToken: string, body?: unknown) =>
     send("patch", "/service-categories", accessToken, body as object);
@@ -467,9 +482,12 @@ describe("PATCH /service-categories", () => {
     categories: await readCategories(),
     links: await prisma.serviceCategoryGrade.findMany({ orderBy: { id: "asc" } }),
     grades: await prisma.serviceGrade.findMany({ orderBy: { id: "asc" } }),
+    packages: await prisma.servicePackage.findMany({ orderBy: { id: "asc" } }),
   });
 
   const gradeTakenError = "This service grade is already in this service category.";
+  const packageError = (grade: string, category: string) =>
+    `A service package uses ${grade} in ${category}. Disable that grade and add another.`;
 
   // Adds a category with grades, renames another, adds a grade, changes a grade and moves a switch.
   const allChanges = {
@@ -684,6 +702,96 @@ describe("PATCH /service-categories", () => {
     }
   });
 
+  it("refuses to change a grade that a package uses, naming the first one in the request as it is saved", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    await createGrades("A", "B", "C");
+    await createCategory("Lighting", ["A", "B"]);
+    await createCategory("Sound", ["A", "B"]);
+    await createPackage("lighting", "a");
+    await createPackage("sound", "a");
+    await createPackage("sound", "b");
+    const before = await readAll();
+    const toC = (id: string) => ({ id, serviceGradeId: "c" });
+
+    for (const [update, grade, category] of [
+      [[{ id: "lighting", updateGrades: [toC("lighting-a")] }], "A", "Lighting"],
+      [[{ id: "lighting", updateGrades: [{ ...toC("lighting-a"), enabled: false }] }], "A", "Lighting"],
+      [[{ id: "lighting", name: "Lights", updateGrades: [toC("lighting-a")] }], "A", "Lighting"],
+      // The grade itself stays in the category, but on another link.
+      [
+        [{ id: "lighting", addGrades: [{ serviceGradeId: "a" }], updateGrades: [toC("lighting-a")] }],
+        "A",
+        "Lighting",
+      ],
+      [
+        [
+          {
+            id: "lighting",
+            updateGrades: [
+              { id: "lighting-b", serviceGradeId: "a" },
+              { id: "lighting-a", serviceGradeId: "b" },
+            ],
+          },
+        ],
+        "A",
+        "Lighting",
+      ],
+      [
+        [
+          { id: "sound", enabled: false, updateGrades: [toC("sound-b"), { id: "sound-a", enabled: false }] },
+          { id: "lighting", updateGrades: [toC("lighting-a")] },
+        ],
+        "B",
+        "Sound",
+      ],
+      [
+        [
+          { id: "lighting", updateGrades: [toC("lighting-b")] },
+          {
+            id: "sound",
+            updateGrades: [
+              { id: "sound-b", serviceGradeId: "a" },
+              { id: "sound-a", serviceGradeId: "b" },
+            ],
+          },
+        ],
+        "B",
+        "Sound",
+      ],
+    ] as const) {
+      assertRefused(await save(accessToken, { add: [{ name: "Stage" }], update }), 409, packageError(grade, category));
+      assert.deepEqual(await readAll(), before, JSON.stringify(update));
+    }
+  });
+
+  it("disables a grade that a package uses, and leaves the package as it was", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    await createGrades("A", "B", "C");
+    await createCategory("Lighting", ["A", "B"]);
+    await createCategory("Sound", ["A"]);
+    await createPackage("lighting", "a");
+    const { packages } = await readAll();
+
+    // Sending the saved grade changes nothing, and a grade is free where no package uses it.
+    assertSaved(
+      await save(accessToken, {
+        update: [
+          {
+            id: "lighting",
+            addGrades: [{ serviceGradeId: "c" }],
+            updateGrades: [
+              { id: "lighting-a", serviceGradeId: "a", enabled: false },
+              { id: "lighting-b", enabled: false },
+            ],
+          },
+          { id: "sound", updateGrades: [{ id: "sound-a", serviceGradeId: "b" }] },
+        ],
+      }),
+      ["Sound: B", "Lighting: A (off), B (off), C"],
+    );
+    assert.deepEqual((await readAll()).packages, packages);
+  });
+
   it("refuses unknown categories, links and grades, and a link of another category", async () => {
     const accessToken = await authenticateAs("ADMIN");
     await createGrades("A", "B");
@@ -866,6 +974,68 @@ describe("PATCH /service-categories", () => {
         await prisma.serviceCategory.delete({ where: { id: "other" } });
         assert.deepEqual(await readAll(), before);
       }
+    });
+
+    describe("a package that is being added", () => {
+      // Adds a package for grade A of Lighting in an open transaction, which ends once the request is waiting for it.
+      const saveWhileAdding = async (accessToken: string, body: object, isAdded: boolean) => {
+        let pendingSave: ReturnType<typeof save> | undefined;
+        const notAdded = new Error("The package isn't added after all.");
+
+        await prisma
+          .$transaction(async (transactionClient) => {
+            await createPackage("lighting", "a", transactionClient);
+            pendingSave = save(accessToken, body);
+            await waitForBlockedStatement('SELECT "id" FROM "ServiceCategoryGrade"');
+
+            if (!isAdded) {
+              throw notAdded;
+            }
+          })
+          .catch((error: unknown) => {
+            if (error !== notAdded) {
+              throw error;
+            }
+          });
+
+        return pendingSave!;
+      };
+
+      const update = [
+        {
+          id: "lighting",
+          name: "Lights",
+          updateGrades: [
+            { id: "lighting-b", serviceGradeId: "c" },
+            { id: "lighting-a", serviceGradeId: "b" },
+          ],
+        },
+      ];
+
+      const createLighting = async () => {
+        await createGrades("A", "B", "C");
+        await createCategory("Lighting", ["A", "B"]);
+      };
+
+      it("keeps its grade", async () => {
+        const accessToken = await authenticateAs("ADMIN");
+        await createLighting();
+        const before = await readAll();
+
+        assertRefused(await saveWhileAdding(accessToken, { update }, true), 409, packageError("A", "Lighting"));
+
+        const { packages, ...rest } = await readAll();
+        assert.deepEqual({ ...rest, packages: [] }, before);
+        assert.equal(packages.length, 1);
+      });
+
+      it("doesn't count when it isn't added after all", async () => {
+        const accessToken = await authenticateAs("ADMIN");
+        await createLighting();
+
+        assertSaved(await saveWhileAdding(accessToken, { update }, false), ["Lights: B, C"]);
+        assert.equal(await prisma.servicePackage.count(), 0);
+      });
     });
 
     it("waits for a transaction that locks the same categories in the order of their ids", async () => {

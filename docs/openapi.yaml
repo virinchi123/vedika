@@ -370,7 +370,7 @@ paths:
         Every change in the request is saved, or none is. Only an Admin can use it.
 
         Names and grades are checked against the result of the whole request, so two categories can swap names, and two
-        links of a category can swap grades.
+        links of a category can swap grades. A link keeps its grade while a service package uses it.
       security:
         - bearerAuth: []
       requestBody:
@@ -406,7 +406,9 @@ paths:
                   value:
                     error: Service grade not found.
         '409':
-          description: A name is already used, or a category would have a grade twice
+          description: |
+            A name is already used, a category would have a grade twice, or a service package uses a grade that would
+            change
           content:
             application/json:
               schema:
@@ -418,6 +420,9 @@ paths:
                 gradeTaken:
                   value:
                     error: This service grade is already in this service category.
+                gradeUsedByPackage:
+                  value:
+                    error: A service package uses A in Lighting. Disable that grade and add another.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':

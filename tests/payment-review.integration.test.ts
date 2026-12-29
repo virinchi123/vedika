@@ -64,8 +64,9 @@ const createService = async ({
   });
   const paymentIds: string[] = [];
 
-  for (const { amount, kind = "CUSTOMER", date = "2026-04-12", mode = "UPI", removed = false } of payments) {
-    const payment = await prisma.payment.create({
+  for (const [index, payment] of payments.entries()) {
+    const { amount, kind = "CUSTOMER", date = "2026-04-12", mode = "UPI", removed = false } = payment;
+    const { id: paymentId } = await prisma.payment.create({
       data: {
         serviceId: service.id,
         amount,
@@ -73,9 +74,11 @@ const createService = async ({
         date: new Date(date),
         mode,
         removedAt: removed ? new Date() : null,
+        // The report sorts by this. Two payments saved in the same millisecond would come in any order.
+        createdAt: new Date(Date.UTC(2026, 3, 12, 0, 0, index)),
       },
     });
-    paymentIds.push(payment.id);
+    paymentIds.push(paymentId);
   }
 
   return { serviceId: service.id, vendorName: service.serviceProvider.name, paymentIds };

@@ -2440,7 +2440,7 @@ Deletes an event booking by id. Linked `Service` rows are deleted automatically.
 
 ### GET /customer-interactions
 
-Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present.
+Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none.
 
 - Auth: bearer access token required
 - Query params:
@@ -2462,6 +2462,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
       "occurredAt": "2026-04-19T11:15:00.000Z",
       "ignoredOn": null,
       "gcsPath": null,
+      "voiceNoteGcsPath": null,
       "voiceNoteId": null,
       "eventBookingIds": [
         "uuid"
@@ -2484,7 +2485,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 
 ### GET /customer-interactions/{id}
 
-Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present.
+Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present. `voiceNoteGcsPath` is the GCS path of the voice note, or `null` when there is none.
 
 - Auth: bearer access token required
 - Path params:
@@ -2501,6 +2502,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
     "occurredAt": "2026-04-22T08:00:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": "walk-ins/uuid/operation-id.m4a",
     "voiceNoteId": "uuid",
     "eventBookingIds": [
       "uuid"
@@ -2544,6 +2546,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -2589,6 +2592,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "occurredAt": "2026-04-21T09:00:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -2647,6 +2651,7 @@ Replaces the event bookings associated with an existing interaction. The supplie
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -2690,6 +2695,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": "2026-04-19T16:45:00.000+05:30",
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": []
   }

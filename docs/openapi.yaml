@@ -4725,7 +4725,7 @@ components:
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteGcsPath, voiceNoteId]
       properties:
         id:
           type: string
@@ -4753,6 +4753,10 @@ components:
           type: string
           nullable: true
           description: GCS path of the audio file attached to the linked call record, if present.
+        voiceNoteGcsPath:
+          type: string
+          nullable: true
+          description: GCS path of the interaction's voice note, if present.
         voiceNoteId:
           type: string
           nullable: true

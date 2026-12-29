@@ -61,6 +61,12 @@ const waitUntil = async (isTrue: () => boolean): Promise<void> => {
   throw new Error("It didn't happen in time.");
 };
 
+/** Like a provider that never answers. */
+const waitForEnd = async (signal: AbortSignal): Promise<never> => {
+  await once(signal, "abort");
+  throw signal.reason;
+};
+
 const listCalls = () =>
   prisma.callRecord.findMany({
     orderBy: { occurredAt: "desc" },
@@ -471,6 +477,29 @@ describe("one run of the recording fetch", () => {
     });
   });
 
+  it("stops waiting for the audio when its time is up", { timeout: 5_000 }, async (t) => {
+    const log = captureLog(t);
+    // As above, nothing else is waiting.
+    const source = new MemorySource([1, 2].map((number) => createRecording(number)));
+    const store = new MemoryStore();
+    const stop = new AbortController();
+    let requests = 0;
+    source.openAudio = (_recording, signal) => {
+      requests += 1;
+      return waitForEnd(signal);
+    };
+
+    const running = run(source, store, stop.signal);
+    await waitUntil(() => requests === 2);
+    stop.abort();
+
+    const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
+    assert.deepEqual(await running, expected);
+    assert.equal(store.files.size, 0);
+    await assertCalls([]);
+    assert.deepEqual(log, [finished(expected)]);
+  });
+
   it("isn't complete when recordings are waiting, even if no copy was cut off", async () => {
     const source = new MemorySource([1, 2, 3].map((number) => createRecording(number)));
     const store = new MemoryStore();
@@ -500,8 +529,7 @@ describe("one run of the recording fetch", () => {
       const stop = new AbortController();
       const wait = async (signal: AbortSignal): Promise<never> => {
         setTimeout(() => stop.abort(), 10);
-        await once(signal, "abort");
-        throw signal.reason;
+        return waitForEnd(signal);
       };
       Object.assign(source, { [method]: (...args: unknown[]) => wait(args.at(-1) as AbortSignal) });
 

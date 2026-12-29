@@ -196,7 +196,7 @@ The uploader's folder-date guarantee is necessary for daily scanning efficiency.
 For each time-eligible object:
 
 1. **Malformed/unsupported object** — invalid path, delimiter grammar, non-canonical numbers, unsupported extension, missing required metadata, an unreadable `recordedAt` label, or another object-specific validation failure:
-   - Log the full object path and reason.
+   - Log the hashed object ID and the reason.
    - Increment `skipped`.
    - Continue.
 
@@ -241,7 +241,7 @@ Do not use a global application lock. Re-running the same date range must be saf
 
 Validation failures and the two documented collision states are isolated to that object, logged, counted as `skipped`, and do not stop the scan.
 
-Logs intentionally include full Firebase paths, including phone numbers, for V1 diagnostics. This is an explicit product decision; avoid accidental logging of credentials, authorization headers, or audio content.
+Logs hold the hashed object ID and a reason code, never the object's path or a phone number. They must not hold credentials, authorization headers, or audio content either.
 
 ### System failures
 

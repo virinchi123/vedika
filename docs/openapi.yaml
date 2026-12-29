@@ -7,8 +7,9 @@ info:
 
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
-    that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`, and
-    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted.
+    that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
+    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, `PUT /event-bookings/{id}`
+    keeps the event status when `eventStatusId` is omitted, and `PUT /payments/{id}` keeps an omitted `amount`.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them. Everyone else gets 403. Only Admins can use the /users, /service-categories

@@ -564,10 +564,30 @@ gcloud secrets delete "$ADMIN_SECRET" \
   --project=vedika-494214
 ```
 
+## Payment kinds
+
+The release that introduces payment kinds needs this order:
+
+1. Run the [migrations](#database-migrations).
+2. Have the new app ready for every phone. Once the new revision has traffic,
+   older versions of the app can't record payments.
+3. Tell staff not to change the amount of older payments or remove them until the
+   corrections are applied. They can record new payments as usual. With the new
+   revision, changing or removing a payment also changes its paid total, which may
+   already be right.
+4. [Promote the new revision](#promote-and-verify).
+5. Release the app to every phone right away.
+6. [Review the existing payments](#review-existing-payments).
+7. Once the corrections are applied, tell staff that they can change and remove
+   older payments again.
+
 ## Promote and verify
 
 If this release introduces roles, first finish steps 1 to 3 under
 [First Admin](#first-admin). Otherwise everyone without a role is locked out.
+
+If this release introduces payment kinds, first finish steps 1 to 3 under
+[Payment kinds](#payment-kinds).
 
 Promote only the explicit candidate revision:
 
@@ -580,6 +600,9 @@ gcloud run services update-traffic vedika \
 
 If this release created the [first Admin](#first-admin), run that job again now,
 then delete the job, its access and the secret.
+
+If this release introduces [payment kinds](#payment-kinds), release the app to
+every phone now.
 
 Then verify:
 
@@ -621,8 +644,8 @@ gcloud run services update-traffic vedika \
   --remove-tags=candidate
 ```
 
-If this release introduces payment kinds, now
-[review the existing payments](#review-existing-payments).
+If this release introduces payment kinds, now continue with step 6 under
+[Payment kinds](#payment-kinds).
 
 ## Review existing payments
 
@@ -630,7 +653,8 @@ Payments recorded before they had a kind may not say whether they were a custome
 payment or a commission, and some paid totals are wrong. One command reports
 them, and applies what the owner decides. Do this once, after the revision that
 introduces payment kinds has all traffic: the previous one still saves payments
-without a kind.
+without a kind. Before the first report, check that staff know the rule in step 3
+under [Payment kinds](#payment-kinds).
 
 Someone with production access runs `report`, goes through it with the owner,
 fills in `decisions.json`, runs `apply`, compares the changes it shows, then runs
@@ -698,11 +722,17 @@ folder outside the checkout:
 
 ```bash
 REVIEW_FOLDER="$(mktemp -d)"
+echo "$REVIEW_FOLDER"
 gcloud storage cp "gs://${REVIEW_BUCKET}/*" "$REVIEW_FOLDER/"
 ```
 
+Note the folder's path. If you continue in a new shell, set `REVIEW_FOLDER` to
+that path. Don't run `mktemp` again: the first folder would be left behind, with
+customer names and amounts in it.
+
 Running the report again replaces `payments.csv` and keeps the `decisions.json`
-that is in the bucket.
+that is in the bucket. Copy only the new `payments.csv` to the same folder, as
+under [Clean up](#clean-up).
 
 ### Decide
 
@@ -739,9 +769,14 @@ Fill in `decisions.json`. Leave a list empty if there is nothing to put in it:
   records stay in the database.
 - None of these three lists changes a total. If a total has to change, also put
   it in `totals`.
+- For every payment in `remove`, put the total it belongs to in `totals`, even if
+  that total is right: then `was` and `correct` are the same. If someone removes
+  the other copy of a doubled payment in the meantime, `apply` then refuses
+  instead of removing the last one.
 - `was` is the total in the report, or `null` where the report shows none.
   `correct` is what it should be. Write both in quotes without separators, such as
-  `"1200.00"`. Leave out `customerPaid` or `commissionPaid` if that total is right.
+  `"1200.00"`. Leave out `customerPaid` or `commissionPaid` if that total is right
+  and no payment in `remove` belongs to it.
 
 Copy the file back:
 
@@ -810,8 +845,19 @@ the run that only shows the changes.
 
 ### Clean up
 
-Run the report once more. It should list only what was left as it is on purpose.
-Then delete the jobs, the bucket with its files, and every local copy:
+Run the report once more, and copy it to the same folder as before:
+
+```bash
+gcloud run jobs execute vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+
+gcloud storage cp "gs://${REVIEW_BUCKET}/payments.csv" "$REVIEW_FOLDER/"
+```
+
+`payments.csv` should list only what was left as it is on purpose. Then delete the
+jobs, the bucket with its files, and every local copy:
 
 ```bash
 gcloud run jobs delete vedika-payment-report \
@@ -843,9 +889,11 @@ its second run.
 **Don't roll back past the release that introduced payment kinds once phones have
 the new app. Repair forward instead.** The previous version would save payments
 without changing a total, and a retry could save one twice. If a rollback can't be
-avoided, nobody records, changes or removes payments until the new version is
-back. Then [run the payment report again](#review-existing-payments) before anyone
-does.
+avoided, nobody records, changes or removes payments, and nobody takes a vendor
+off an event, until the new version is back: the previous version deletes that
+vendor's payments without a warning. Then
+[run the payment report again](#review-existing-payments) before anyone does any
+of this.
 
 Traffic rollback is immediate and does not rebuild:
 

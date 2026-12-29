@@ -13,7 +13,10 @@ const readLabel = (labels: Record<string, string>, name: string): string => labe
 export const isBound = (labels: Record<string, string>): boolean =>
   readLabel(labels, "interactionId") !== "" || readLabel(labels, "voiceNoteId") !== "";
 
-/** The app decides by the same rules in its `walkInVoiceNoteBinding.ts`. */
+/**
+ * Only the server decides this. The app finds and deletes a bound note by the same labels, in
+ * `walkInVoiceNoteCandidateBinding`.
+ */
 export const decideBinding = (
   labels: Record<string, string>,
   gcsPath: string,

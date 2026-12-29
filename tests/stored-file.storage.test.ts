@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import { Storage } from "@google-cloud/storage";
-
 import { fileBucketName } from "../src/config/storage.js";
 import { packLabels } from "../src/stored-file/stored-file.labels.js";
 import { GoogleStoredFileStorage } from "../src/stored-file/stored-file.storage.js";
-import { startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
+import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const gcsPath = "documents/event-1/pdfs/file-1.pdf";
@@ -54,17 +52,7 @@ describe("Google stored file storage", () => {
 
   beforeEach(() => {
     google.reset();
-    storage = new GoogleStoredFileStorage(
-      new Storage({
-        apiEndpoint: google.url,
-        projectId: "test",
-        credentials: {
-          client_email: "test@example.com",
-          private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-        },
-        retryOptions: { autoRetry: false },
-      }),
-    );
+    storage = new GoogleStoredFileStorage(connectToFakeGoogleStorage(google, privateKey));
   });
 
   const upload = (input: Partial<Parameters<GoogleStoredFileStorage["signUpload"]>[0]> = {}) =>
@@ -73,7 +61,7 @@ describe("Google stored file storage", () => {
       contentType: "application/pdf",
       sizeInBytes: 5,
       labels: { originalName: "పెళ్లి.pdf" },
-      replacesGeneration: null,
+      replaces: null,
       expiresAt: minutesFromNow(15),
       ...input,
     });
@@ -209,14 +197,28 @@ describe("Google stored file storage", () => {
       assert.equal(google.getObject(fileBucketName, gcsPath)?.cacheControl, "private, no-store");
     });
 
-    it("replaces only the generation it was signed for", async () => {
-      const { generation } = google.addObject(fileBucketName, gcsPath, { body: "older" });
-      const { url, headers } = await upload({ replacesGeneration: generation });
+    it("replaces only the file it was signed for", async () => {
+      const { generation, metageneration } = google.addObject(fileBucketName, gcsPath, {
+        body: "older",
+        metageneration: "3",
+      });
+      const { url, headers } = await upload({ replaces: { generation, metageneration } });
       const send = async () => (await fetch(url, { method: "PUT", headers, body: "hello" })).status;
 
       assert.equal(headers["x-goog-if-generation-match"], generation);
+      assert.equal(headers["x-goog-if-metageneration-match"], "3");
+      assert.ok(isSigned(url, "PUT", headers));
       assert.equal(await send(), 200);
       assert.equal(await send(), 412);
+    });
+
+    it("doesn't replace a file whose labels changed after it was signed", async () => {
+      const { generation, metageneration } = google.addObject(fileBucketName, gcsPath, { body: "older" });
+      const { url, headers } = await upload({ replaces: { generation, metageneration } });
+      await storage.setLabels(gcsPath, { interactionId: "interaction-1" }, metageneration);
+
+      assert.equal((await fetch(url, { method: "PUT", headers, body: "hello" })).status, 412);
+      assert.deepEqual((await storage.find(gcsPath))?.labels, { interactionId: "interaction-1" });
     });
 
     it("refuses an upload that leaves out a signed header", async () => {
@@ -247,6 +249,11 @@ describe("Google stored file storage", () => {
 
       assert.equal(await storage.setLabels(gcsPath, { eventBookingId: "event-1" }, "1"), "changed meanwhile");
       assert.deepEqual((await storage.find(gcsPath))?.labels, {});
+    });
+
+    it("saves nothing when the file is gone", async () => {
+      assert.equal(await storage.setLabels(gcsPath, { eventBookingId: "event-1" }, "1"), "changed meanwhile");
+      assert.equal(google.getObject(fileBucketName, gcsPath), undefined);
     });
 
     it("fails when Google refuses", async () => {

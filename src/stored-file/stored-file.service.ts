@@ -5,11 +5,37 @@ import {
   type StoredFileStorage,
   type StoredObject,
 } from "./stored-file.storage.js";
-import type { StoredFileListInput } from "./stored-file.validation.js";
+import type { StoredFileListInput, StoredFileUploadInput, VoiceNoteBindingInput } from "./stored-file.validation.js";
+import { decideBinding, isBound } from "./voice-note-binding.js";
 
 export type StoredFileLink = { url: string; expiresAt: string };
+export type StoredFileUpload = StoredFileLink & { headers: Record<string, string> };
 
 const readLinkLifetimeMs = 10 * 60 * 1000;
+const uploadLinkLifetimeMs = 15 * 60 * 1000;
+const maxRepeatedReads = 3;
+// mp4, webm, ogg and 3gp are voice notes here.
+const contentTypes = new Map([
+  ["pdf", "application/pdf"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["png", "image/png"],
+  ["webp", "image/webp"],
+  ["heic", "image/heic"],
+  ["heif", "image/heif"],
+  ["gif", "image/gif"],
+  ["doc", "application/msword"],
+  ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["m4a", "audio/mp4"],
+  ["mp4", "audio/mp4"],
+  ["aac", "audio/aac"],
+  ["mp3", "audio/mpeg"],
+  ["wav", "audio/wav"],
+  ["webm", "audio/webm"],
+  ["ogg", "audio/ogg"],
+  ["3gp", "audio/3gpp"],
+  ["caf", "audio/x-caf"],
+]);
 
 let storage: StoredFileStorage = new GoogleStoredFileStorage();
 
@@ -110,3 +136,65 @@ export const createStoredFileLink = async (gcsPath: string): Promise<StoredFileL
 
   return { url, expiresAt: expiresAt.toISOString() };
 };
+
+const boundElsewhere = (): HttpError => new HttpError(409, "The voice note belongs to another recording.");
+
+export const createStoredFileUpload = async ({
+  gcsPath,
+  extension,
+  sizeInBytes,
+  labels,
+}: StoredFileUploadInput): Promise<StoredFileUpload> => {
+  const file = await callStorage("find", () => storage.find(gcsPath));
+
+  if (file !== null && isBound(file.labels)) {
+    throw boundElsewhere();
+  }
+
+  const expiresAt = new Date(Date.now() + uploadLinkLifetimeMs);
+  const { url, headers } = await callStorage("signUpload", () =>
+    storage.signUpload({
+      gcsPath,
+      contentType: contentTypes.get(extension) ?? "application/octet-stream",
+      sizeInBytes,
+      labels,
+      replaces: file,
+      expiresAt,
+    }),
+  );
+
+  return { url, headers, expiresAt: expiresAt.toISOString() };
+};
+
+export const bindVoiceNote = async ({ gcsPath, ...binding }: VoiceNoteBindingInput): Promise<StoredFile> => {
+  for (let repeatedReads = 0; repeatedReads <= maxRepeatedReads; repeatedReads += 1) {
+    const file = await callStorage("find", () => storage.find(gcsPath));
+
+    if (file === null) {
+      break;
+    }
+
+    const decision = decideBinding(file.labels, gcsPath, binding);
+
+    if (decision === "refuse") {
+      break;
+    }
+
+    if (decision === "already bound") {
+      return toStoredFile(file);
+    }
+
+    const labels = { interactionId: binding.interactionId, voiceNoteId: binding.voiceNoteId };
+    const result = await callStorage("setLabels", () => storage.setLabels(gcsPath, labels, file.metageneration));
+
+    if (result === "saved") {
+      return toStoredFile({ ...file, labels: { ...file.labels, ...labels } });
+    }
+  }
+
+  throw boundElsewhere();
+};
+
+/** Also succeeds if the file is already gone. */
+export const deleteStoredFile = (gcsPath: string): Promise<void> =>
+  callStorage("remove", () => storage.remove(gcsPath));

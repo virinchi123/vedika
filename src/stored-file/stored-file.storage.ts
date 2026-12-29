@@ -22,16 +22,22 @@ export interface StoredFileStorage {
   list(prefix: string): Promise<StoredObject[]>;
   find(gcsPath: string): Promise<StoredObject | null>;
   signRead(gcsPath: string, expiresAt: Date): Promise<string>;
-  /** The upload must send exactly the returned headers. `replacesGeneration` is null for a new file. */
+  /**
+   * The upload must send exactly the returned headers. `replaces` is null for a new file. A file is only replaced while
+   * its content and its labels are still those of `replaces`.
+   */
   signUpload(input: {
     gcsPath: string;
     contentType: string;
     sizeInBytes: number;
     labels: Record<string, string>;
-    replacesGeneration: string | null;
+    replaces: Pick<StoredObject, "generation" | "metageneration"> | null;
     expiresAt: Date;
   }): Promise<{ url: string; headers: Record<string, string> }>;
-  /** Adds the labels, or replaces those with the same name. The others stay. */
+  /**
+   * Adds the labels, or replaces those with the same name. The others stay. A file that is gone counts as changed
+   * meanwhile.
+   */
   setLabels(
     gcsPath: string,
     labels: Record<string, string>,
@@ -99,14 +105,15 @@ export class GoogleStoredFileStorage implements StoredFileStorage {
     contentType,
     sizeInBytes,
     labels,
-    replacesGeneration,
+    replaces,
     expiresAt,
   }: Parameters<StoredFileStorage["signUpload"]>[0]): Promise<{ url: string; headers: Record<string, string> }> {
     const headers = {
       "content-type": contentType,
       "cache-control": "private, no-store",
       "x-goog-content-length-range": `${sizeInBytes},${sizeInBytes}`,
-      "x-goog-if-generation-match": replacesGeneration ?? "0",
+      "x-goog-if-generation-match": replaces?.generation ?? "0",
+      ...(replaces === null ? {} : { "x-goog-if-metageneration-match": replaces.metageneration }),
       [`x-goog-meta-${packedLabelName}`]: packLabels(labels),
     };
     const [url] = await this.bucket
@@ -125,7 +132,7 @@ export class GoogleStoredFileStorage implements StoredFileStorage {
       await this.bucket.file(gcsPath).setMetadata({ metadata: labels }, { ifMetagenerationMatch: ifMetageneration });
       return "saved";
     } catch (error) {
-      if (isApiError(error, 412)) {
+      if (isApiError(error, 412) || isApiError(error, 404)) {
         return "changed meanwhile";
       }
 

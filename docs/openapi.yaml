@@ -1639,6 +1639,132 @@ paths:
         '502':
           $ref: '#/components/responses/FileStorageUnavailableResponse'
 
+  /stored-files/uploads:
+    post:
+      tags: [Stored Files]
+      operationId: createStoredFileUpload
+      summary: Create a link that stores a file
+      description: |
+        Creates a link that stores one file for 15 minutes. Send the whole file to it with `PUT` and exactly the returned
+        headers, without a bearer token. The file replaces the one that is at the path now, but not one that is stored
+        there, or whose labels change, after this answer. Storage then answers `412`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFileUploadRequest'
+      responses:
+        '201':
+          description: Where and with which headers to send the file
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFileUploadEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The file at the path is a voice note that already belongs to an interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The voice note belongs to another recording.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/voice-note-bindings:
+    post:
+      tags: [Stored Files]
+      operationId: createVoiceNoteBinding
+      summary: Mark a stored voice note as the one of its interaction
+      description: Adds the labels `interactionId` and `voiceNoteId` to the file and keeps its other labels. The same request can be sent again.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoiceNoteBindingRequest'
+      responses:
+        '200':
+          description: The file with its labels
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceNoteBindingEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The file belongs to another recording, isn't the voice note of this operation, isn't there, or kept changing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The voice note belongs to another recording.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/deletions:
+    post:
+      tags: [Stored Files]
+      operationId: deleteStoredFile
+      summary: Delete a stored file
+      description: Deletes one file. Call recordings can't be deleted.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFilePathRequest'
+      responses:
+        '204':
+          description: The file is deleted, or was already gone
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
   /call-records/{id}:
     get:
       tags: [Call Records]
@@ -3913,6 +4039,111 @@ components:
             expiresAt:
               type: string
               format: date-time
+
+    StoredFileUploadRequest:
+      type: object
+      required: [gcsPath, sizeInBytes, labels]
+      properties:
+        gcsPath:
+          type: string
+          description: |
+            One of these, where `{id}` and `{key}` are 1 to 128 letters, digits, `_` or `-`, and `{ext}` is 1 to 15 small
+            letters or digits:
+            - `documents/{id}/{folder}/{key}.{ext}`, where `{folder}` is `pdfs`, `images`, `files`, `service-invoices`, `payment-proofs` or `voice-notes`
+            - `walk-ins/{id}/{key}.{ext}`
+            - the path of a service package file, as in `NewServicePackageFile`
+        sizeInBytes:
+          type: integer
+          minimum: 1
+          maximum: 104857600
+          description: The exact size. At most 100 MB, or 10 MB for a service package file.
+        labels:
+          type: object
+          additionalProperties: false
+          description: |
+            Stored exactly as sent. As base64 of their JSON text they have at most 6,000 bytes. `eventBookingId` must be
+            the event in `gcsPath`, and is left out for a service package file.
+          properties:
+            eventBookingId:
+              type: string
+              maxLength: 500
+            originalName:
+              type: string
+              maxLength: 500
+            documentKind:
+              type: string
+              maxLength: 500
+            serviceId:
+              type: string
+              maxLength: 500
+            serviceProviderId:
+              type: string
+              maxLength: 500
+            interactionType:
+              type: string
+              maxLength: 500
+            operationId:
+              type: string
+              maxLength: 500
+            ownerUserId:
+              type: string
+              maxLength: 500
+            source:
+              type: string
+              maxLength: 500
+
+    StoredFileUploadEnvelope:
+      type: object
+      required: [upload]
+      properties:
+        upload:
+          type: object
+          required: [url, headers, expiresAt]
+          properties:
+            url:
+              type: string
+              format: uri
+            headers:
+              type: object
+              description: |
+                `x-goog-if-generation-match` is `0` for a new file. When a file is at the path now, it is that file's
+                generation, and `x-goog-if-metageneration-match` is there too.
+              additionalProperties:
+                type: string
+            expiresAt:
+              type: string
+              format: date-time
+
+    VoiceNoteBindingRequest:
+      type: object
+      required: [gcsPath, eventBookingId, operationId, interactionId, voiceNoteId]
+      properties:
+        gcsPath:
+          type: string
+          description: The path that the voice note was uploaded to.
+        eventBookingId:
+          type: string
+          minLength: 1
+          maxLength: 500
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 500
+        interactionId:
+          type: string
+          minLength: 1
+          maxLength: 500
+        voiceNoteId:
+          type: string
+          minLength: 1
+          maxLength: 500
+
+    VoiceNoteBindingEnvelope:
+      type: object
+      required: [file]
+      properties:
+        file:
+          $ref: '#/components/schemas/StoredFile'
 
     CallRecordSyncRequest:
       type: object

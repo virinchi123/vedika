@@ -24,20 +24,26 @@ export const packageFileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",
 } as const;
 
-const parseSize = (value: unknown): number => {
+export const parseSizeInBytes = (value: unknown): number => {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new HttpError(400, "sizeInBytes must be a non-negative integer.");
   }
 
-  if (value === 0) {
+  return value;
+};
+
+export const parsePackageFileSize = (value: unknown): number => {
+  const sizeInBytes = parseSizeInBytes(value);
+
+  if (sizeInBytes === 0) {
     throw new HttpError(400, "An attachment is empty.");
   }
 
-  if (value > maxSizeInBytes) {
+  if (sizeInBytes > maxSizeInBytes) {
     throw new HttpError(400, "Each attachment must be 10 MB or smaller.");
   }
 
-  return value;
+  return sizeInBytes;
 };
 
 export const parsePackageFilePath = (gcsPath: unknown): { gcsPath: string; extension: string } => {
@@ -60,7 +66,7 @@ export const parseNewPackageFile = (value: unknown, itemName: string): NewPackag
   const originalName = ensureRequiredString(file.originalName, "originalName");
   assertNoControlCharacters(originalName, "originalName");
 
-  return { gcsPath, extension, originalName, sizeInBytes: parseSize(file.sizeInBytes) };
+  return { gcsPath, extension, originalName, sizeInBytes: parsePackageFileSize(file.sizeInBytes) };
 };
 
 // Call this only while the package is locked. The same changes can be saved again: a file that is already removed or

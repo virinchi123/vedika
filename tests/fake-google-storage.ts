@@ -1,5 +1,8 @@
+import type { KeyObject } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+
+import { Storage } from "@google-cloud/storage";
 
 export type FakeStorageObject = {
   body: Buffer;
@@ -121,6 +124,18 @@ const sendObject = (request: IncomingMessage, response: ServerResponse, object: 
     .end(content);
 };
 
+/** Signs with the given key, because without one the library asks Google to sign. */
+export const connectToFakeGoogleStorage = (google: FakeGoogleStorage, privateKey: KeyObject): Storage =>
+  new Storage({
+    apiEndpoint: google.url,
+    projectId: "test",
+    credentials: {
+      client_email: "test@example.com",
+      private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    },
+    retryOptions: { autoRetry: false },
+  });
+
 /**
  * A small stand-in for Google Cloud Storage, for the tests and for work on this computer. It keeps its files in memory.
  * Port 0 picks a free port.
@@ -143,10 +158,10 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     return object;
   };
 
-  const addObject: FakeGoogleStorage["addObject"] = (bucket, name, { body = "", ...object } = {}) => {
+  const addObject: FakeGoogleStorage["addObject"] = (bucket, name, { body = "", metadata, ...object } = {}) => {
     lastGeneration += 1;
     const added: FakeStorageObject = {
-      metadata: {},
+      metadata: { ...metadata },
       generation: String(lastGeneration),
       metageneration: "1",
       timeCreated: new Date().toISOString(),
@@ -229,13 +244,18 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     const body = await readBody(request);
     const { headers } = request;
     const [smallest, largest] = String(headers["x-goog-content-length-range"] ?? "").split(",").map(Number);
-    const replaced = headers["x-goog-if-generation-match"];
+    const stored = getObject(bucket, name);
+    const generation = headers["x-goog-if-generation-match"];
+    const metageneration = headers["x-goog-if-metageneration-match"];
 
     if (largest !== undefined && (body.length < smallest! || body.length > largest)) {
       throw new RequestError(400, "The file doesn't have the signed size.");
     }
 
-    if (replaced !== undefined && replaced !== (getObject(bucket, name)?.generation ?? "0")) {
+    if (
+      (generation !== undefined && generation !== (stored?.generation ?? "0")) ||
+      (metageneration !== undefined && metageneration !== stored?.metageneration)
+    ) {
       throw new RequestError(412, "The object was changed.");
     }
 

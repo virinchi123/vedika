@@ -1,23 +1,45 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { generateKeyPairSync } from "node:crypto";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import type { Response } from "supertest";
 
+import { fileBucketName } from "../src/config/storage.js";
 import type { StaffRole } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
+import { packLabels } from "../src/stored-file/stored-file.labels.js";
 import {
   resetStoredFileStorageForTesting,
   setStoredFileStorageForTesting,
 } from "../src/stored-file/stored-file.service.js";
-import type { StoredFileStorage, StoredObject } from "../src/stored-file/stored-file.storage.js";
+import {
+  GoogleStoredFileStorage,
+  type StoredFileStorage,
+  type StoredObject,
+} from "../src/stored-file/stored-file.storage.js";
+import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 import { api, authenticateAs, setupIntegrationTestLifecycle } from "./integration-test-utils.js";
 
 const gcsPath = "documents/event-1/pdfs/menu.pdf";
+const voiceNotePath = "walk-ins/event-1/note-1.m4a";
+const voiceNoteLabels = { eventBookingId: "event-1", documentKind: "voice-note", operationId: "note-1" };
+const binding = {
+  gcsPath: voiceNotePath,
+  eventBookingId: "event-1",
+  operationId: "note-1",
+  interactionId: "interaction-1",
+  voiceNoteId: "voice-note-1",
+};
+const boundLabels = { ...voiceNoteLabels, interactionId: "interaction-1", voiceNoteId: "voice-note-1" };
 const storageMessage = "File storage could not be reached.";
+const boundElsewhereMessage = "The voice note belongs to another recording.";
 
 class MemoryStorage implements StoredFileStorage {
   readonly files = new Map<string, StoredObject>();
   readonly failures = new Map<keyof StoredFileStorage, unknown>();
+  readonly calls: (keyof StoredFileStorage)[] = [];
+  /** Runs just before labels are saved, like a change by someone else. */
+  beforeSetLabels: () => void = () => undefined;
 
   add(path: string, file: Partial<StoredObject> = {}): void {
     this.files.set(path, {
@@ -33,25 +55,27 @@ class MemoryStorage implements StoredFileStorage {
     });
   }
 
-  private failIfAsked(operation: keyof StoredFileStorage): void {
+  private start(operation: keyof StoredFileStorage): void {
+    this.calls.push(operation);
+
     if (this.failures.has(operation)) {
       throw this.failures.get(operation);
     }
   }
 
   async list(prefix: string): Promise<StoredObject[]> {
-    this.failIfAsked("list");
+    this.start("list");
     return [...this.files.values()].filter((file) => file.gcsPath.startsWith(prefix));
   }
 
   async find(path: string): Promise<StoredObject | null> {
-    this.failIfAsked("find");
+    this.start("find");
     return this.files.get(path) ?? null;
   }
 
   // The link shows whether the file still had its download token when it was signed.
   async signRead(path: string, expiresAt: Date): Promise<string> {
-    this.failIfAsked("signRead");
+    this.start("signRead");
     const query = new URLSearchParams({
       expiresAt: expiresAt.toISOString(),
       hasDownloadToken: String(this.files.get(path)?.hasDownloadToken),
@@ -59,22 +83,42 @@ class MemoryStorage implements StoredFileStorage {
     return `https://storage.example/${path}?${query}`;
   }
 
-  async signUpload(): Promise<never> {
-    throw new Error("Reading files must not sign an upload.");
+  // Only for the access and failure tests. The others sign with Google's library.
+  async signUpload(): Promise<{ url: string; headers: Record<string, string> }> {
+    this.start("signUpload");
+    return { url: "https://storage.example/upload", headers: {} };
   }
 
-  async setLabels(): Promise<never> {
-    throw new Error("Reading files must not change labels.");
+  async setLabels(
+    path: string,
+    labels: Record<string, string>,
+    ifMetageneration: string,
+  ): Promise<"saved" | "changed meanwhile"> {
+    this.start("setLabels");
+    this.beforeSetLabels();
+    const file = this.files.get(path);
+
+    if (file?.metageneration !== ifMetageneration) {
+      return "changed meanwhile";
+    }
+
+    this.change(path, { labels: { ...file.labels, ...labels } });
+    return "saved";
+  }
+
+  change(path: string, changes: Partial<StoredObject>): void {
+    const file = this.files.get(path)!;
+    this.files.set(path, { ...file, ...changes, metageneration: String(Number(file.metageneration) + 1) });
   }
 
   async removeDownloadToken(path: string): Promise<void> {
-    this.failIfAsked("removeDownloadToken");
-    const file = this.files.get(path)!;
-    this.files.set(path, { ...file, hasDownloadToken: false, metageneration: "2" });
+    this.start("removeDownloadToken");
+    this.change(path, { hasDownloadToken: false });
   }
 
-  async remove(): Promise<never> {
-    throw new Error("Reading files must not delete one.");
+  async remove(path: string): Promise<void> {
+    this.start("remove");
+    this.files.delete(path);
   }
 }
 
@@ -94,15 +138,28 @@ const list = (accessToken: string | null, query: object | string) => {
   return accessToken === null ? request : request.set("Authorization", `Bearer ${accessToken}`);
 };
 
-const post = (accessToken: string | null, route: "details" | "links", body: object) => {
+type PostRoute = "details" | "links" | "uploads" | "voice-note-bindings" | "deletions";
+
+const post = (accessToken: string | null, route: PostRoute, body: object) => {
   const request = api.post(`/stored-files/${route}`).send(body);
   return accessToken === null ? request : request.set("Authorization", `Bearer ${accessToken}`);
 };
 
-const sendAll = async (accessToken: string | null): Promise<Response[]> => [
+const sendReads = async (accessToken: string | null): Promise<Response[]> => [
   await list(accessToken, { eventBookingId: "event-1", kind: "documents" }),
   await post(accessToken, "details", { gcsPath }),
   await post(accessToken, "links", { gcsPath }),
+];
+
+const sendChanges = async (accessToken: string | null): Promise<Response[]> => [
+  await post(accessToken, "uploads", { gcsPath, sizeInBytes: 5, labels: { eventBookingId: "event-1" } }),
+  await post(accessToken, "voice-note-bindings", binding),
+  await post(accessToken, "deletions", { gcsPath }),
+];
+
+const sendAll = async (accessToken: string | null): Promise<Response[]> => [
+  ...(await sendReads(accessToken)),
+  ...(await sendChanges(accessToken)),
 ];
 
 const assertAll = (responses: Response[], status: number, error?: string): void => {
@@ -128,43 +185,64 @@ const authenticateVendor = async (): Promise<string> => {
 };
 
 describe("access to stored files", () => {
-  beforeEach(() => storage.add(gcsPath));
+  const forbidden = "You are not authorized to perform this action.";
+
+  beforeEach(() => {
+    storage.add(gcsPath);
+    storage.add(voiceNotePath, { labels: voiceNoteLabels });
+  });
 
   for (const role of ["ADMIN", "MANAGER", "VIEWER"] satisfies StaffRole[]) {
     it(`lets ${role} read`, async () => {
-      assertAll(await sendAll(await authenticateAs(role)), 200);
+      assertAll(await sendReads(await authenticateAs(role)), 200);
     });
   }
+
+  for (const role of ["ADMIN", "MANAGER"] satisfies StaffRole[]) {
+    it(`lets ${role} change files`, async () => {
+      const responses = await sendChanges(await authenticateAs(role));
+
+      assert.deepEqual(responses.map(({ status }) => status), [201, 200, 204]);
+      assert.ok(responses.every(({ headers }) => headers["cache-control"] === "no-store"));
+    });
+  }
+
+  it("denies VIEWER every change, without a request to the storage", async () => {
+    assertAll(await sendChanges(await authenticateAs("VIEWER")), 403, forbidden);
+    assert.deepEqual(storage.calls, []);
+  });
 
   for (const [caller, authenticate] of [
     ["a Vendor", authenticateVendor],
     ["someone without a role", () => authenticateAs()],
   ] as const) {
     it(`denies ${caller}`, async () => {
-      assertAll(await sendAll(await authenticate()), 403, "You are not authorized to perform this action.");
+      assertAll(await sendAll(await authenticate()), 403, forbidden);
+      assert.deepEqual(storage.calls, []);
     });
   }
 
   it("rejects a caller without a session", async () => {
     assertAll(await sendAll(null), 401, "Invalid or missing access token.");
+    assert.deepEqual(storage.calls, []);
   });
 
   it("ends as soon as the role is removed", async () => {
     const accessToken = await authenticateAs("MANAGER");
-    assertAll(await sendAll(accessToken), 200);
+    assertAll(await sendReads(accessToken), 200);
 
     await prisma.userRole.deleteMany();
 
-    assertAll(await sendAll(accessToken), 403, "You are not authorized to perform this action.");
+    assertAll(await sendAll(accessToken), 403, forbidden);
   });
 
   it("ends as soon as the user is deleted", async () => {
     const admin = await authenticateAs("ADMIN");
-    const accessToken = await authenticateAs("VIEWER");
-    const viewer = await prisma.user.findFirstOrThrow({ where: { roles: { some: { role: "VIEWER" } } } });
-    assertAll(await sendAll(accessToken), 200);
+    const accessToken = await authenticateAs("MANAGER");
+    const manager = await prisma.user.findFirstOrThrow({ where: { roles: { some: { role: "MANAGER" } } } });
+    assertAll(await sendReads(accessToken), 200);
 
-    const deletion = await api.delete(`/users/${viewer.id}`).set("Authorization", `Bearer ${admin}`);
+    const deletion = await api.delete(`/users/${manager.id}`).set("Authorization", `Bearer ${admin}`);
     assert.equal(deletion.status, 204);
 
     assertAll(await sendAll(accessToken), 401);
@@ -349,10 +427,432 @@ describe("POST /stored-files/links", () => {
   });
 });
 
+describe("POST /stored-files/uploads", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const labels = { eventBookingId: "event-1", originalName: "పెళ్లి 📄.pdf", documentKind: "document" };
+  const maxSize = 100 * 1024 * 1024;
+  const maxPackageFileSize = 10 * 1024 * 1024;
+  const packagePath = "documents/service-packages/gold.pdf";
+  let google: FakeGoogleStorage;
+  let googleStorage: GoogleStoredFileStorage;
+  let accessToken: string;
+
+  before(async () => {
+    google = await startFakeGoogleStorage(0);
+  });
+
+  after(() => google.close());
+
+  beforeEach(async () => {
+    google.reset();
+    googleStorage = new GoogleStoredFileStorage(connectToFakeGoogleStorage(google, privateKey));
+    setStoredFileStorageForTesting(googleStorage);
+    accessToken = await authenticateAs("MANAGER");
+  });
+
+  const requestUpload = (body: object = {}) =>
+    post(accessToken, "uploads", { gcsPath, sizeInBytes: 5, labels, ...body });
+
+  const send = async ({ url, headers }: { url: string; headers: Record<string, string> }, body: string) =>
+    (await fetch(url, { method: "PUT", headers, body })).status;
+
+  const assertRefused = async (body: object, error: string, status = 400) => {
+    const response = await requestUpload(body);
+
+    assert.equal(response.status, status, response.text);
+    assert.deepEqual(response.body, { error });
+  };
+
+  it("answers with a link of 15 minutes and the headers to send", async () => {
+    const earliest = Date.now() + 15 * 60_000;
+    const response = await requestUpload();
+
+    assert.equal(response.status, 201, response.text);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.deepEqual(Object.keys(response.body), ["upload"]);
+    assert.deepEqual(Object.keys(response.body.upload).sort(), ["expiresAt", "headers", "url"]);
+
+    const { url, headers, expiresAt } = response.body.upload;
+    const { pathname, searchParams } = new URL(url);
+
+    assert.equal(pathname, `/${fileBucketName}/${gcsPath}`);
+    assert.ok(["899", "900"].includes(searchParams.get("X-Goog-Expires") ?? ""));
+    assert.ok(Date.parse(expiresAt) >= earliest && Date.parse(expiresAt) <= Date.now() + 15 * 60_000, expiresAt);
+    assert.deepEqual(headers, {
+      "content-type": "application/pdf",
+      "cache-control": "private, no-store",
+      "x-goog-content-length-range": "5,5",
+      "x-goog-if-generation-match": "0",
+      "x-goog-meta-vedika": packLabels(labels),
+    });
+  });
+
+  it("stores the labels exactly as they were sent", async () => {
+    const sentLabels = { ...labels, originalName: "  a\nb.pdf ", serviceId: "", source: " " };
+    const { body } = await requestUpload({ labels: sentLabels });
+
+    assert.equal(await send(body.upload, "hello"), 200);
+
+    const { file } = (await post(accessToken, "details", { gcsPath })).body;
+    assert.deepEqual(file.labels, sentLabels);
+    assert.equal(file.sizeInBytes, 5);
+    assert.equal(file.contentType, "application/pdf");
+  });
+
+  for (const [extension, contentType] of Object.entries({
+    pdf: "application/pdf",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    heic: "image/heic",
+    heif: "image/heif",
+    gif: "image/gif",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    m4a: "audio/mp4",
+    mp4: "audio/mp4",
+    aac: "audio/aac",
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    webm: "audio/webm",
+    ogg: "audio/ogg",
+    "3gp": "audio/3gpp",
+    caf: "audio/x-caf",
+    xyz: "application/octet-stream",
+    constructor: "application/octet-stream",
+  })) {
+    it(`gives .${extension} the type ${contentType}`, async () => {
+      const response = await requestUpload({ gcsPath: `documents/event-1/files/a.${extension}` });
+
+      assert.equal(response.status, 201, response.text);
+      assert.equal(response.body.upload.headers["content-type"], contentType);
+    });
+  }
+
+  it("lets a retry replace the file that is there", async () => {
+    assert.equal(await send((await requestUpload()).body.upload, "first"), 200);
+    const { generation, metageneration } = google.getObject(fileBucketName, gcsPath)!;
+
+    const { upload } = (await requestUpload()).body;
+
+    assert.equal(upload.headers["x-goog-if-generation-match"], generation);
+    assert.equal(upload.headers["x-goog-if-metageneration-match"], metageneration);
+    assert.equal(await send(upload, "again"), 200);
+    assert.equal(google.getObject(fileBucketName, gcsPath)?.body.toString(), "again");
+  });
+
+  it("doesn't let an upload replace a file that was stored after it was signed", async () => {
+    const forNewFile = (await requestUpload()).body.upload;
+    google.addObject(fileBucketName, gcsPath, { body: "first" });
+    const forFirstFile = (await requestUpload()).body.upload;
+    google.addObject(fileBucketName, gcsPath, { body: "other" });
+
+    assert.equal(await send(forNewFile, "hello"), 412);
+    assert.equal(await send(forFirstFile, "hello"), 412);
+    assert.equal(google.getObject(fileBucketName, gcsPath)?.body.toString(), "other");
+  });
+
+  for (const label of ["interactionId", "voiceNoteId"]) {
+    it(`signs nothing for a file with ${label}`, async (context) => {
+      const signUpload = context.mock.method(googleStorage, "signUpload");
+      google.addObject(fileBucketName, voiceNotePath, { metadata: { ...voiceNoteLabels, [label]: "id-1" } });
+
+      await assertRefused({ gcsPath: voiceNotePath, labels: voiceNoteLabels }, boundElsewhereMessage, 409);
+      assert.equal(signUpload.mock.callCount(), 0);
+    });
+  }
+
+  it("replaces a voice note that isn't bound", async () => {
+    google.addObject(fileBucketName, voiceNotePath, { metadata: voiceNoteLabels });
+
+    assert.equal((await requestUpload({ gcsPath: voiceNotePath, labels: voiceNoteLabels })).status, 201);
+  });
+
+  it("doesn't let an upload replace a voice note that was bound after it was signed", async () => {
+    google.addObject(fileBucketName, voiceNotePath, { body: "first", metadata: voiceNoteLabels });
+    const { upload } = (await requestUpload({ gcsPath: voiceNotePath, labels: voiceNoteLabels })).body;
+    const bound = await post(accessToken, "voice-note-bindings", binding);
+
+    assert.equal(bound.status, 200, bound.text);
+    assert.equal(await send(upload, "again"), 412);
+
+    const stored = google.getObject(fileBucketName, voiceNotePath);
+    assert.equal(stored?.body.toString(), "first");
+    assert.deepEqual(stored.metadata, boundLabels);
+  });
+
+  it("answers 409 when the file is deleted while it is bound", async (context) => {
+    google.addObject(fileBucketName, voiceNotePath, { metadata: voiceNoteLabels });
+    const setLabels = googleStorage.setLabels.bind(googleStorage);
+    context.mock.method(googleStorage, "setLabels", async (...input: Parameters<typeof setLabels>) => {
+      await googleStorage.remove(voiceNotePath);
+      return setLabels(...input);
+    });
+
+    const response = await post(accessToken, "voice-note-bindings", binding);
+
+    assert.equal(response.status, 409, response.text);
+    assert.deepEqual(response.body, { error: boundElsewhereMessage });
+    assert.equal(google.getObject(fileBucketName, voiceNotePath), undefined);
+  });
+
+  it("refuses paths that can't be uploaded", async () => {
+    await assertRefused({ gcsPath: "call-recordings/incoming/a.mp3" }, "This file can't be changed.");
+
+    for (const path of ["documents/event-1/other/a.pdf", "documents/event-1/a.pdf", "other/a.pdf", undefined]) {
+      await assertRefused({ gcsPath: path }, "gcsPath is invalid.");
+    }
+
+    assert.deepEqual(google.apiRequests, []);
+  });
+
+  it("refuses wrong labels", async () => {
+    for (const [wrongLabels, error] of [
+      [undefined, "labels must be an object."],
+      [["a"], "labels must be an object."],
+      [{ ...labels, colour: "red" }, "labels has an unknown name."],
+      [{ ...labels, interactionId: "interaction-1" }, "labels has an unknown name."],
+      [{ ...labels, voiceNoteId: "voice-note-1" }, "labels has an unknown name."],
+      [{ ...labels, vedika: "a" }, "labels has an unknown name."],
+      [{ ...labels, firebaseStorageDownloadTokens: "a" }, "labels has an unknown name."],
+      [JSON.parse('{"eventBookingId":"event-1","__proto__":"a"}'), "labels has an unknown name."],
+      [{ ...labels, serviceId: null }, "serviceId must be a string."],
+      [{ ...labels, serviceId: 1 }, "serviceId must be a string."],
+      [{ ...labels, serviceId: "a".repeat(501) }, "serviceId must be 500 characters or fewer."],
+      [{ ...labels, eventBookingId: "event-2" }, "eventBookingId must be the event in gcsPath."],
+      [{ ...labels, eventBookingId: " event-1" }, "eventBookingId must be the event in gcsPath."],
+      [{ originalName: "a.pdf" }, "eventBookingId must be the event in gcsPath."],
+    ]) {
+      await assertRefused({ labels: wrongLabels }, error);
+    }
+
+    await assertRefused(
+      { gcsPath: packagePath, labels: { eventBookingId: "event-1" } },
+      "eventBookingId must be the event in gcsPath.",
+    );
+    assert.deepEqual(google.apiRequests, []);
+  });
+
+  it("accepts every known label, up to 6,000 bytes when packed", async () => {
+    const longest = "a".repeat(500);
+    const knownLabels = {
+      ...labels,
+      serviceId: longest,
+      serviceProviderId: longest,
+      interactionType: longest,
+      operationId: longest,
+      ownerUserId: longest,
+      source: "",
+      // Three bytes each.
+      originalName: "ప".repeat(500),
+    };
+    // 6,000 characters of base64 hold 4,500 bytes.
+    const free = 4_500 - Buffer.byteLength(JSON.stringify(knownLabels));
+    const fits = { ...knownLabels, source: "a".repeat(free) };
+
+    assert.equal(packLabels(fits).length, 6_000);
+    assert.equal((await requestUpload({ labels: fits })).status, 201);
+    await assertRefused({ labels: { ...fits, source: "a".repeat(free + 1) } }, "labels are too long.");
+  });
+
+  it("accepts 1 byte to 100 MB", async () => {
+    for (const sizeInBytes of [1, maxSize]) {
+      const response = await requestUpload({ sizeInBytes });
+
+      assert.equal(response.status, 201, response.text);
+      assert.equal(
+        response.body.upload.headers["x-goog-content-length-range"],
+        `${sizeInBytes},${sizeInBytes}`,
+      );
+    }
+
+    await assertRefused({ sizeInBytes: 0 }, "The file is empty.");
+    await assertRefused({ sizeInBytes: maxSize + 1 }, "The file is too large.");
+
+    for (const sizeInBytes of [-1, 1.5, "5", null, undefined]) {
+      await assertRefused({ sizeInBytes }, "sizeInBytes must be a non-negative integer.");
+    }
+  });
+
+  it("checks service package files like the service packages do", async () => {
+    const packageFile = { gcsPath: packagePath, labels: { originalName: "Gold.pdf" } };
+
+    assert.equal((await requestUpload({ ...packageFile, sizeInBytes: maxPackageFileSize })).status, 201);
+    await assertRefused({ ...packageFile, sizeInBytes: 0 }, "An attachment is empty.");
+    await assertRefused(
+      { ...packageFile, sizeInBytes: maxPackageFileSize + 1 },
+      "Each attachment must be 10 MB or smaller.",
+    );
+    await assertRefused(
+      { ...packageFile, gcsPath: "documents/service-packages/gold.txt" },
+      "Attachments must be PDF, JPG, PNG, DOC or DOCX files.",
+    );
+  });
+});
+
+describe("POST /stored-files/voice-note-bindings", () => {
+  const bind = async (body: object = {}) =>
+    post(await authenticateAs("MANAGER"), "voice-note-bindings", { ...binding, ...body });
+
+  const assertRefused = async (body: object, error: string, status: number) => {
+    const response = await bind(body);
+
+    assert.equal(response.status, status, response.text);
+    assert.deepEqual(response.body, { error });
+  };
+
+  it("adds the two labels and keeps the others", async () => {
+    storage.add(voiceNotePath, { labels: { ...voiceNoteLabels, originalName: "నోట్.m4a" }, contentType: "audio/mp4" });
+
+    const response = await bind();
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(response.body, {
+      file: {
+        gcsPath: voiceNotePath,
+        sizeInBytes: 5,
+        contentType: "audio/mp4",
+        createdAt: "2026-12-29T10:00:00.000Z",
+        labels: { ...boundLabels, originalName: "నోట్.m4a" },
+      },
+    });
+    assert.deepEqual(storage.files.get(voiceNotePath)?.labels, response.body.file.labels);
+  });
+
+  it("writes them as separate labels", async () => {
+    storage.add(voiceNotePath, { labels: voiceNoteLabels });
+    const writes: unknown[] = [];
+    const setLabels = storage.setLabels.bind(storage);
+    storage.setLabels = (path, labels, ifMetageneration) => {
+      writes.push([path, labels, ifMetageneration]);
+      return setLabels(path, labels, ifMetageneration);
+    };
+
+    assert.equal((await bind()).status, 200);
+    assert.deepEqual(writes, [
+      [voiceNotePath, { interactionId: "interaction-1", voiceNoteId: "voice-note-1" }, "1"],
+    ]);
+  });
+
+  it("answers the same again without a write", async () => {
+    storage.add(voiceNotePath, { labels: boundLabels });
+
+    const response = await bind();
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(response.body.file.labels, boundLabels);
+    assert.deepEqual(storage.calls, ["find"]);
+  });
+
+  it("refuses a file that is bound to another recording, isn't a voice note or isn't there", async () => {
+    storage.add(voiceNotePath, { labels: { ...boundLabels, voiceNoteId: "voice-note-2" } });
+    await assertRefused({}, boundElsewhereMessage, 409);
+
+    storage.add(gcsPath, { labels: { eventBookingId: "event-1" } });
+    await assertRefused({ gcsPath }, boundElsewhereMessage, 409);
+
+    storage.files.clear();
+    await assertRefused({}, boundElsewhereMessage, 409);
+
+    assert.deepEqual(storage.calls, ["find", "find", "find"]);
+  });
+
+  it("refuses call recordings and wrong fields", async () => {
+    await assertRefused({ gcsPath: "call-recordings/incoming/a.mp3" }, "This file can't be changed.", 400);
+    await assertRefused({ gcsPath: "other/a.m4a" }, "gcsPath is invalid.", 400);
+
+    for (const name of ["eventBookingId", "operationId", "interactionId", "voiceNoteId"]) {
+      await assertRefused({ [name]: undefined }, `${name} must be a string.`, 400);
+      await assertRefused({ [name]: " " }, `${name} is required.`, 400);
+      await assertRefused({ [name]: "a".repeat(501) }, `${name} must be 500 characters or fewer.`, 400);
+    }
+
+    assert.deepEqual(storage.calls, []);
+  });
+
+  it("reads the file again when it changed in between", async () => {
+    storage.add(voiceNotePath, { labels: voiceNoteLabels });
+    let changes = 0;
+    storage.beforeSetLabels = () => {
+      if (changes < 3) {
+        changes += 1;
+        storage.change(voiceNotePath, { labels: { ...voiceNoteLabels, source: `change ${changes}` } });
+      }
+    };
+
+    const response = await bind();
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(response.body.file.labels, { ...boundLabels, source: "change 3" });
+    assert.deepEqual(storage.files.get(voiceNotePath)?.labels, response.body.file.labels);
+  });
+
+  it("refuses a file that is deleted in between", async () => {
+    storage.add(voiceNotePath, { labels: voiceNoteLabels });
+    storage.beforeSetLabels = () => storage.files.clear();
+
+    await assertRefused({}, boundElsewhereMessage, 409);
+    assert.deepEqual(storage.calls, ["find", "setLabels", "find"]);
+  });
+
+  it("gives up after it read the file again 3 times", async () => {
+    storage.add(voiceNotePath, { labels: voiceNoteLabels });
+    storage.beforeSetLabels = () => storage.change(voiceNotePath, {});
+
+    await assertRefused({}, boundElsewhereMessage, 409);
+    assert.equal(storage.calls.filter((call) => call === "find").length, 4);
+    assert.deepEqual(storage.files.get(voiceNotePath)?.labels, voiceNoteLabels);
+  });
+
+  for (const [description, voiceNoteId, status] of [
+    ["accepts the same binding", "voice-note-1", 200],
+    ["never overwrites another binding", "voice-note-2", 409],
+  ] as const) {
+    it(`${description} that was made in between`, async () => {
+      const labels = { ...boundLabels, voiceNoteId };
+      storage.add(voiceNotePath, { labels: voiceNoteLabels });
+      storage.beforeSetLabels = () => storage.change(voiceNotePath, { labels });
+
+      assert.equal((await bind()).status, status);
+      assert.deepEqual(storage.files.get(voiceNotePath)?.labels, labels);
+    });
+  }
+});
+
+describe("POST /stored-files/deletions", () => {
+  const remove = async (body: object) => post(await authenticateAs("MANAGER"), "deletions", body);
+
+  it("deletes the file, also when it is already gone", async () => {
+    storage.add(gcsPath);
+    storage.add(voiceNotePath);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await remove({ gcsPath });
+
+      assert.equal(response.status, 204, response.text);
+      assert.equal(response.text, "");
+      assert.deepEqual([...storage.files.keys()], [voiceNotePath]);
+    }
+  });
+
+  it("never deletes a call recording", async () => {
+    const recording = "call-recordings/incoming/2026/12/29/call-1.mp3";
+    storage.add(recording);
+
+    const response = await remove({ gcsPath: recording });
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(response.body, { error: "This file can't be changed." });
+    assert.deepEqual([...storage.files.keys()], [recording]);
+    assert.deepEqual(storage.calls, []);
+  });
+});
+
 it("refuses a path outside the areas and a body without one", async () => {
   const accessToken = await authenticateAs("ADMIN");
 
-  for (const route of ["details", "links"] as const) {
+  for (const route of ["details", "links", "uploads", "voice-note-bindings", "deletions"] as const) {
     for (const body of [{ gcsPath: "other/a.pdf" }, { gcsPath: 1 }, {}]) {
       const response = await post(accessToken, route, body);
 
@@ -379,6 +879,7 @@ describe("a failure of the storage", () => {
   }
 
   const documents = { eventBookingId: "event-1", kind: "documents" };
+  const upload = { gcsPath, sizeInBytes: 5, labels: { eventBookingId: "event-1" } };
 
   for (const [operation, error, errorClass, errorCode, send] of [
     ["list", new ApiError(503), "ApiError", 503, (token: string) => list(token, documents)],
@@ -387,6 +888,9 @@ describe("a failure of the storage", () => {
     ["find", new ApiError(gcsPath), "ApiError", "unclassified", (token: string) => post(token, "links", { gcsPath })],
     ["signRead", new SigningError(gcsPath), "SigningError", "unclassified", (token: string) => post(token, "links", { gcsPath })],
     ["removeDownloadToken", new ApiError(412), "ApiError", 412, (token: string) => post(token, "links", { gcsPath })],
+    ["signUpload", new SigningError(gcsPath), "SigningError", "unclassified", (token: string) => post(token, "uploads", upload)],
+    ["setLabels", new ApiError(503), "ApiError", 503, (token: string) => post(token, "voice-note-bindings", binding)],
+    ["remove", new ApiError(403), "ApiError", 403, (token: string) => post(token, "deletions", { gcsPath })],
     ["list", gcsPath, "unclassified", "unclassified", (token: string) => list(token, documents)],
   ] as const) {
     it(`answers 502 and logs ${operation}, ${errorClass} and ${errorCode} only`, async (context) => {
@@ -394,9 +898,10 @@ describe("a failure of the storage", () => {
         context.mock.method(console, level, () => undefined),
       );
       storage.add(gcsPath, { hasDownloadToken: true });
+      storage.add(voiceNotePath, { labels: voiceNoteLabels });
       storage.failures.set(operation, error);
 
-      const response = await send(await authenticateAs("VIEWER"));
+      const response = await send(await authenticateAs("MANAGER"));
 
       assert.equal(response.status, 502);
       assert.deepEqual(response.body, { error: storageMessage });

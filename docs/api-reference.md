@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `70` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `3` stored file routes, and `46` protected business routes.
+Vedika exposes `73` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, and `46` protected business routes.
 
 ## Shared Conventions
 
@@ -20,7 +20,7 @@ Vedika exposes `70` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - Every `/users` and `/role-assignments` endpoint needs Admin.
   - On `/service-categories` and `/service-grades`, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin.
-  - Every `/stored-files` endpoint needs Admin, Manager or Viewer, also those that use `POST`.
+  - `GET /stored-files`, `POST /stored-files/details` and `POST /stored-files/links` need Admin, Manager or Viewer. The other `/stored-files` endpoints need Admin or Manager.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
 - On every endpoint, a request body that can't be read is rejected before authentication and any other check:
@@ -1560,9 +1560,9 @@ Creates a file directly linked to an event booking. This is the only file-create
 
 ## Stored Files
 
-The recordings, documents and voice notes themselves, which are reached by their path in the file storage. An Admin, a Manager and a Viewer can read them. Every answer has the header `Cache-Control: no-store`.
+The recordings, documents and voice notes themselves, which are reached by their path in the file storage. An Admin, a Manager and a Viewer can read them. An Admin and a Manager can also upload, bind and delete them, except call recordings. Every answer has the header `Cache-Control: no-store`.
 
-A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. It has at most 1,024 bytes, no control characters, and no part that is empty, `.` or `..`. A path always travels in the request body, so reading one file is a `POST` too.
+A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. It has at most 1,024 bytes, no control characters, and no part that is empty, `.` or `..`. A path always travels in the request body, so reading or deleting one file is a `POST` too.
 
 `contentType` is `null` when the storage doesn't know it. `labels` holds the texts that were stored with the file, such as `originalName`.
 
@@ -1659,6 +1659,128 @@ Creates a link that opens one file, without a bearer token, for 10 minutes.
 
 - Common errors:
   - `400` with `gcsPath is invalid.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/uploads
+
+Creates a link that stores one file for 15 minutes. Send the whole file to `url` with `PUT` and exactly the returned `headers`, without a bearer token. The file replaces the one that is at the path now, so an upload can be tried again, but not one that is stored there, or whose labels change, after this answer. Storage then answers `412`.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf",
+  "sizeInBytes": 48213,
+  "labels": {
+    "eventBookingId": "uuid",
+    "originalName": "Menu.pdf",
+    "documentKind": "document"
+  }
+}
+```
+
+- `gcsPath` is one of these, where `{id}` and `{key}` are 1 to 128 letters, digits, `_` or `-`, and `{ext}` is 1 to 15 small letters or digits:
+  - `documents/{id}/{folder}/{key}.{ext}`, where `{folder}` is `pdfs`, `images`, `files`, `service-invoices`, `payment-proofs` or `voice-notes`
+  - `walk-ins/{id}/{key}.{ext}`
+  - the path of a service package file, as in `POST /service-packages`
+- `sizeInBytes` is the exact size, from 1 byte to 100 MB. A service package file has at most 10 MB.
+- `labels` can have `eventBookingId`, `originalName`, `documentKind`, `serviceId`, `serviceProviderId`, `interactionType`, `operationId`, `ownerUserId` and `source`. Each is a text of at most 500 characters and is stored exactly as sent. As base64 of their JSON text they have at most 6,000 bytes together. `eventBookingId` must be the event in `gcsPath`, and is left out for a service package file.
+- The extension decides the content type. One that isn't known gets `application/octet-stream`.
+- Success `201`:
+
+```json
+{
+  "upload": {
+    "url": "https://storage.googleapis.com/...",
+    "headers": {
+      "content-type": "application/pdf",
+      "cache-control": "private, no-store",
+      "x-goog-content-length-range": "48213,48213",
+      "x-goog-if-generation-match": "0",
+      "x-goog-meta-vedika": "eyJldmVudEJvb2tpbmdJZCI6..."
+    },
+    "expiresAt": "2026-04-12T10:15:00.000Z"
+  }
+}
+```
+
+- When a file is at the path now, `x-goog-if-generation-match` has its generation, and `headers` also has `x-goog-if-metageneration-match`.
+- Common errors:
+  - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
+  - `400` with `sizeInBytes must be a non-negative integer.`, `The file is empty.` or `The file is too large.`
+  - `400` for a service package file, with `Attachments must be PDF, JPG, PNG, DOC or DOCX files.`, `An attachment is empty.` or `Each attachment must be 10 MB or smaller.`
+  - `400` with `labels must be an object.`, `labels has an unknown name.`, `labels are too long.` or `eventBookingId must be the event in gcsPath.`
+  - `400` with the name of the label and `must be a string.` or `must be 500 characters or fewer.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `409` with `The voice note belongs to another recording.` when the file at the path already has the label `interactionId` or `voiceNoteId`
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/voice-note-bindings
+
+Marks a stored voice note as the one of its interaction. It adds the labels `interactionId` and `voiceNoteId` and keeps the others. The same request can be sent again.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "walk-ins/uuid/operation-id.m4a",
+  "eventBookingId": "uuid",
+  "operationId": "operation-id",
+  "interactionId": "uuid",
+  "voiceNoteId": "uuid"
+}
+```
+
+- `gcsPath` is `walk-ins/{eventBookingId}/{operationId}.{ext}` or `documents/{eventBookingId}/voice-notes/{operationId}.{ext}`. The file must have the same `eventBookingId` and `operationId` as labels, and `documentKind` must be `voice-note`.
+- Success `200`:
+
+```json
+{
+  "file": {
+    "gcsPath": "walk-ins/uuid/operation-id.m4a",
+    "sizeInBytes": 48213,
+    "contentType": "audio/mp4",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "labels": {
+      "eventBookingId": "uuid",
+      "documentKind": "voice-note",
+      "operationId": "operation-id",
+      "interactionId": "uuid",
+      "voiceNoteId": "uuid"
+    }
+  }
+}
+```
+
+- Common errors:
+  - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
+  - `400` missing or invalid `eventBookingId`, `operationId`, `interactionId` or `voiceNoteId`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `409` with `The voice note belongs to another recording.` when it has another binding, isn't the voice note of this operation, isn't there, or kept changing while it was bound
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/deletions
+
+Deletes one file.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+}
+```
+
+- Success `204`: no response body, also when the file was already gone
+- Common errors:
+  - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `502` with `File storage could not be reached.`

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, it } from "node:test";
 import { generateKeyPair, SignJWT, jwtVerify } from "jose";
 
+import { fileBucketName } from "../src/config/storage.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   resetCallRecordEventarcAuthForTesting,
@@ -12,11 +13,7 @@ import {
   resetCallRecordStorageForTesting,
   setCallRecordStorageForTesting,
 } from "../src/call-record/call-record.service.js";
-import {
-  callRecordBucketName,
-  type CallRecordStorage,
-  type CallRecordingObject,
-} from "../src/call-record/call-record-storage.js";
+import type { CallRecordStorage, CallRecordingObject } from "../src/call-record/call-record-storage.js";
 import {
   callRecordTimeZone,
   callRecordUtcOffsetMilliseconds,
@@ -130,7 +127,7 @@ const sendStorageFinalizedEvent = (
     .set("ce-id", crypto.randomUUID())
     .set("ce-type", eventType)
     .send({
-      bucket: callRecordBucketName,
+      bucket: fileBucketName,
       name: object.path,
       timeCreated: object.timeCreated?.toISOString(),
     });

@@ -4,12 +4,12 @@ import { parseDisplayName } from "../lib/display-name.js";
 import { parseCreatedAtCursor, type CreatedAtCursor } from "../lib/listing.js";
 import type { ServiceCategoryPayload, ServiceCategoryUpdate } from "./service-category.service.js";
 
-const parseName = (value: unknown): string => parseDisplayName(value, "Service category name");
+export const parseServiceCategoryName = (value: unknown): string => parseDisplayName(value, "Service category name");
 
 const serviceCategoryValidators = createCrudValidators<ServiceCategoryPayload, CreatedAtCursor>({
   idFieldName: "serviceCategoryId",
   parseCursor: parseCreatedAtCursor,
-  parseCreateBody: (body) => ({ name: parseName(body.name), enabled: true }),
+  parseCreateBody: (body) => ({ name: parseServiceCategoryName(body.name), enabled: true }),
 });
 
 export const parseServiceCategoryId = serviceCategoryValidators.parseId;
@@ -24,7 +24,7 @@ export const parseUpdateServiceCategoryInput = (value: unknown): ServiceCategory
   }
 
   return {
-    ...(name === undefined ? {} : { name: parseName(name) }),
+    ...(name === undefined ? {} : { name: parseServiceCategoryName(name) }),
     ...(enabled === undefined ? {} : { enabled: ensureBoolean(enabled, "enabled") }),
   };
 };

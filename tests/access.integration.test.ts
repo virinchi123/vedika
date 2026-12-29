@@ -24,6 +24,7 @@ import { createCrudRouter } from "../src/lib/crud-router.js";
 import { prisma } from "../src/lib/prisma.js";
 import { roleAssignmentRouter } from "../src/role-assignment/role-assignment.router.js";
 import { serviceCategoryRouter } from "../src/service-category/service-category.router.js";
+import { serviceGradeRouter } from "../src/service-grade/service-grade.router.js";
 import { userRouter } from "../src/user/user.router.js";
 import {
   api,
@@ -96,7 +97,35 @@ const createRecords = async () => {
     },
   });
 
+  const serviceCategory = await prisma.serviceCategory.create({
+    data: {
+      name: "Lighting",
+      grades: { create: ["A", "B"].map((name) => ({ serviceGrade: { create: { name } } })) },
+    },
+    include: { grades: true },
+  });
+  const [usedGrade, freeGrade] = serviceCategory.grades;
+  const servicePackage = await prisma.servicePackage.create({
+    data: {
+      name: "Gold",
+      serviceCategoryId: serviceCategory.id,
+      serviceGradeId: usedGrade!.serviceGradeId,
+      vendorPrice: "100.00",
+      customerPrice: "150.00",
+      files: {
+        create: {
+          gcsPath: "documents/service-packages/gold.pdf",
+          extension: "pdf",
+          originalName: "gold.pdf",
+          sizeInBytes: 1,
+        },
+      },
+    },
+  });
+
   return {
+    servicePackage,
+    freeGrade: freeGrade!,
     eventStatus,
     nextEventStatus,
     eventBaseType,
@@ -140,6 +169,14 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     serviceId: records.service.id,
     kind: "CUSTOMER",
     requestId: crypto.randomUUID(),
+  };
+  const servicePackage = {
+    name: "New package",
+    serviceCategoryId: records.servicePackage.serviceCategoryId,
+    serviceGradeId: records.freeGrade.serviceGradeId,
+    vendorPrice: "200.00",
+    customerPrice: "250.00",
+    comments: null,
   };
 
   return {
@@ -201,6 +238,13 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "DELETE /payments/:id": { id: records.payment.id },
     "GET /services/:id": { id: records.service.id },
     "PATCH /services/:id": { id: records.service.id, body: { contractedAmount: "500.00" } },
+    "GET /service-packages": {},
+    "POST /service-packages": { body: servicePackage },
+    "PUT /service-packages/:id": {
+      id: records.servicePackage.id,
+      body: { ...servicePackage, name: "Changed", serviceGradeId: records.servicePackage.serviceGradeId },
+    },
+    "PATCH /service-packages/:id": { id: records.servicePackage.id, body: { enabled: false } },
     "GET /service-providers": {},
     "POST /service-providers": { body: { name: "New provider", commissionRate: 5 } },
     "PUT /service-providers/:id": { id: records.serviceProvider.id, body: { name: "Changed", commissionRate: 5 } },
@@ -353,6 +397,11 @@ describe("business routes", () => {
         continue;
       }
 
+      if ((layer.handle as unknown) === serviceGradeRouter) {
+        otherRoutes.push(...listRoutes(serviceGradeRouter.stack as unknown as RouterLayer[], "/service-grades"));
+        continue;
+      }
+
       if ((layer.handle as unknown) === roleAssignmentRouter) {
         otherRoutes.push(...listRoutes(roleAssignmentRouter.stack as unknown as RouterLayer[], "/role-assignments"));
         continue;
@@ -376,7 +425,8 @@ describe("business routes", () => {
     // The request id, the JSON body parser and the error handler, as name/number of parameters.
     assert.deepEqual(pathlessHandlers, ["<anonymous>/3", "jsonParser/3", "<anonymous>/4"]);
 
-    // None of these gives access to business data. Apart from /health, each has its own tests.
+    // buildRequests has none of these. Service categories and grades are business data that a Manager can read but not
+    // change, and the others give no access to business data. Apart from /health, each has its own tests.
     assert.deepEqual(
       otherRoutes.sort(),
       [
@@ -392,6 +442,9 @@ describe("business routes", () => {
         "GET /service-categories",
         "POST /service-categories",
         "PUT /service-categories/:id",
+        "PATCH /service-categories",
+        "GET /service-grades",
+        "POST /service-grades",
         "GET /role-assignments",
         "POST /role-assignments/staff",
         "DELETE /role-assignments/staff/:role/:userId",
@@ -452,6 +505,9 @@ describe("business routes", () => {
       ["POST /followups", { customerInteractionId: badId }, "customerInteractionId"],
       ["POST /payments", { serviceId: badId }, "serviceId"],
       ["POST /payments", { paymentProofFileId: badId }, "paymentProofFileId"],
+      ["POST /service-packages", { serviceCategoryId: badId }, "serviceCategoryId"],
+      ["POST /service-packages", { serviceGradeId: badId }, "serviceGradeId"],
+      ["PUT /service-packages/:id", { removeFileIds: [badId] }, "removeFileIds[0]"],
     ] as const) {
       const { body, ...request } = requests[route]!;
       await assertRejected(route, { ...request, body: { ...body, ...change } }, fieldName);

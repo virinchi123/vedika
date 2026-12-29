@@ -85,12 +85,55 @@ model UserRole {
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.
 model ServiceCategory {
-  id                String             @id @default(uuid())
+  id                String                 @id @default(uuid())
   name              String
-  enabled           Boolean            @default(true)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  enabled           Boolean                @default(true)
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
   vendorAssignments VendorAssignment[]
+  grades            ServiceCategoryGrade[]
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
+model ServiceGrade {
+  id         String                 @id @default(uuid())
+  name       String
+  createdAt  DateTime               @default(now())
+  updatedAt  DateTime               @updatedAt
+  categories ServiceCategoryGrade[]
+}
+
+model ServiceCategoryGrade {
+  id                String          @id @default(uuid())
+  serviceCategoryId String
+  serviceGradeId    String
+  enabled           Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  serviceCategory   ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+  serviceGrade      ServiceGrade    @relation(fields: [serviceGradeId], references: [id], onDelete: Restrict)
+  servicePackage    ServicePackage?
+
+  @@unique([serviceCategoryId, serviceGradeId])
+  @@index([serviceGradeId])
+}
+
+/// The migration also adds a unique index on ("serviceCategoryId", lower("name")) and checks that no price is negative, which Prisma can't express here.
+model ServicePackage {
+  id                   String               @id @default(uuid())
+  name                 String
+  serviceCategoryId    String
+  serviceGradeId       String
+  vendorPrice          Decimal              @db.Decimal(10, 2)
+  customerPrice        Decimal              @db.Decimal(10, 2)
+  comments             String?
+  enabled              Boolean              @default(true)
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  serviceCategoryGrade ServiceCategoryGrade @relation(fields: [serviceCategoryId, serviceGradeId], references: [serviceCategoryId, serviceGradeId], onDelete: Restrict, onUpdate: Restrict)
+  files                File[]
+
+  @@unique([serviceCategoryId, serviceGradeId])
 }
 
 model VendorAssignment {
@@ -134,19 +177,23 @@ model Session {
 }
 
 model File {
-  id             String        @id @default(uuid())
-  gcsPath        String        @unique
-  extension      String
-  originalName   String?
-  eventBookingId String?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  callRecords    CallRecord[]
-  eventBooking   EventBooking? @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
-  payments       Payment[]
-  voiceNotes     VoiceNote[]
+  id               String          @id @default(uuid())
+  gcsPath          String          @unique
+  extension        String
+  originalName     String?
+  eventBookingId   String?
+  servicePackageId String?
+  sizeInBytes      Int?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  callRecords      CallRecord[]
+  eventBooking     EventBooking?   @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
+  servicePackage   ServicePackage? @relation(fields: [servicePackageId], references: [id], onDelete: Restrict)
+  payments         Payment[]
+  voiceNotes       VoiceNote[]
 
   @@index([eventBookingId])
+  @@index([servicePackageId])
 }
 
 model CallRecord {

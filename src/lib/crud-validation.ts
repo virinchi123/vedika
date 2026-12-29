@@ -15,6 +15,23 @@ export const ensureObject = (value: unknown, fieldName: string): Record<string, 
   return value as Record<string, unknown>;
 };
 
+// A list that is left out has no items.
+export const parseList = <TItem>(
+  value: unknown,
+  fieldName: string,
+  parseItem: (item: unknown, itemName: string) => TItem,
+): TItem[] => {
+  if (value === undefined) {
+    return [];
+  }
+
+  if (!Array.isArray(value)) {
+    throw new HttpError(400, `${fieldName} must be an array.`);
+  }
+
+  return value.map((item, index) => parseItem(item, `${fieldName}[${index}]`));
+};
+
 export const ensureRequiredString = (value: unknown, fieldName: string): string => {
   if (typeof value !== "string") {
     throw new HttpError(400, `${fieldName} must be a string.`);

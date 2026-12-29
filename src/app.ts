@@ -17,6 +17,8 @@ import {paymentRouter} from "./payment/payment.router.js";
 import {roleAssignmentRouter} from "./role-assignment/role-assignment.router.js";
 import {serviceRouter} from "./service/service.router.js";
 import {serviceCategoryRouter} from "./service-category/service-category.router.js";
+import {serviceGradeRouter} from "./service-grade/service-grade.router.js";
+import {servicePackageRouter} from "./service-package/service-package.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
 import {userRouter} from "./user/user.router.js";
 
@@ -148,6 +150,8 @@ app.use("/payments", paymentRouter);
 app.use("/role-assignments", roleAssignmentRouter);
 app.use("/services", serviceRouter);
 app.use("/service-categories", serviceCategoryRouter);
+app.use("/service-grades", serviceGradeRouter);
+app.use("/service-packages", servicePackageRouter);
 app.use("/service-providers", serviceProviderRouter);
 app.use("/users", userRouter);
 

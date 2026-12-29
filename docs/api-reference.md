@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `41` protected business routes.
+Vedika exposes `60` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `42` protected business routes.
 
 ## Shared Conventions
 
@@ -1391,7 +1391,7 @@ Lists merged calendar events for a bounded date range.
 
 ### GET /payments
 
-Lists payments using cursor pagination.
+Lists payments using cursor pagination. Removed payments are left out.
 
 - Auth: bearer access token required
 - Query params:
@@ -1434,7 +1434,7 @@ Creates a payment linked to a service, and adds its amount to one of that servic
 
 - Auth: bearer access token required
 - `kind` is `CUSTOMER` or `COMMISSION`.
-- `requestId` is an id that the caller chooses for this payment: 8 to 100 letters, digits or hyphens. Send the same one when trying again. If it has already been used, for any service, the answer is `201` with the payment that is stored, and nothing changes.
+- `requestId` is an id that the caller chooses for this payment: 8 to 100 letters, digits or hyphens. Send the same one when trying again. If it has already been used, for any service, the answer is `201` with the payment that is stored, and nothing changes. If that payment was removed, the answer is `409`.
 - `amount` is at most `99999999.99`.
 - `paymentProofFileId` is optional.
 - Request body:
@@ -1478,6 +1478,7 @@ Creates a payment linked to a service, and adds its amount to one of that servic
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced service or file not found
+  - `409` with `This payment was removed.` when `requestId` belongs to a removed payment
 
 ### GET /payments/{id}
 
@@ -1490,7 +1491,7 @@ Returns a payment by id.
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` payment not found
+  - `404` payment not found, or removed
 
 ### PUT /payments/{id}
 
@@ -1521,8 +1522,24 @@ Replaces a payment's details. A new amount changes the matching total on its ser
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` payment, service, or file not found
+  - `404` payment, service, or file not found, or the payment was removed
   - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
+  - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
+
+### DELETE /payments/{id}
+
+Removes a payment that was recorded by mistake, and takes its amount off the matching total on its service. Both are saved together or not at all. The payment and its proof file stay in the database, but no endpoint returns the payment any more. It can't be brought back. An `UNSORTED` payment can't be removed.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `paymentId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` payment not found, or already removed
+  - `409` with `This older payment isn't marked as customer or commission yet, so it can't be removed.`
   - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 
 ## Services
@@ -1563,7 +1580,7 @@ Returns a service record by id.
 
 Updates one or more editable financial fields on a service. Only `contractedAmount`, `grossCommission`,
 and `deduction` are accepted; omitted fields are left unchanged. `customerPaidAmount` and `commissionPaidAmount`
-can't be sent: the server changes them when a payment is saved.
+can't be sent: the server changes them when a payment is saved or removed.
 
 - Auth: bearer access token required
 - Path params:

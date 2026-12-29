@@ -989,3 +989,175 @@ describe("changing a payment", { skip: !paymentTableExists }, () => {
     assert.deepEqual(await readRecords(), before);
   });
 });
+
+const removePayment = (accessToken: string, id: string) =>
+  api.delete(`/payments/${id}`).set("Authorization", `Bearer ${accessToken}`);
+
+const paymentNotFound = "Payment not found.";
+
+describe("removing a payment", { skip: !paymentTableExists }, () => {
+  for (const [kind, before, after] of [
+    ["CUSTOMER", ["1000.00", "2000.00"], ["100.00", "2000.00"]],
+    ["COMMISSION", ["1000.00", "2000.00"], ["1000.00", "1100.00"]],
+  ] as const) {
+    it(`removes a payment and takes it off its total: ${kind.toLowerCase()}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { service } = await createServiceRecord({ customerPaidAmount: before[0], commissionPaidAmount: before[1] });
+      const file = await createFileRecord();
+      const payment = await createPaymentRecord({
+        serviceId: service.id,
+        amount: new Prisma.Decimal("900.00"),
+        paymentProofFileId: file.id,
+        kind,
+      });
+
+      const response = await removePayment(accessToken, payment.id);
+
+      assert.equal(response.status, 204, response.text);
+      assert.equal(response.text, "");
+      assert.deepEqual(await readTotals(service.id), { customer: after[0], commission: after[1] });
+
+      const stored = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+      assert.ok(stored.removedAt instanceof Date);
+      assert.deepEqual({ ...stored, removedAt: null, updatedAt: payment.updatedAt }, payment);
+      assert.deepEqual(await prisma.file.findMany(), [file]);
+    });
+  }
+
+  it("hides a removed payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "2400.00" });
+    const kept = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const { id } = await createPaymentRecord({
+      serviceId: service.id,
+      kind: "CUSTOMER",
+      createdAt: "2026-04-13T10:00:00.000Z",
+    });
+    assert.equal((await removePayment(accessToken, id)).status, 204);
+    const before = await readRecords();
+
+    for (const query of [{}, { serviceId: service.id }]) {
+      const list = await api
+        .get("/payments")
+        .query({ limit: "1", ...query })
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      assert.equal(list.status, 200, list.text);
+      assert.deepEqual(list.body.payments.map((payment: { id: string }) => payment.id), [kept.id]);
+      assert.equal(list.body.pageInfo.hasNextPage, false);
+    }
+
+    assertRefused(
+      await api.get(`/payments/${id}`).set("Authorization", `Bearer ${accessToken}`),
+      404,
+      paymentNotFound,
+    );
+    assertRefused(
+      await changePayment(accessToken, id, { serviceId: service.id, amount: "1000.00" }),
+      404,
+      paymentNotFound,
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("removes a payment once", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "3000.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    assert.equal((await removePayment(accessToken, id)).status, 204);
+    const before = await readRecords();
+
+    assertRefused(await removePayment(accessToken, id), 404, paymentNotFound);
+
+    assert.deepEqual(await readRecords(), before);
+    assert.deepEqual(await readTotals(service.id), { customer: "1800.00", commission: null });
+  });
+
+  it("lowers the total once when a payment is removed twice at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "3000.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    let pendingRemovals: Promise<Response[]> | undefined;
+
+    // Holds both requests at the service's lock, so that they are certain to overlap.
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.$queryRaw`SELECT 1 FROM "Service" WHERE "id" = ${service.id} FOR UPDATE`;
+      pendingRemovals = Promise.all([removePayment(accessToken, id), removePayment(accessToken, id)]);
+      await waitForBlockedStatement('SELECT "customerPaidAmount"', 2);
+    });
+    const responses = await pendingRemovals!;
+
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [204, 404]);
+    assert.deepEqual(await readTotals(service.id), { customer: "1800.00", commission: null });
+  });
+
+  it("takes off the amount that an earlier change stores", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1300.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    let pendingRemoval: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.service.update({ where: { id: service.id }, data: { customerPaidAmount: "500.00" } });
+      await transactionClient.payment.update({ where: { id }, data: { amount: "400.00" } });
+      pendingRemoval = removePayment(accessToken, id).then((response) => response);
+      await waitForBlockedStatement('SELECT "customerPaidAmount"');
+    });
+    const response = await pendingRemoval!;
+
+    assert.equal(response.status, 204, response.text);
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: null });
+  });
+
+  it("doesn't bring back a removed payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00" });
+    const { service: otherService } = await createServiceRecord();
+    const body = { serviceId: service.id, amount: "900.00", requestId: crypto.randomUUID() };
+    const recorded = await recordPayment(accessToken, body);
+    assert.equal(recorded.status, 201, recorded.text);
+    assert.equal((await removePayment(accessToken, recorded.body.payment.id)).status, 204);
+    const before = await readRecords();
+
+    for (const serviceId of [service.id, otherService.id]) {
+      assertRefused(await recordPayment(accessToken, { ...body, serviceId }), 409, "This payment was removed.");
+    }
+
+    assert.deepEqual(await readRecords(), before);
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: null });
+  });
+
+  it("keeps an unsorted payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00", commissionPaidAmount: "0.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "UNSORTED" });
+    const before = await readRecords();
+
+    assertRefused(
+      await removePayment(accessToken, id),
+      409,
+      "This older payment isn't marked as customer or commission yet, so it can't be removed.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("keeps a payment that is larger than its total", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1000.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const before = await readRecords();
+
+    assertRefused(
+      await removePayment(accessToken, id),
+      409,
+      "This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("returns 404 when the payment doesn't exist", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    assertRefused(await removePayment(accessToken, crypto.randomUUID()), 404, paymentNotFound);
+  });
+});

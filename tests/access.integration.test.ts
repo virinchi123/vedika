@@ -198,6 +198,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /payments/:id": { id: records.payment.id },
     "POST /payments": { body: payment },
     "PUT /payments/:id": { id: records.payment.id, body: payment },
+    "DELETE /payments/:id": { id: records.payment.id },
     "GET /services/:id": { id: records.service.id },
     "PATCH /services/:id": { id: records.service.id, body: { contractedAmount: "500.00" } },
     "GET /service-providers": {},

@@ -104,11 +104,17 @@ export const createPayment = async (data: PaymentCreatePayload): Promise<Payment
       const totals = await lockServicePaidTotals(tx, data.serviceId);
       const storedPayment = await tx.payment.findUnique({
         where: { requestId: data.requestId },
-        select: paymentSelect,
+        select: { ...paymentSelect, removedAt: true },
       });
 
       if (storedPayment !== null) {
-        return storedPayment;
+        const { removedAt, ...payment } = storedPayment;
+
+        if (removedAt !== null) {
+          throw new HttpError(409, "This payment was removed.");
+        }
+
+        return payment;
       }
 
       const payment = await tx.payment.create({ data, select: paymentSelect });
@@ -130,6 +136,7 @@ export const getPaymentById = async (id: string): Promise<PaymentResponse> => {
   const payment = await prisma.payment.findUnique({
     where: {
       id,
+      removedAt: null,
     },
     select: paymentSelect,
   });
@@ -149,7 +156,7 @@ export const updatePayment = (
     // Before the payment is read, so that its amount can't change in between.
     const totals = await lockServicePaidTotals(tx, serviceId);
     const storedPayment = await tx.payment.findUnique({
-      where: { id },
+      where: { id, removedAt: null },
       select: { serviceId: true, amount: true, kind: true },
     });
 
@@ -175,12 +182,45 @@ export const updatePayment = (
     return tx.payment.update({ where: { id }, data, select: paymentSelect });
   });
 
+// Keeps the record and its proof file.
+export const removePayment = async (id: string): Promise<void> => {
+  await prisma.$transaction(async (tx) => {
+    // A payment never moves to another service, so this can be read before the lock.
+    const service = await tx.payment.findUnique({ where: { id }, select: { serviceId: true } });
+
+    if (service === null) {
+      throw paymentNotFoundError();
+    }
+
+    const totals = await lockServicePaidTotals(tx, service.serviceId);
+    // After the lock, so that nobody can remove the payment or change its amount in between.
+    const payment = await tx.payment.findUnique({
+      where: { id, removedAt: null },
+      select: { amount: true, kind: true },
+    });
+
+    if (payment === null) {
+      throw paymentNotFoundError();
+    }
+
+    if (payment.kind === "UNSORTED") {
+      throw new HttpError(
+        409,
+        "This older payment isn't marked as customer or commission yet, so it can't be removed.",
+      );
+    }
+
+    await addToPaidTotal(tx, service.serviceId, payment.kind, totals, payment.amount.negated());
+    await tx.payment.update({ where: { id }, data: { removedAt: new Date() } });
+  });
+};
+
 export const listPayments = async ({
   limit,
   cursor,
   serviceId,
 }: ListPaymentsInput): Promise<ListPaymentsResponse> => {
-  const whereConditions: Prisma.PaymentWhereInput[] = [];
+  const whereConditions: Prisma.PaymentWhereInput[] = [{ removedAt: null }];
   const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
@@ -194,14 +234,9 @@ export const listPayments = async ({
   }
 
   const payments = await prisma.payment.findMany({
-    where:
-      whereConditions.length === 0
-        ? undefined
-        : whereConditions.length === 1
-          ? whereConditions[0]
-          : {
-              AND: whereConditions,
-            },
+    where: {
+      AND: whereConditions,
+    },
     orderBy: buildCreatedAtDescCursorOrderBy(),
     take: limit + 1,
     select: paymentSelect,

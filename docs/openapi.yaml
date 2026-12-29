@@ -1236,7 +1236,7 @@ paths:
       tags: [Payments]
       operationId: listPayments
       summary: List payments
-      description: Returns payments in descending created-at order using cursor pagination. When `serviceId` is supplied, it filters to payments for that exact service.
+      description: Returns payments in descending created-at order using cursor pagination. Removed payments are left out. When `serviceId` is supplied, it filters to payments for that exact service.
       security:
         - bearerAuth: []
       parameters:
@@ -1271,7 +1271,7 @@ paths:
         together or not at all.
 
         Send the same `requestId` when trying again. If it has already been used, for any service, the answer is 201 with
-        the payment that is stored, and nothing changes.
+        the payment that is stored, and nothing changes. If that payment was removed, the answer is 409.
 
         `paymentProofFileId` is optional and must reference an existing file when provided.
       security:
@@ -1314,6 +1314,14 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The `requestId` belongs to a removed payment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This payment was removed.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -1324,7 +1332,7 @@ paths:
       tags: [Payments]
       operationId: getPaymentById
       summary: Get payment by id
-      description: Returns a single payment by id.
+      description: Returns a single payment by id. A removed payment isn't found.
       security:
         - bearerAuth: []
       parameters:
@@ -1353,7 +1361,7 @@ paths:
         saved together or not at all.
 
         Without an `amount`, the stored one stays. The service and the kind can't change. The date, mode and proof of an
-        `UNSORTED` payment can change, but not its amount.
+        `UNSORTED` payment can change, but not its amount. A removed payment isn't found.
       security:
         - bearerAuth: []
       parameters:
@@ -1407,6 +1415,44 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    delete:
+      tags: [Payments]
+      operationId: removePayment
+      summary: Remove payment
+      description: |
+        Removes a payment that was recorded by mistake, and takes its amount off the matching total on its service. Both
+        are saved together or not at all.
+
+        The payment and its proof file stay in the database, but no endpoint returns the payment any more. It can't be
+        brought back. An `UNSORTED` payment can't be removed.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The payment can't be removed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unsorted:
+                  value:
+                    error: This older payment isn't marked as customer or commission yet, so it can't be removed.
+                totalBelowZero:
+                  value:
+                    error: This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.
 
   /services/{id}:
     get:
@@ -1441,7 +1487,8 @@ paths:
         Updates one or more editable financial fields on a service.
 
         Only `contractedAmount`, `grossCommission`, and `deduction` are accepted. Omitted fields are left unchanged.
-        `customerPaidAmount` and `commissionPaidAmount` can't be sent: the server changes them when a payment is saved.
+        `customerPaidAmount` and `commissionPaidAmount` can't be sent: the server changes them when a payment is saved
+        or removed.
       security:
         - bearerAuth: []
       parameters:

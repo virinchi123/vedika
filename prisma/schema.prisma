@@ -283,6 +283,7 @@ model Payment {
   paymentProofFileId String?
   kind               PaymentKind @default(UNSORTED)
   requestId          String?     @unique
+  removedAt          DateTime?
   service            Service     @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   paymentProofFile   File?       @relation(fields: [paymentProofFileId], references: [id], onDelete: SetNull)
 

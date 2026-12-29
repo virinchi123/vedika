@@ -1,6 +1,8 @@
 import { HttpError } from "../auth/http-error.js";
 import { parseCursorPageParams, type CursorPageParams } from "./listing.js";
 
+const maxChanges = 100;
+
 type CreateCrudValidatorsOptions<TPayload, TCursor> = {
   idFieldName: string;
   parseCursor: (value: string) => TCursor;
@@ -30,6 +32,21 @@ export const parseList = <TItem>(
   }
 
   return value.map((item, index) => parseItem(item, `${fieldName}[${index}]`));
+};
+
+// The same for the changes of one request, which are limited in number.
+export const parseChanges: typeof parseList = (value, fieldName, parseItem) => {
+  if (Array.isArray(value) && value.length > maxChanges) {
+    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
+  }
+
+  return parseList(value, fieldName, parseItem);
+};
+
+export const assertNoRepeats = (ids: string[], label: string): void => {
+  if (new Set(ids).size < ids.length) {
+    throw new HttpError(400, `Each ${label} can be changed only once.`);
+  }
 };
 
 export const ensureRequiredString = (value: unknown, fieldName: string): string => {

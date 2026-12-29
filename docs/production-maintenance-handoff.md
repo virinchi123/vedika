@@ -385,6 +385,9 @@ Migration compatibility must be reviewed before deployment:
   using it.
 - Prisma does not automatically roll back a production migration.
 
+If this release introduces event base types, first do the check under
+[Event types](#event-types).
+
 Never pass `DATABASE_URL` with `--set-env-vars`, in a command argument, or via a
 copied local value. Earlier maintenance created Cloud Audit records containing
 a plaintext migration URL. Those locked records are retained even though the
@@ -564,13 +567,52 @@ gcloud secrets delete "$ADMIN_SECRET" \
   --project=vedika-494214
 ```
 
+## Event types
+
+The release that introduces event base types makes the names of event types
+unique without regard to capitals and outer spaces. Its migration stops if two
+names clash, and Prisma then refuses every later migration too.
+
+Before running the [migrations](#database-migrations), list the clashing names in
+the application's database:
+
+```sql
+SELECT array_agg("name") AS names
+FROM "EventType"
+GROUP BY lower(btrim("name"))
+HAVING count(*) > 1;
+```
+
+Rename event types until the query returns no rows.
+
+If the migration still stops, the job's log names the clashing event types. The
+failed migration changed nothing, but it has to be cleared:
+
+1. Rename one of each pair.
+2. Mark the migration as rolled back, with the migration job:
+
+   ```bash
+   PROJECT_ID="<project-id>"
+
+   gcloud run jobs execute "$MIGRATION_JOB" \
+     --project="$PROJECT_ID" \
+     --region=us-central1 \
+     --args=migrate,resolve,--rolled-back,20261230090000_add_event_base_types,--config=prisma.config.runtime.ts \
+     --wait
+   ```
+
+3. Execute the job again without `--args` to run the migrations.
+
+Older versions of the app can't create events once the new revision has traffic,
+so release the app right after it, as under [Payment kinds](#payment-kinds).
+
 ## Payment kinds
 
 The release that introduces payment kinds needs this order:
 
 1. Run the [migrations](#database-migrations).
 2. Have the new app ready for every phone. Once the new revision has traffic,
-   older versions of the app can't record payments.
+   older versions of the app can neither record payments nor create events.
 3. Tell staff not to change the amount of older payments or remove them until the
    corrections are applied. They can record new payments as usual. With the new
    revision, changing or removing a payment also changes its paid total, which may

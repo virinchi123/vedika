@@ -1,10 +1,9 @@
 import { HttpError } from "../auth/http-error.js";
-import { ensureBoolean, ensureObject, parseId } from "../lib/crud-validation.js";
+import { assertNoRepeats, ensureBoolean, ensureObject, parseChanges, parseId } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
 import { parseTimeOfDay } from "../lib/time-of-day.js";
 import type { EventBaseTypePayload, EventBaseTypeUpdate } from "./event-base-type.service.js";
 
-const maxChanges = 100;
 const maxDurationInMinutes = 59_940; // 999 hours
 
 const parseStartTime = (value: unknown): Date => parseTimeOfDay(value, "defaultStartTime");
@@ -27,8 +26,8 @@ export const parseCreateEventBaseTypeInput = (value: unknown): EventBaseTypePayl
   };
 };
 
-const parseUpdate = (value: unknown, index: number): EventBaseTypeUpdate => {
-  const { id, name, defaultStartTime, defaultDurationInMinutes, enabled } = ensureObject(value, `update[${index}]`);
+const parseUpdate = (value: unknown, itemName: string): EventBaseTypeUpdate => {
+  const { id, name, defaultStartTime, defaultDurationInMinutes, enabled } = ensureObject(value, itemName);
 
   if (name !== undefined) {
     throw new HttpError(400, "An event base type can't be renamed.");
@@ -52,25 +51,13 @@ const parseUpdate = (value: unknown, index: number): EventBaseTypeUpdate => {
 };
 
 export const parseEventBaseTypeChanges = (value: unknown): EventBaseTypeUpdate[] => {
-  const { update = [] } = ensureObject(value, "body");
-
-  if (!Array.isArray(update)) {
-    throw new HttpError(400, "update must be an array.");
-  }
+  const update = parseChanges(ensureObject(value, "body").update, "update", parseUpdate);
 
   if (update.length === 0) {
     throw new HttpError(400, "At least one change must be provided.");
   }
 
-  if (update.length > maxChanges) {
-    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
-  }
+  assertNoRepeats(update.map(({ id }) => id), "event base type");
 
-  const changes = update.map(parseUpdate);
-
-  if (new Set(changes.map(({ id }) => id)).size < changes.length) {
-    throw new HttpError(400, "Each event base type can be changed only once.");
-  }
-
-  return changes;
+  return update;
 };

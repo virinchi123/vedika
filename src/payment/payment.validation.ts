@@ -8,6 +8,7 @@ import {
   parseOptionalId,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { decimalPattern } from "../lib/money.js";
 import { assertAmountFits, type PaidTotalKind } from "./paid-totals.js";
 import type {
   ListPaymentsInput,
@@ -16,7 +17,6 @@ import type {
   PaymentUpdatePayload,
 } from "./payment.service.js";
 
-export const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
 const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 const requestIdPattern = /^[A-Za-z0-9-]{8,100}$/;
 

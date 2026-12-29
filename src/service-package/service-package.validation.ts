@@ -2,8 +2,7 @@ import { HttpError } from "../auth/http-error.js";
 import { parseOptionalString } from "../auth/auth.validation.js";
 import { ensureBoolean, ensureObject, parseId, parseList } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
-import { largestAmount } from "../payment/paid-totals.js";
-import { decimalPattern } from "../payment/payment.validation.js";
+import { decimalPattern, largestAmount } from "../lib/money.js";
 import { parseNewPackageFile, type PackageFileChanges } from "./package-files.js";
 import type { ServicePackagePayload } from "./service-package.service.js";
 

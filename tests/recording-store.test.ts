@@ -57,12 +57,14 @@ describe("Google recording store", () => {
       ...input,
     });
 
+  const getUploads = () => google.apiRequests.filter(({ method }) => method === "POST");
+
   /** A later upload arrives in full, so an earlier one that had been ended would be there too. */
   const assertNotStored = async (): Promise<void> => {
     const laterPath = "call-recordings/incoming/2026/12/29/later.mp3";
     assert.equal(await save({ path: laterPath }), "saved");
     assert.deepEqual(
-      google.apiRequests.map(({ url }) => url.searchParams.get("name")),
+      getUploads().map(({ url }) => url.searchParams.get("name")),
       [laterPath],
     );
     assert.equal(google.getObject(fileBucketName, path), undefined);
@@ -105,6 +107,49 @@ describe("Google recording store", () => {
     assert.equal(file.generation, generation);
   });
 
+  it("leaves a file alone that is there already when the upload fails another way", async () => {
+    google.addObject(fileBucketName, path, { body: "older" });
+    google.failNextApiRequest(503);
+
+    assert.equal(await save(), "already there");
+    assert.equal(google.getObject(fileBucketName, path)?.body.toString(), "older");
+  });
+
+  /** More than the connection holds, so the store is still sending when it is closed. */
+  const createLongAudio = () => Readable.from(Array.from({ length: 320 }, () => Buffer.alloc(64 * 1024)));
+
+  it("finds a file that is there already when Google closes the connection early", async () => {
+    google.addObject(fileBucketName, path, { body: "older" });
+    google.closeNextUpload();
+    const audio = createLongAudio();
+
+    assert.equal(await save({ audio }), "already there");
+    assert.ok(audio.destroyed);
+    assert.equal(google.getObject(fileBucketName, path)?.body.toString(), "older");
+  });
+
+  it("fails when Google closes the connection early and there is no file", async () => {
+    google.closeNextUpload();
+
+    await assert.rejects(save({ audio: createLongAudio() }), { code: /^(ECONNRESET|EPIPE)$/ });
+    assert.equal(google.getObject(fileBucketName, path), undefined);
+  });
+
+  it("fails with the first error when Google can't say whether there is a file", async () => {
+    google.addObject(fileBucketName, path);
+    google.closeNextUpload();
+    google.failNextApiRequest(500, "GET");
+
+    await assert.rejects(save({ audio: createLongAudio() }), { code: /^(ECONNRESET|EPIPE)$/ });
+  });
+
+  it("doesn't take a damaged file that it couldn't remove for one that was there", async (t) => {
+    t.mock.method(CRC32C.prototype, "validate", () => false);
+    google.failNextApiRequest(403, "DELETE");
+
+    await assert.rejects(save(), { code: "FILE_NO_UPLOAD_DELETE" });
+  });
+
   it("stores nothing when the audio fails halfway", async () => {
     const failure = new Error("The audio ended too early.");
     const audio = Readable.from(
@@ -129,6 +174,41 @@ describe("Google recording store", () => {
     await assert.rejects(saving, { name: "AbortError" });
     assert.ok(audio.destroyed);
     await assertNotStored();
+  });
+
+  it("fails when it is stopped, also when there is a file", async () => {
+    google.addObject(fileBucketName, path);
+    const stop = new AbortController();
+    const audio = new PassThrough();
+    const saving = save({ audio, signal: stop.signal });
+    audio.write("audio");
+    setTimeout(() => stop.abort(), 50);
+
+    await assert.rejects(saving, { name: "AbortError" });
+  });
+
+  it("stops looking for the file when it is stopped", async (t) => {
+    const server = createServer((request) => {
+      if (request.method === "POST") {
+        request.destroy();
+      } else {
+        stop.abort();
+      }
+    }).listen(0, "127.0.0.1");
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    await once(server, "listening");
+    const stop = new AbortController();
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const silentStore = new GoogleRecordingStore(connectToFakeGoogleStorage({ ...google, url }, privateKey));
+    const saving = save({ audio: createLongAudio(), signal: stop.signal }, silentStore);
+
+    await assert.rejects(Promise.race([saving, delay(5_000, "It is still looking.", { ref: false })]), {
+      code: /^(ECONNRESET|EPIPE)$/,
+    });
+    assert.ok(stop.signal.aborted);
   });
 
   it("sends nothing when it was stopped before", async () => {
@@ -184,7 +264,7 @@ describe("Google recording store", () => {
       google.failNextApiRequest(503);
 
       await assert.rejects(save({}, new GoogleRecordingStore()), { code: 503 });
-      assert.equal(google.apiRequests.length, 1);
+      assert.equal(getUploads().length, 1);
       assert.equal(google.getObject(fileBucketName, path), undefined);
     });
 

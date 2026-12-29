@@ -26,6 +26,8 @@ export type FakeGoogleStorage = {
   failNextApiRequest(statusCode: number, method?: string): void;
   /** Reads nothing of the next upload to the storage API until `release` is called. `started` ends when it arrives. */
   holdNextUpload(): { started: Promise<void>; release: () => void };
+  /** Closes the connection of the next upload to the storage API without reading it or answering. */
+  closeNextUpload(): void;
   /** Forgets all files and recorded requests. */
   reset(): void;
   close(): Promise<void>;
@@ -174,6 +176,7 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
   const apiRequests: FakeGoogleStorage["apiRequests"] = [];
   let nextFailure: { statusCode: number; method?: string } | null = null;
   let nextHold: { start: () => void; released: Promise<void> } | null = null;
+  let closesNextUpload = false;
   let lastGeneration = Date.now() * 1_000;
 
   const getObject = (bucket: string, name: string) => buckets.get(bucket)?.get(name);
@@ -252,6 +255,11 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     nextHold = null;
     hold?.start();
     await hold?.released;
+
+    if (closesNextUpload) {
+      closesNextUpload = false;
+      return request.destroy();
+    }
 
     const { description, content } = readUploadParts(request, await readBody(request));
     recordApiRequest(request.method ?? "", url, description);
@@ -391,11 +399,15 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
       nextHold = { start, released };
       return { started, release };
     },
+    closeNextUpload: () => {
+      closesNextUpload = true;
+    },
     reset: () => {
       buckets.clear();
       apiRequests.length = 0;
       nextFailure = null;
       nextHold = null;
+      closesNextUpload = false;
     },
     close: () =>
       new Promise((resolve, reject) => {

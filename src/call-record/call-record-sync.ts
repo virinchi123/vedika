@@ -286,32 +286,34 @@ const classifyObject = async (
   timings: SyncTimings,
 ): Promise<Classification> =>
   measure(timings, "classification", async () => {
-    const callRecord = await measure(timings, "callRecordLookup", () =>
-      prisma.callRecord.findUnique({
-        where: { id: callId },
-        select: { file: { select: { gcsPath: true } } },
-      }),
-    );
+    const findCallRecord = () =>
+      measure(timings, "callRecordLookup", () =>
+        prisma.callRecord.findUnique({
+          where: { id: callId },
+          select: { file: { select: { gcsPath: true } } },
+        }),
+      );
+    let callRecord = await findCallRecord();
 
-    if (callRecord !== null) {
-      if (callRecord.file?.gcsPath === path) {
-        return "alreadyImported";
+    if (callRecord === null) {
+      const file = await measure(timings, "fileLookup", () =>
+        prisma.file.findUnique({ where: { gcsPath: path }, select: { id: true } }),
+      );
+
+      if (file === null) {
+        return "create";
       }
 
-      logSkippedObject(path, "call_id_conflict");
-      return "skipped";
+      // Another import can have saved both since the first look-up.
+      callRecord = await findCallRecord();
     }
 
-    const file = await measure(timings, "fileLookup", () =>
-      prisma.file.findUnique({ where: { gcsPath: path }, select: { id: true } }),
-    );
-
-    if (file !== null) {
-      logSkippedObject(path, "orphaned_file");
-      return "skipped";
+    if (callRecord?.file?.gcsPath === path) {
+      return "alreadyImported";
     }
 
-    return "create";
+    logSkippedObject(path, callRecord === null ? "orphaned_file" : "call_id_conflict");
+    return "skipped";
   });
 
 const isUniqueConstraintError = (error: unknown): boolean =>

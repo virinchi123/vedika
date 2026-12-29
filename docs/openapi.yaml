@@ -9,7 +9,8 @@ info:
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
     that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
     `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, `PUT /event-bookings/{id}`
-    keeps the event status when `eventStatusId` is omitted, and `PUT /payments/{id}` keeps an omitted `amount`.
+    keeps the event status when `eventStatusId` is omitted, `PUT /payments/{id}` keeps an omitted `amount`, and
+    `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them. Everyone else gets 403. Only Admins can use the /users and /role-assignments routes, and only they can
@@ -23,6 +24,7 @@ tags:
   - name: Users
   - name: Service Categories
   - name: Service Grades
+  - name: Service Packages
   - name: Role Assignments
   - name: Event Statuses
   - name: Event Base Types
@@ -522,6 +524,237 @@ paths:
                 $ref: '#/components/schemas/Error'
               example:
                 error: A service grade with this name already exists.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /service-packages:
+    get:
+      tags: [Service Packages]
+      operationId: listServicePackages
+      summary: List service packages
+      description: Returns every service package, disabled ones included, newest first and without pagination.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every service package
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicePackagesEnvelope'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Service Packages]
+      operationId: createServicePackage
+      summary: Create service package
+      description: |
+        Creates a service package, which is enabled, for a service category and one of its grades. The package and its
+        files are saved together or not at all. Upload the files to Firebase Storage first.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServicePackageRequest'
+      responses:
+        '201':
+          description: Service package created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicePackageEnvelope'
+        '400':
+          description: Invalid request payload, a disabled category or grade, or a grade that the category doesn't have
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                price:
+                  value:
+                    error: vendorPrice must be from 0 to 99999999.99, with up to 2 decimal places.
+                gradeNotInCategory:
+                  value:
+                    error: This service grade isn't in this service category.
+                tooManyFiles:
+                  value:
+                    error: A service package can have at most 10 attachments.
+                categoryDisabled:
+                  value:
+                    error: This service category is disabled. Choose another.
+                gradeDisabled:
+                  value:
+                    error: This service grade is disabled. Choose another.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          description: The category or grade doesn't exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unknownCategory:
+                  value:
+                    error: Service category not found.
+                unknownGrade:
+                  value:
+                    error: Service grade not found.
+        '409':
+          description: Another package has the name or the category and grade, or something else has a file with the same path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                nameTaken:
+                  value:
+                    error: A service package with this name already exists in this service category.
+                combinationTaken:
+                  value:
+                    error: This service category and grade already have a service package.
+                pathTaken:
+                  value:
+                    error: A file with that gcsPath already exists.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /service-packages/{id}:
+    put:
+      tags: [Service Packages]
+      operationId: updateServicePackage
+      summary: Replace service package
+      description: |
+        Replaces a package's details, and adds and removes files. Everything is saved together or not at all. The switch
+        and the files that aren't listed stay as they are.
+
+        The same request can be sent again: a path that the package already has is not added a second time, and an id in
+        `removeFileIds` that no longer exists is ignored. Only the record of a file is removed, not the stored file.
+
+        A package keeps a category or grade that has been disabled, until it moves to another.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServicePackageUpdateRequest'
+      responses:
+        '200':
+          description: Service package updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicePackageEnvelope'
+        '400':
+          description: Invalid request, or a grade that the category doesn't have
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                price:
+                  value:
+                    error: vendorPrice must be from 0 to 99999999.99, with up to 2 decimal places.
+                gradeNotInCategory:
+                  value:
+                    error: This service grade isn't in this service category.
+                tooManyFiles:
+                  value:
+                    error: A service package can have at most 10 attachments.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          description: The package, category or grade doesn't exist, or a file to remove isn't one of this package
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unknownPackage:
+                  value:
+                    error: Service package not found.
+                unknownCategory:
+                  value:
+                    error: Service category not found.
+                unknownGrade:
+                  value:
+                    error: Service grade not found.
+                unknownFile:
+                  value:
+                    error: Attachment not found.
+        '409':
+          description: The package would move to a disabled category or grade, another package has the name or the category and grade, or something else has a file with the same path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                categoryDisabled:
+                  value:
+                    error: This service category is disabled. Choose another.
+                gradeDisabled:
+                  value:
+                    error: This service grade is disabled. Choose another.
+                nameTaken:
+                  value:
+                    error: A service package with this name already exists in this service category.
+                combinationTaken:
+                  value:
+                    error: This service category and grade already have a service package.
+                pathTaken:
+                  value:
+                    error: A file with that gcsPath already exists.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Service Packages]
+      operationId: setServicePackageEnabled
+      summary: Enable or disable service package
+      description: Changes only the switch. It works also while the package's category or grade is disabled.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServicePackageSwitchRequest'
+      responses:
+        '200':
+          description: Service package updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicePackageEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -1257,7 +1490,7 @@ paths:
       tags: [Files]
       operationId: createFile
       summary: Create file
-      description: Creates a file linked directly to an event booking. This endpoint requires `eventBookingId`; existing file usage in call records, payments, and voice notes is unchanged.
+      description: Creates a file linked directly to an event booking. This endpoint requires `eventBookingId`; existing file usage in call records, payments, and voice notes is unchanged. The files of a service package are saved with the package.
       security:
         - bearerAuth: []
       requestBody:
@@ -1400,7 +1633,8 @@ paths:
         Send the same `requestId` when trying again. If it has already been used, for any service, the answer is 201 with
         the payment that is stored, and nothing changes. If that payment was removed, the answer is 409.
 
-        `paymentProofFileId` is optional and must reference an existing file when provided.
+        `paymentProofFileId` is optional and must reference an existing file when provided. A file of a
+        service package can't be a proof.
       security:
         - bearerAuth: []
       requestBody:
@@ -2742,6 +2976,185 @@ components:
           maxLength: 80
           description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
 
+    ServicePackage:
+      type: object
+      required: [id, name, enabled, vendorPrice, customerPrice, comments, serviceCategory, serviceGrade, files, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        enabled:
+          type: boolean
+        vendorPrice:
+          type: string
+          example: '100000.00'
+        customerPrice:
+          type: string
+          example: '120000.00'
+        comments:
+          type: string
+          nullable: true
+        serviceCategory:
+          type: object
+          required: [id, name, enabled]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            enabled:
+              type: boolean
+        serviceGrade:
+          type: object
+          required: [id, name, enabled]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            enabled:
+              type: boolean
+              description: The grade's switch in this category only.
+        files:
+          type: array
+          description: Oldest file first.
+          items:
+            $ref: '#/components/schemas/ServicePackageFile'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ServicePackageFile:
+      type: object
+      required: [id, gcsPath, extension, originalName, sizeInBytes]
+      properties:
+        id:
+          type: string
+        gcsPath:
+          type: string
+        extension:
+          type: string
+          enum: [pdf, jpg, jpeg, png, doc, docx]
+        originalName:
+          type: string
+        sizeInBytes:
+          type: integer
+
+    ServicePackageEnvelope:
+      type: object
+      required: [servicePackage]
+      properties:
+        servicePackage:
+          $ref: '#/components/schemas/ServicePackage'
+
+    ServicePackagesEnvelope:
+      type: object
+      required: [servicePackages]
+      properties:
+        servicePackages:
+          type: array
+          description: Newest first.
+          items:
+            $ref: '#/components/schemas/ServicePackage'
+
+    NewServicePackageFile:
+      type: object
+      required: [gcsPath, originalName, sizeInBytes]
+      properties:
+        gcsPath:
+          type: string
+          pattern: '^documents/service-packages/[A-Za-z0-9_-]{1,64}\.(pdf|jpg|jpeg|png|doc|docx)$'
+        originalName:
+          type: string
+          minLength: 1
+          description: Trimmed. Control characters return 400.
+        sizeInBytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+
+    ServicePackageRequest:
+      type: object
+      required: [name, serviceCategoryId, serviceGradeId, vendorPrice, customerPrice]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique in its service category, ignoring capitals.
+        serviceCategoryId:
+          type: string
+        serviceGradeId:
+          type: string
+          description: A grade of this category. A category and grade can have one package.
+        vendorPrice:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Decimal string from 0 to 99999999.99, with up to 2 decimal places.
+        customerPrice:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Decimal string from 0 to 99999999.99, with up to 2 decimal places.
+        comments:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Trimmed. A blank value is stored as null. Control characters other than line breaks and tabs return 400.
+        addFiles:
+          type: array
+          description: Files that are already in Firebase Storage. A package can have at most 10.
+          items:
+            $ref: '#/components/schemas/NewServicePackageFile'
+
+    ServicePackageUpdateRequest:
+      type: object
+      required: [name, serviceCategoryId, serviceGradeId, vendorPrice, customerPrice]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique in its service category, ignoring capitals.
+        serviceCategoryId:
+          type: string
+        serviceGradeId:
+          type: string
+          description: A grade of this category. A category and grade can have one package.
+        vendorPrice:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Decimal string from 0 to 99999999.99, with up to 2 decimal places.
+        customerPrice:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Decimal string from 0 to 99999999.99, with up to 2 decimal places.
+        comments:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Trimmed. A blank value is stored as null. Control characters other than line breaks and tabs return 400.
+        addFiles:
+          type: array
+          description: Files that are already in Firebase Storage. A package can have at most 10.
+          items:
+            $ref: '#/components/schemas/NewServicePackageFile'
+        removeFileIds:
+          type: array
+          description: The ids of the package's files to remove. An id that no longer exists is ignored.
+          items:
+            type: string
+
+    ServicePackageSwitchRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+
     UserSummary:
       type: object
       required: [id, name, phoneNumber, emailAddress]
@@ -3421,6 +3834,7 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+          description: A file of a service package can't be a proof.
         kind:
           type: string
           enum: [CUSTOMER, COMMISSION]
@@ -3450,6 +3864,7 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+          description: A file of a service package can't be a proof.
 
     Payment:
       type: object

@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `63` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, and `42` protected business routes.
+Vedika exposes `67` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, and `46` protected business routes.
 
 ## Shared Conventions
 
@@ -50,6 +50,7 @@ Vedika exposes `63` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
   - `PUT /payments/{id}` keeps an omitted `amount`
+  - `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create
@@ -655,6 +656,151 @@ Creates a service grade. No category has it until it is added there.
   - `401` missing or invalid bearer token
   - `403` the user isn't an Admin
   - `409` with `A service grade with this name already exists.` Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
+
+## Service Packages
+
+A service package is what staff offer for one service category and one of its grades, with its prices and files. A category and grade can have one package. An Admin, a Manager and a Viewer can read packages, and an Admin and a Manager can change them. Packages can't be deleted, only disabled.
+
+### GET /service-packages
+
+Lists every service package, disabled ones included, newest first and without pagination.
+
+- Auth: bearer access token required
+- `serviceGrade.enabled` is the grade's switch in this category. `files` holds the oldest file first.
+- Success `200`:
+
+```json
+{
+  "servicePackages": [
+    {
+      "id": "uuid",
+      "name": "Gold",
+      "enabled": true,
+      "vendorPrice": "100000.00",
+      "customerPrice": "120000.00",
+      "comments": "Two technicians included",
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z",
+      "serviceCategory": {
+        "id": "uuid",
+        "name": "Lighting",
+        "enabled": true
+      },
+      "serviceGrade": {
+        "id": "uuid",
+        "name": "A",
+        "enabled": true
+      },
+      "files": [
+        {
+          "id": "uuid",
+          "gcsPath": "documents/service-packages/3f0c9a52.pdf",
+          "extension": "pdf",
+          "originalName": "Lighting offer.pdf",
+          "sizeInBytes": 204800
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+
+### POST /service-packages
+
+Creates a service package, which is enabled. The package and its files are saved together or not at all.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "name": "Gold",
+  "serviceCategoryId": "uuid",
+  "serviceGradeId": "uuid",
+  "vendorPrice": "100000",
+  "customerPrice": "120000.00",
+  "comments": "Two technicians included",
+  "addFiles": [
+    {
+      "gcsPath": "documents/service-packages/3f0c9a52.pdf",
+      "originalName": "Lighting offer.pdf",
+      "sizeInBytes": 204800
+    }
+  ]
+}
+```
+
+- Prices are decimal strings.
+- `comments` is optional, and may have line breaks and tabs.
+- `addFiles` is optional. Upload the files to Firebase Storage first, as `documents/service-packages/<name>.<extension>`. The name has 1 to 64 letters, digits, hyphens or underscores. The extension is `pdf`, `jpg`, `jpeg`, `png`, `doc` or `docx`, in small letters.
+- Success `201`: `servicePackage`, in the same shape as an item of `GET /service-packages`. The files keep the order in which they were sent.
+- Common errors:
+  - `400` with `Service package name must be a string.`
+  - `400` with `Service package name is required.` or `Service package name must be 80 characters or fewer.`
+  - `400` with `Service package name must not contain control characters.`
+  - `400` with a message naming `serviceCategoryId` or `serviceGradeId` when that id is missing, blank or contains control characters
+  - `400` with `vendorPrice must be from 0 to 99999999.99, with up to 2 decimal places.`, also when it is missing or isn't a string. `customerPrice` has the same message.
+  - `400` with `comments must be a string.`, `comments must be 500 characters or fewer.` or `comments must not contain control characters.`
+  - `400` with a message such as `addFiles must be an array.` or `addFiles[0] must be an object.`
+  - `400` with `gcsPath is invalid.` when a path doesn't have the form above
+  - `400` with `Attachments must be PDF, JPG, PNG, DOC or DOCX files.` when a path has another extension
+  - `400` with `originalName must be a string.`, `originalName is required.` or `originalName must not contain control characters.`
+  - `400` with `sizeInBytes must be a non-negative integer.`, `An attachment is empty.` or `Each attachment must be 10 MB or smaller.`
+  - `400` with `A service package can have at most 10 attachments.`
+  - `400` with `This service category is disabled. Choose another.` or `This service grade is disabled. Choose another.`
+  - `400` with `This service grade isn't in this service category.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Service category not found.` or `Service grade not found.`
+  - `409` with `A service package with this name already exists in this service category.` Disabled packages count too. Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
+  - `409` with `This service category and grade already have a service package.` Disabled packages count too.
+  - `409` with `A file with that gcsPath already exists.`
+
+### PUT /service-packages/{id}
+
+Replaces a package's details, and adds and removes files. Everything is saved together or not at all. The switch stays as it is.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body: the same as for `POST /service-packages`, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
+- The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
+- Only the record of a file is removed. The stored file has to be deleted in Firebase Storage.
+- A package keeps a category or grade that has been disabled, until it moves to another.
+- Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
+- Common errors: the same as for `POST /service-packages`, apart from these:
+  - `400` with `servicePackageId must not contain control characters.`
+  - `400` with a message such as `removeFileIds must be an array.` or `removeFileIds[0] is required.`
+  - `404` with `Service package not found.`
+  - `404` with `Attachment not found.` when a file in `removeFileIds` isn't one of this package
+  - `409`, not `400`, with `This service category is disabled. Choose another.` or `This service grade is disabled. Choose another.` when the package would move to a disabled one. A grade can stay the same and still be disabled in the new category.
+
+### PATCH /service-packages/{id}
+
+Enables or disables a service package, and changes nothing else. It works also while its category or grade is disabled.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body:
+
+```json
+{
+  "enabled": false
+}
+```
+
+- Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`
+- Common errors:
+  - `400` with `enabled must be a boolean.`
+  - `400` with `servicePackageId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Service package not found.`
 
 ## Role Assignments
 
@@ -1374,7 +1520,7 @@ Deletes a service provider by id. The request is rejected if any `Service` rows 
 
 ### POST /files
 
-Creates a file directly linked to an event booking. This is the only file-create flow that requires `eventBookingId`. Existing file usage in call records, payments, and voice notes is unchanged.
+Creates a file directly linked to an event booking. This is the only file-create flow that requires `eventBookingId`. Existing file usage in call records, payments, and voice notes is unchanged. The files of a service package are saved with the package.
 
 - Auth: bearer access token required
 - Request body:
@@ -1606,7 +1752,7 @@ Creates a payment linked to a service, and adds its amount to one of that servic
 - `kind` is `CUSTOMER` or `COMMISSION`.
 - `requestId` is an id that the caller chooses for this payment: 8 to 100 letters, digits or hyphens. Send the same one when trying again. If it has already been used, for any service, the answer is `201` with the payment that is stored, and nothing changes. If that payment was removed, the answer is `409`.
 - `amount` is at most `99999999.99`.
-- `paymentProofFileId` is optional.
+- `paymentProofFileId` is optional. A file of a service package can't be a proof.
 - Request body:
 
 ```json
@@ -1647,7 +1793,7 @@ Creates a payment linked to a service, and adds its amount to one of that servic
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` referenced service or file not found
+  - `404` referenced service or file not found, or the file belongs to a service package
   - `409` with `This payment was removed.` when `requestId` belongs to a removed payment
 
 ### GET /payments/{id}
@@ -1692,7 +1838,7 @@ Replaces a payment's details. A new amount changes the matching total on its ser
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` payment, service, or file not found, or the payment was removed
+  - `404` payment, service, or file not found, the file belongs to a service package, or the payment was removed
   - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
   - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 

@@ -97,7 +97,35 @@ const createRecords = async () => {
     },
   });
 
+  const serviceCategory = await prisma.serviceCategory.create({
+    data: {
+      name: "Lighting",
+      grades: { create: ["A", "B"].map((name) => ({ serviceGrade: { create: { name } } })) },
+    },
+    include: { grades: true },
+  });
+  const [usedGrade, freeGrade] = serviceCategory.grades;
+  const servicePackage = await prisma.servicePackage.create({
+    data: {
+      name: "Gold",
+      serviceCategoryId: serviceCategory.id,
+      serviceGradeId: usedGrade!.serviceGradeId,
+      vendorPrice: "100.00",
+      customerPrice: "150.00",
+      files: {
+        create: {
+          gcsPath: "documents/service-packages/gold.pdf",
+          extension: "pdf",
+          originalName: "gold.pdf",
+          sizeInBytes: 1,
+        },
+      },
+    },
+  });
+
   return {
+    servicePackage,
+    freeGrade: freeGrade!,
     eventStatus,
     nextEventStatus,
     eventBaseType,
@@ -141,6 +169,14 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     serviceId: records.service.id,
     kind: "CUSTOMER",
     requestId: crypto.randomUUID(),
+  };
+  const servicePackage = {
+    name: "New package",
+    serviceCategoryId: records.servicePackage.serviceCategoryId,
+    serviceGradeId: records.freeGrade.serviceGradeId,
+    vendorPrice: "200.00",
+    customerPrice: "250.00",
+    comments: null,
   };
 
   return {
@@ -202,6 +238,13 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "DELETE /payments/:id": { id: records.payment.id },
     "GET /services/:id": { id: records.service.id },
     "PATCH /services/:id": { id: records.service.id, body: { contractedAmount: "500.00" } },
+    "GET /service-packages": {},
+    "POST /service-packages": { body: servicePackage },
+    "PUT /service-packages/:id": {
+      id: records.servicePackage.id,
+      body: { ...servicePackage, name: "Changed", serviceGradeId: records.servicePackage.serviceGradeId },
+    },
+    "PATCH /service-packages/:id": { id: records.servicePackage.id, body: { enabled: false } },
     "GET /service-providers": {},
     "POST /service-providers": { body: { name: "New provider", commissionRate: 5 } },
     "PUT /service-providers/:id": { id: records.serviceProvider.id, body: { name: "Changed", commissionRate: 5 } },
@@ -462,6 +505,9 @@ describe("business routes", () => {
       ["POST /followups", { customerInteractionId: badId }, "customerInteractionId"],
       ["POST /payments", { serviceId: badId }, "serviceId"],
       ["POST /payments", { paymentProofFileId: badId }, "paymentProofFileId"],
+      ["POST /service-packages", { serviceCategoryId: badId }, "serviceCategoryId"],
+      ["POST /service-packages", { serviceGradeId: badId }, "serviceGradeId"],
+      ["PUT /service-packages/:id", { removeFileIds: [badId] }, "removeFileIds[0]"],
     ] as const) {
       const { body, ...request } = requests[route]!;
       await assertRejected(route, { ...request, body: { ...body, ...change } }, fieldName);

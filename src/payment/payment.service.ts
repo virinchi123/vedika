@@ -86,6 +86,13 @@ const serializePayment = (payment: PaymentRecord): PaymentResponse => {
   };
 };
 
+// A service package's file isn't a proof: removing it from the package would take it from the payment too.
+const assertProofFileIsAllowed = async (tx: Prisma.TransactionClient, id: string | null): Promise<void> => {
+  if (id !== null && (await tx.file.count({ where: { id, servicePackageId: { not: null } } })) > 0) {
+    throw fileNotFoundError();
+  }
+};
+
 // Runs one transaction that has locked its service, so the only record that can be missing is the proof file.
 const writePayment = async (
   write: (tx: Prisma.TransactionClient) => Promise<PaymentRecord>,
@@ -117,6 +124,7 @@ export const createPayment = async (data: PaymentCreatePayload): Promise<Payment
         return payment;
       }
 
+      await assertProofFileIsAllowed(tx, data.paymentProofFileId);
       const payment = await tx.payment.create({ data, select: paymentSelect });
       await addToPaidTotal(tx, data.serviceId, data.kind, totals, data.amount);
 
@@ -178,6 +186,8 @@ export const updatePayment = (
         "This older payment isn't marked as customer or commission yet, so its amount can't change.",
       );
     }
+
+    await assertProofFileIsAllowed(tx, data.paymentProofFileId);
 
     return tx.payment.update({ where: { id }, data, select: paymentSelect });
   });

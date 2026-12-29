@@ -169,6 +169,10 @@ export const buildCreatedAtDescCursorOrderBy = () => {
   ];
 };
 
+// Rows are sorted by age, so the ones added in one save are 1 ms apart, starting here.
+export const getFirstTime = (existing: { createdAt: Date }[]): number =>
+  Math.max(Date.now(), ...existing.map(({ createdAt }) => createdAt.getTime() + 1));
+
 export const getCreatedAtCursor = <TItem extends CreatedAtCursor>(item: TItem): CreatedAtCursor => {
   return {
     createdAt: item.createdAt,

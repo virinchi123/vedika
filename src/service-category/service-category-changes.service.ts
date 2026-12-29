@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
-import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
+import { buildCreatedAtDescCursorOrderBy, getFirstTime } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { lockUserAdministration } from "../user/user-admin-lock.js";
@@ -92,10 +92,6 @@ const assertGradesExist = async (
     throw serviceGradeNotFound();
   }
 };
-
-// Rows are sorted by age, so the ones added in one save are 1 ms apart, starting here.
-const getFirstTime = (existing: { createdAt: Date }[]): number =>
-  Math.max(Date.now(), ...existing.map(({ createdAt }) => createdAt.getTime() + 1));
 
 const buildNewLinks = (serviceCategoryId: string, grades: NewGrade[], existing: { createdAt: Date }[]) => {
   const firstTime = getFirstTime(existing);

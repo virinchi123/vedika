@@ -61,6 +61,17 @@ const toStoredObject = ({ name, metadata }: File): StoredObject => ({
 
 const isApiError = (error: unknown, code: number): boolean => error instanceof ApiError && error.code === code;
 
+/** The status or system error code. The error's message can contain a path, and so a phone number, or a link. */
+export const getStorageErrorCode = (error: unknown): number | string => {
+  const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
+
+  if (typeof code === "number" || (typeof code === "string" && /^E[A-Z0-9_]+$/.test(code))) {
+    return code;
+  }
+
+  return typeof status === "number" ? status : "unclassified";
+};
+
 export class GoogleStoredFileStorage implements StoredFileStorage {
   constructor(private storage?: Storage) {}
 

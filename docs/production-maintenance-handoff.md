@@ -631,6 +631,9 @@ If this release introduces roles, first finish steps 1 to 3 under
 If this release introduces payment kinds, first finish steps 1 to 3 under
 [Payment kinds](#payment-kinds).
 
+If this release introduces the `/stored-files` requests, first give the server its
+[rights to stored files](#rights-to-stored-files).
+
 Promote only the explicit candidate revision:
 
 ```bash
@@ -1111,6 +1114,91 @@ bucket ACLs, uniform access, object lifecycle, retention, and soft-delete costs
 before changing them because Firebase client behavior may depend on the current
 configuration.
 
+### Rights to stored files
+
+The server lists, describes, labels and deletes stored files, and signs links that
+read or upload one file. For this its service account needs:
+
+- `roles/storage.objectUser` on the file bucket only
+- `roles/iam.serviceAccountTokenCreator` on itself only, to sign links without a
+  key file
+- the IAM Service Account Credentials API, which does the signing
+
+```bash
+PROJECT_ID="<project-id>"
+FILE_BUCKET="<file-bucket-name>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud services enable iamcredentials.googleapis.com \
+  --project="$PROJECT_ID"
+
+gcloud storage buckets add-iam-policy-binding "gs://${FILE_BUCKET}" \
+  --member="serviceAccount:${RUNTIME_ACCOUNT}" \
+  --role=roles/storage.objectUser
+
+gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_ACCOUNT" \
+  --project="$PROJECT_ID" \
+  --member="serviceAccount:${RUNTIME_ACCOUNT}" \
+  --role=roles/iam.serviceAccountTokenCreator
+```
+
+### Remove download tokens
+
+One command goes through every file in the bucket and removes the label
+`firebaseStorageDownloadTokens`. It changes nothing else, and needs neither the
+database nor any secret. Without `--confirm` it only counts:
+
+```bash
+gcloud run jobs deploy vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --command=node \
+  --args=dist/commands/remove-download-tokens.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=1h
+
+gcloud run jobs execute vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+`NEW_IMAGE` is the image of the revision that has all traffic. The log has one
+line with four numbers, never a file name:
+
+```bash
+gcloud logging read \
+  'resource.type="cloud_run_job" AND resource.labels.job_name="vedika-remove-download-tokens"' \
+  --project="$PROJECT_ID" \
+  --freshness=1h \
+  --order=asc \
+  --format='value(textPayload)'
+```
+
+To remove them:
+
+```bash
+gcloud run jobs execute vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/remove-download-tokens.js,--confirm \
+  --wait
+```
+
+The job fails if `Failed` isn't 0, or if the files can't be listed. It can be run
+again at any time, also after it was stopped, and goes on with the files that are
+left. Run it once more without `--confirm` to see `With token: 0`, then delete the
+job:
+
+```bash
+gcloud run jobs delete vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1
+```
+
 ## IAM and identity boundaries
 
 Current intended boundaries:
@@ -1118,7 +1206,9 @@ Current intended boundaries:
 - Cloud Run is invokable by `allUsers`; application authentication protects
   normal API routes.
 - `vedika-runtime` runs the container and can access only the two runtime
-  secrets plus the bucket metadata-listing role needed by reconciliation.
+  secrets, the bucket metadata-listing role needed by reconciliation, and, from
+  the release that introduces `/stored-files`, its
+  [rights to stored files](#rights-to-stored-files).
 - `eventarc-call-records` has Eventarc Event Receiver and is the identity
   expected by the ingestion route.
 - the Cloud Storage service agent publishes only to the generated Eventarc

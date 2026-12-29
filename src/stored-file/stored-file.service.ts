@@ -1,5 +1,6 @@
 import { HttpError } from "../auth/http-error.js";
 import {
+  getStorageErrorCode,
   GoogleStoredFileStorage,
   type StoredFile,
   type StoredFileStorage,
@@ -51,16 +52,6 @@ export const resetStoredFileStorageForTesting = (): void => {
   storage = new GoogleStoredFileStorage();
 };
 
-const getErrorCode = (error: unknown): number | string => {
-  const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
-
-  if (typeof code === "number" || (typeof code === "string" && /^E[A-Z0-9_]+$/.test(code))) {
-    return code;
-  }
-
-  return typeof status === "number" ? status : "unclassified";
-};
-
 const callStorage = async <TResult>(
   operation: keyof StoredFileStorage,
   call: () => Promise<TResult>,
@@ -74,7 +65,7 @@ const callStorage = async <TResult>(
       JSON.stringify({
         operation,
         errorClass: error instanceof Error ? error.constructor.name : "unclassified",
-        errorCode: getErrorCode(error),
+        errorCode: getStorageErrorCode(error),
       }),
     );
 

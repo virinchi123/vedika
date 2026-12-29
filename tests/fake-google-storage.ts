@@ -22,7 +22,8 @@ export type FakeGoogleStorage = {
   apiRequests: { method: string; url: URL; body: string }[];
   addObject(bucket: string, name: string, object?: NewFakeStorageObject): FakeStorageObject;
   getObject(bucket: string, name: string): FakeStorageObject | undefined;
-  failNextApiRequest(statusCode: number): void;
+  /** With a method, the next request with that method. */
+  failNextApiRequest(statusCode: number, method?: string): void;
   /** Forgets all files and recorded requests. */
   reset(): void;
   close(): Promise<void>;
@@ -143,7 +144,7 @@ export const connectToFakeGoogleStorage = (google: FakeGoogleStorage, privateKey
 export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleStorage> => {
   const buckets = new Map<string, Map<string, FakeStorageObject>>();
   const apiRequests: FakeGoogleStorage["apiRequests"] = [];
-  let nextFailure: number | null = null;
+  let nextFailure: { statusCode: number; method?: string } | null = null;
   let lastGeneration = Date.now() * 1_000;
 
   const getObject = (bucket: string, name: string) => buckets.get(bucket)?.get(name);
@@ -212,8 +213,8 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     const body = (await readBody(request)).toString();
     apiRequests.push({ method, url, body });
 
-    if (nextFailure !== null) {
-      const statusCode = nextFailure;
+    if (nextFailure !== null && (nextFailure.method ?? method) === method) {
+      const { statusCode } = nextFailure;
       nextFailure = null;
       throw new RequestError(statusCode, "The request was refused.");
     }
@@ -313,8 +314,8 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     apiRequests,
     addObject,
     getObject,
-    failNextApiRequest: (statusCode) => {
-      nextFailure = statusCode;
+    failNextApiRequest: (statusCode, method) => {
+      nextFailure = { statusCode, method };
     },
     reset: () => {
       buckets.clear();

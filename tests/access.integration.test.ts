@@ -42,6 +42,7 @@ const today = getCalendarDateInTimeZone(callRecordTimeZone);
 const recording: CallRecordingObject & { path: string } = {
   path: `call-recordings/incoming/${formatCalendarDate(today).replaceAll("-", "/")}/new-call__9876543210__9123456780.mp3`,
   timeCreated: new Date(),
+  recordedAt: null,
 };
 
 beforeEach(() => {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { after, afterEach, describe, it } from "node:test";
+import { generateKeyPairSync } from "node:crypto";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { generateKeyPair, SignJWT, jwtVerify } from "jose";
 
 import { fileBucketName } from "../src/config/storage.js";
@@ -13,8 +14,13 @@ import {
   resetCallRecordStorageForTesting,
   setCallRecordStorageForTesting,
 } from "../src/call-record/call-record.service.js";
-import type { CallRecordStorage, CallRecordingObject } from "../src/call-record/call-record-storage.js";
 import {
+  GoogleCloudCallRecordStorage,
+  type CallRecordStorage,
+  type CallRecordingObject,
+} from "../src/call-record/call-record-storage.js";
+import {
+  addCalendarDays,
   callRecordTimeZone,
   callRecordUtcOffsetMilliseconds,
   formatCalendarDate,
@@ -22,6 +28,7 @@ import {
   getStartOfCalendarDateAtUtcOffset,
   type CalendarDate,
 } from "../src/call-record/call-record-sync.js";
+import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 import {
   api,
   registerAndAuthenticate,
@@ -57,6 +64,7 @@ const createImportedObject = ({
       callRecordUtcOffsetMilliseconds,
     ).getTime() + 60_000,
   ),
+  recordedAt = null,
 }: {
   date: CalendarDate;
   callId: string;
@@ -65,9 +73,11 @@ const createImportedObject = ({
   receiverNumber?: string;
   extension?: string;
   timeCreated?: Date | null;
+  recordedAt?: string | null;
 }): CallRecordingObject & { path: string } => ({
   path: `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
   timeCreated,
+  recordedAt,
 });
 
 const prefixFor = (date: CalendarDate, direction: "incoming" | "outgoing" = "incoming") =>
@@ -130,6 +140,7 @@ const sendStorageFinalizedEvent = (
       bucket: fileBucketName,
       name: object.path,
       timeCreated: object.timeCreated?.toISOString(),
+      ...(object.recordedAt === null ? {} : { metadata: { recordedAt: object.recordedAt } }),
     });
 
 const serializeCapturedLogs = (logs: unknown[][]): string =>
@@ -620,6 +631,7 @@ describe("call record routes", () => {
           callRecordUtcOffsetMilliseconds,
         ).getTime() + 120_000,
       ),
+      recordedAt: null,
     };
     setStorageObjects([valid, malformed, missingMetadata, missingName]);
 
@@ -863,5 +875,200 @@ describe("call record routes", () => {
     assert.equal(listResponse.body.callRecords[0].gcsPath, file.gcsPath);
     assert.equal(getResponse.status, 200);
     assert.equal(getResponse.body.callRecord.gcsPath, file.gcsPath);
+  });
+});
+
+describe("the time of a call", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  let google: FakeGoogleStorage;
+
+  before(async () => {
+    google = await startFakeGoogleStorage(0);
+  });
+
+  after(() => google.close());
+
+  beforeEach(() => {
+    google.reset();
+    setCallRecordStorageForTesting(
+      new GoogleCloudCallRecordStorage(connectToFakeGoogleStorage(google, privateKey)),
+    );
+  });
+
+  afterEach(resetCallRecordStorageForTesting);
+
+  const atIndiaTime = (date: CalendarDate, time: string): Date =>
+    new Date(`${formatCalendarDate(date)}T${time}:00+05:30`);
+
+  const importByEvent = async (object: CallRecordingObject & { path: string }) => {
+    const signIdentityToken = await configureEventarcTestIdentity();
+    const response = await sendStorageFinalizedEvent(await signIdentityToken(), object);
+
+    assert.equal(response.status, 204);
+  };
+
+  const syncFrom = async (fromDate: CalendarDate, object: CallRecordingObject & { path: string }) => {
+    google.addObject(fileBucketName, object.path, {
+      timeCreated: object.timeCreated!.toISOString(),
+      metadata: object.recordedAt === null ? {} : { recordedAt: object.recordedAt },
+    });
+    const accessToken = await registerAndAuthenticate();
+    const response = await api
+      .post("/call-records/sync")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ fromDate: formatCalendarDate(fromDate) });
+
+    assert.equal(response.status, 200);
+    return response.body;
+  };
+
+  const getYesterday = () => addCalendarDays(getCalendarDateInTimeZone(callRecordTimeZone), -1);
+
+  const waysIn = [
+    {
+      name: "the storage event",
+      getCallDate: (): CalendarDate => ({ year: 2026, month: 12, day: 29 }),
+      importRecording: importByEvent,
+    },
+    {
+      name: "/sync",
+      // /sync lists only up to today and refuses a fromDate more than a year ago.
+      getCallDate: getYesterday,
+      importRecording: async (object: CallRecordingObject & { path: string }) => {
+        const { scanned } = await syncFrom(getYesterday(), object);
+        assert.equal(scanned, 1);
+      },
+    },
+  ];
+
+  for (const { name, getCallDate, importRecording } of waysIn) {
+    describe(`through ${name}`, () => {
+      const importAndRead = async (object: CallRecordingObject & { path: string }) => {
+        const warnings: unknown[][] = [];
+        const originalWarn = console.warn;
+        console.warn = (...values: unknown[]) => {
+          warnings.push(values);
+        };
+
+        try {
+          await importRecording(object);
+        } finally {
+          console.warn = originalWarn;
+        }
+
+        const [callRecord, ...otherCallRecords] = await prisma.callRecord.findMany({
+          include: { customerInteraction: true },
+        });
+        assert.equal(otherCallRecords.length, 0);
+
+        return {
+          callTime: callRecord?.occurredAt.toISOString() ?? null,
+          interactionTime: callRecord?.customerInteraction?.occurredAt.toISOString() ?? null,
+          skipReasons: warnings.map(([, details]) => JSON.parse(String(details)).reasonCode),
+        };
+      };
+
+      it("comes from the label of a recording that was stored the next morning", async () => {
+        const callDate = getCallDate();
+        const calledAt = atIndiaTime(callDate, "23:50").toISOString();
+
+        assert.deepEqual(
+          await importAndRead(
+            createImportedObject({
+              date: callDate,
+              callId: "late-call",
+              timeCreated: atIndiaTime(addCalendarDays(callDate, 1), "08:00"),
+              recordedAt: calledAt,
+            }),
+          ),
+          { callTime: calledAt, interactionTime: calledAt, skipReasons: [] },
+        );
+      });
+
+      it("must be on the day of the folder", async () => {
+        const callDate = getCallDate();
+        const storedOn = addCalendarDays(callDate, 1);
+
+        assert.deepEqual(
+          await importAndRead(
+            createImportedObject({
+              date: storedOn,
+              callId: "wrong-folder",
+              timeCreated: atIndiaTime(storedOn, "08:00"),
+              recordedAt: atIndiaTime(callDate, "23:50").toISOString(),
+            }),
+          ),
+          { callTime: null, interactionTime: null, skipReasons: ["date_mismatch"] },
+        );
+      });
+
+      it("is the storage time of a recording without the label", async () => {
+        const storedOn = addCalendarDays(getCallDate(), 1);
+        const storedAt = atIndiaTime(storedOn, "08:00");
+
+        assert.deepEqual(
+          await importAndRead(createImportedObject({ date: storedOn, callId: "no-label", timeCreated: storedAt })),
+          { callTime: storedAt.toISOString(), interactionTime: storedAt.toISOString(), skipReasons: [] },
+        );
+      });
+
+      it("must be on the day of the folder without the label too", async () => {
+        const callDate = getCallDate();
+
+        assert.deepEqual(
+          await importAndRead(
+            createImportedObject({
+              date: callDate,
+              callId: "no-label-wrong-folder",
+              timeCreated: atIndiaTime(addCalendarDays(callDate, 1), "08:00"),
+            }),
+          ),
+          { callTime: null, interactionTime: null, skipReasons: ["date_mismatch"] },
+        );
+      });
+
+      for (const recordedAt of [
+        "yesterday evening",
+        "",
+        "2026-12-29",
+        "2026-12-29T23:50:00",
+        "2026-02-30T23:50:00Z",
+        "2026-12-29T25:50:00Z",
+      ]) {
+        it(`isn't guessed when the label is "${recordedAt}"`, async () => {
+          const storedOn = addCalendarDays(getCallDate(), 1);
+
+          assert.deepEqual(
+            await importAndRead(
+              createImportedObject({
+                date: storedOn,
+                callId: "unreadable-label",
+                timeCreated: atIndiaTime(storedOn, "08:00"),
+                recordedAt,
+              }),
+            ),
+            { callTime: null, interactionTime: null, skipReasons: ["invalid_recorded_at"] },
+          );
+        });
+      }
+    });
+  }
+
+  it("is what /sync compares with fromDate", async () => {
+    const yesterday = getYesterday();
+    const dayBefore = addCalendarDays(yesterday, -1);
+
+    assert.deepEqual(
+      await syncFrom(
+        yesterday,
+        createImportedObject({
+          date: yesterday,
+          callId: "before-from-date",
+          timeCreated: atIndiaTime(addCalendarDays(yesterday, 1), "08:00"),
+          recordedAt: atIndiaTime(dayBefore, "23:50").toISOString(),
+        }),
+      ),
+      { scanned: 0, created: 0, alreadyImported: 0, skipped: 0 },
+    );
   });
 });

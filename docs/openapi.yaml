@@ -1451,7 +1451,7 @@ paths:
       tags: [Call Records]
       operationId: syncCallRecords
       summary: Import call recordings from Firebase Storage
-      description: Synchronously scans the configured Firebase Storage bucket's incoming and outgoing recording folders from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only. Each newly imported recording atomically creates its file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder, and its call record. Per-object persistence failures are logged and counted as skipped; the response returns aggregate import counts.
+      description: Synchronously scans the configured Firebase Storage bucket's incoming and outgoing recording folders from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only. Each newly imported recording atomically creates its file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder, and its call record. `occurredAt` is the time in the recording's `recordedAt` label, or the time it was stored if it has no such label; a recording whose label can't be read is skipped. `fromDate` is compared with this time. Per-object persistence failures are logged and counted as skipped; the response returns aggregate import counts.
       security:
         - bearerAuth: []
       requestBody:

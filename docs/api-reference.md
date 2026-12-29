@@ -1861,7 +1861,7 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 
 ### POST /call-records/sync
 
-Synchronously imports Firebase call-recording metadata from the configured bucket's incoming and outgoing recording folders. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder with the same `occurredAt`, and the call record. `fromDate` is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
+Synchronously imports Firebase call-recording metadata from the configured bucket's incoming and outgoing recording folders. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder with the same `occurredAt`, and the call record. `occurredAt` is the time in the recording's `recordedAt` label, or the time it was stored if it has no such label; a recording whose label can't be read is skipped. `fromDate` is compared with this time. It is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
 
 - Auth: bearer access token required
 - Request body:

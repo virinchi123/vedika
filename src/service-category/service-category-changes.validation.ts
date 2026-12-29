@@ -1,25 +1,9 @@
 import { HttpError } from "../auth/http-error.js";
-import { ensureBoolean, ensureObject, parseId, parseList } from "../lib/crud-validation.js";
+import { assertNoRepeats, ensureBoolean, ensureObject, parseChanges, parseId } from "../lib/crud-validation.js";
 import type { ServiceCategoryChanges } from "./service-category-changes.service.js";
 import { parseServiceCategoryId, parseServiceCategoryName } from "./service-category.validation.js";
 
 type CategoryUpdate = ServiceCategoryChanges["update"][number];
-
-const maxChanges = 100;
-
-const parseChanges: typeof parseList = (value, fieldName, parseItem) => {
-  if (Array.isArray(value) && value.length > maxChanges) {
-    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
-  }
-
-  return parseList(value, fieldName, parseItem);
-};
-
-const assertNoRepeats = (changes: { id: string }[], label: string): void => {
-  if (new Set(changes.map(({ id }) => id)).size < changes.length) {
-    throw new HttpError(400, `Each ${label} can be changed only once.`);
-  }
-};
 
 const parseEnabled = (enabled: unknown): { enabled?: boolean } =>
   enabled === undefined ? {} : { enabled: ensureBoolean(enabled, "enabled") };
@@ -63,7 +47,7 @@ const parseUpdate = (value: unknown, itemName: string): CategoryUpdate => {
     throw new HttpError(400, "At least one of name, enabled, addGrades or updateGrades must be provided.");
   }
 
-  assertNoRepeats(updateGrades, "service grade");
+  assertNoRepeats(updateGrades.map((grade) => grade.id), "service grade");
 
   return {
     id: parseServiceCategoryId(id),
@@ -83,7 +67,7 @@ export const parseServiceCategoryChanges = (value: unknown): ServiceCategoryChan
     throw new HttpError(400, "At least one change must be provided.");
   }
 
-  assertNoRepeats(update, "service category");
+  assertNoRepeats(update.map(({ id }) => id), "service category");
 
   return { add, update };
 };

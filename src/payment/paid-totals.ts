@@ -1,5 +1,6 @@
 import { HttpError } from "../auth/http-error.js";
 import { Prisma } from "../generated/prisma/client.js";
+import { largestAmount } from "../lib/money.js";
 
 export type PaidTotals = {
   customerPaidAmount: Prisma.Decimal | null;
@@ -12,9 +13,6 @@ export const totalFields = {
 } as const;
 
 export type PaidTotalKind = keyof typeof totalFields;
-
-// The most that the amount columns can hold.
-export const largestAmount = new Prisma.Decimal("99999999.99");
 
 export const assertAmountFits = (amount: Prisma.Decimal): void => {
   if (amount.greaterThan(largestAmount)) {

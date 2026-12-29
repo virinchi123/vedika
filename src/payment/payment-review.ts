@@ -8,15 +8,14 @@ import {
 } from "../call-record/call-record-sync.js";
 import { Prisma } from "../generated/prisma/client.js";
 import type { PaymentKind, PaymentMode } from "../generated/prisma/enums.js";
+import { decimalPattern, largestAmount } from "../lib/money.js";
 import { prisma } from "../lib/prisma.js";
 import {
-  largestAmount,
   lockServicesPaidTotals,
   setPaidTotal,
   totalFields,
   type PaidTotalKind,
 } from "./paid-totals.js";
-import { decimalPattern } from "./payment.validation.js";
 
 type ReviewedPayment = {
   id: string;

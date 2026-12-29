@@ -24,6 +24,7 @@ import { createCrudRouter } from "../src/lib/crud-router.js";
 import { prisma } from "../src/lib/prisma.js";
 import { roleAssignmentRouter } from "../src/role-assignment/role-assignment.router.js";
 import { serviceCategoryRouter } from "../src/service-category/service-category.router.js";
+import { serviceGradeRouter } from "../src/service-grade/service-grade.router.js";
 import { userRouter } from "../src/user/user.router.js";
 import {
   api,
@@ -353,6 +354,11 @@ describe("business routes", () => {
         continue;
       }
 
+      if ((layer.handle as unknown) === serviceGradeRouter) {
+        otherRoutes.push(...listRoutes(serviceGradeRouter.stack as unknown as RouterLayer[], "/service-grades"));
+        continue;
+      }
+
       if ((layer.handle as unknown) === roleAssignmentRouter) {
         otherRoutes.push(...listRoutes(roleAssignmentRouter.stack as unknown as RouterLayer[], "/role-assignments"));
         continue;
@@ -376,7 +382,8 @@ describe("business routes", () => {
     // The request id, the JSON body parser and the error handler, as name/number of parameters.
     assert.deepEqual(pathlessHandlers, ["<anonymous>/3", "jsonParser/3", "<anonymous>/4"]);
 
-    // None of these gives access to business data. Apart from /health, each has its own tests.
+    // buildRequests has none of these. Service categories and grades are business data that a Manager can read but not
+    // change, and the others give no access to business data. Apart from /health, each has its own tests.
     assert.deepEqual(
       otherRoutes.sort(),
       [
@@ -392,6 +399,9 @@ describe("business routes", () => {
         "GET /service-categories",
         "POST /service-categories",
         "PUT /service-categories/:id",
+        "PATCH /service-categories",
+        "GET /service-grades",
+        "POST /service-grades",
         "GET /role-assignments",
         "POST /role-assignments/staff",
         "DELETE /role-assignments/staff/:role/:userId",

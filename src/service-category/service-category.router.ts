@@ -1,4 +1,7 @@
+import { asyncHandler } from "../lib/async-handler.js";
 import { createCrudRouter } from "../lib/crud-router.js";
+import { saveServiceCategoryChanges } from "./service-category-changes.service.js";
+import { parseServiceCategoryChanges } from "./service-category-changes.validation.js";
 import {
   createServiceCategory,
   listServiceCategories,
@@ -13,7 +16,7 @@ import {
 
 // Without a delete: categories are disabled instead, so vendors keep theirs.
 export const serviceCategoryRouter = createCrudRouter({
-  permissions: { read: "users.manage", write: "users.manage" },
+  permissions: { read: "business.read", write: "users.manage" },
   list: {
     responseKey: "serviceCategories",
     parseInput: parseListServiceCategoriesInput,
@@ -31,3 +34,14 @@ export const serviceCategoryRouter = createCrudRouter({
     handler: updateServiceCategory,
   },
 });
+
+serviceCategoryRouter.patch(
+  "/",
+  asyncHandler(async (request, response) => {
+    const serviceCategories = await saveServiceCategoryChanges(parseServiceCategoryChanges(request.body));
+
+    response.status(200).json({
+      serviceCategories,
+    });
+  }),
+);

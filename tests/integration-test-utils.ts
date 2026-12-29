@@ -199,6 +199,8 @@ export const resetDatabase = async () => {
   await prisma.session.deleteMany();
   await prisma.vendorAssignment.deleteMany();
   await prisma.userAuditEvent.deleteMany();
+  await prisma.serviceCategoryGrade.deleteMany();
+  await prisma.serviceGrade.deleteMany();
   await prisma.serviceCategory.deleteMany();
   await prisma.user.deleteMany();
 };

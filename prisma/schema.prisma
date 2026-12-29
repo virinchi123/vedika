@@ -85,12 +85,36 @@ model UserRole {
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.
 model ServiceCategory {
-  id                String             @id @default(uuid())
+  id                String                 @id @default(uuid())
   name              String
-  enabled           Boolean            @default(true)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  enabled           Boolean                @default(true)
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
   vendorAssignments VendorAssignment[]
+  grades            ServiceCategoryGrade[]
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
+model ServiceGrade {
+  id         String                 @id @default(uuid())
+  name       String
+  createdAt  DateTime               @default(now())
+  updatedAt  DateTime               @updatedAt
+  categories ServiceCategoryGrade[]
+}
+
+model ServiceCategoryGrade {
+  id                String          @id @default(uuid())
+  serviceCategoryId String
+  serviceGradeId    String
+  enabled           Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  serviceCategory   ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+  serviceGrade      ServiceGrade    @relation(fields: [serviceGradeId], references: [id], onDelete: Restrict)
+
+  @@unique([serviceCategoryId, serviceGradeId])
+  @@index([serviceGradeId])
 }
 
 model VendorAssignment {

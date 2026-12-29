@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `60` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `42` protected business routes.
+Vedika exposes `63` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, and `42` protected business routes.
 
 ## Shared Conventions
 
@@ -18,7 +18,8 @@ Vedika exposes `60` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
-  - Every `/users`, `/service-categories` and `/role-assignments` endpoint needs Admin.
+  - Every `/users` and `/role-assignments` endpoint needs Admin.
+  - On `/service-categories` and `/service-grades`, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
 - On every endpoint, a request body that can't be read is rejected before authentication and any other check:
@@ -375,7 +376,9 @@ Permanently deletes a user with their sessions, roles and vendor assignments. Th
 
 ## Service Categories
 
-Only an Admin can use these endpoints. Every vendor assignment has a service category. Categories can't be deleted, only disabled.
+An Admin, a Manager and a Viewer can read the categories, and only an Admin can change them. Every vendor assignment has a service category. Categories can't be deleted, only disabled.
+
+`grades` holds the links between a category and its [service grades](#service-grades), oldest link first. The `id` of an item is the link's id, and `enabled` is the grade's switch in this category only. A link can't be deleted, only disabled or given another grade.
 
 ### GET /service-categories
 
@@ -395,7 +398,17 @@ Lists enabled and disabled service categories, newest first, using cursor pagina
       "name": "Lighting",
       "enabled": true,
       "createdAt": "2026-04-12T10:00:00.000Z",
-      "updatedAt": "2026-04-12T10:00:00.000Z"
+      "updatedAt": "2026-04-12T10:00:00.000Z",
+      "grades": [
+        {
+          "id": "uuid",
+          "enabled": true,
+          "serviceGrade": {
+            "id": "uuid",
+            "name": "A"
+          }
+        }
+      ]
     }
   ],
   "pageInfo": {
@@ -409,11 +422,11 @@ Lists enabled and disabled service categories, newest first, using cursor pagina
 - Common errors:
   - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
-  - `403` the user isn't an Admin
+  - `403` the user's roles don't allow this action
 
 ### POST /service-categories
 
-Creates an enabled service category.
+Creates an enabled service category without grades.
 
 - Auth: bearer access token required
 - Request body:
@@ -433,7 +446,8 @@ Creates an enabled service category.
     "name": "Lighting",
     "enabled": true,
     "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:00:00.000Z"
+    "updatedAt": "2026-04-12T10:00:00.000Z",
+    "grades": []
   }
 }
 ```
@@ -448,7 +462,7 @@ Creates an enabled service category.
 
 ### PUT /service-categories/{id}
 
-Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required. A field that is left out keeps its value, so two requests that change different fields both take effect. The category keeps its id and its vendor assignments.
+Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required. A field that is left out keeps its value, so two requests that change different fields both take effect. The category keeps its id, its grades and its vendor assignments.
 
 - Auth: bearer access token required
 - Path params:
@@ -471,7 +485,8 @@ Renames, enables or disables a service category. Send `name`, `enabled` or both;
     "name": "Stage lighting",
     "enabled": false,
     "createdAt": "2026-04-12T10:00:00.000Z",
-    "updatedAt": "2026-04-12T10:05:00.000Z"
+    "updatedAt": "2026-04-12T10:05:00.000Z",
+    "grades": []
   }
 }
 ```
@@ -485,6 +500,159 @@ Renames, enables or disables a service category. Send `name`, `enabled` or both;
   - `403` the user isn't an Admin
   - `404` with `Service category not found.`
   - `409` with `A service category with this name already exists.` Changing only the capitals of its own name is allowed.
+
+### PATCH /service-categories
+
+Adds, renames, enables and disables service categories, and adds, changes, enables and disables their grades. Every change in the request is saved, or none is.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "add": [
+    {
+      "name": "Stage",
+      "enabled": true,
+      "grades": [
+        {
+          "serviceGradeId": "uuid",
+          "enabled": true
+        }
+      ]
+    }
+  ],
+  "update": [
+    {
+      "id": "uuid",
+      "name": "Stage lighting",
+      "enabled": false,
+      "addGrades": [
+        {
+          "serviceGradeId": "uuid",
+          "enabled": true
+        }
+      ],
+      "updateGrades": [
+        {
+          "id": "uuid",
+          "serviceGradeId": "uuid",
+          "enabled": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `add` and `update` may each be empty or left out, but one of them needs an item. Each list in the request holds at most 100 items.
+- In `add`, `grades` and `addGrades`, `enabled` is optional and defaults to `true`. `grades` is optional too.
+- An item in `update` needs `name`, `enabled`, or an item in `addGrades` or `updateGrades`. A field that is left out keeps its value.
+- The `id` of an item in `updateGrades` is the link's id, from the category's `grades`. Send `serviceGradeId`, `enabled` or both. The link keeps its id and its place, and the grade stays as it is in other categories.
+- Names and grades are checked against the result of the whole request, so two categories can swap names, and two links of a category can swap grades.
+- Success `200`: every service category, without pagination, in the same shape as `GET /service-categories`, newest first. The first category in `add` becomes the newest. Added grades follow the ones that are there, in the order in which they were sent.
+
+```json
+{
+  "serviceCategories": [
+    {
+      "id": "uuid",
+      "name": "Stage",
+      "enabled": true,
+      "createdAt": "2026-04-12T10:05:00.000Z",
+      "updatedAt": "2026-04-12T10:05:00.000Z",
+      "grades": [
+        {
+          "id": "uuid",
+          "enabled": true,
+          "serviceGrade": {
+            "id": "uuid",
+            "name": "A"
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Common errors:
+  - `400` with `At least one change must be provided.` or `At most 100 changes can be saved at once.`
+  - `400` with a message such as `add must be an array.`, `update[0] must be an object.` or `update[0].addGrades[0] must be an object.`
+  - `400` invalid `name`, with the same messages as `POST /service-categories`
+  - `400` with `enabled must be a boolean.`
+  - `400` with `At least one of name, enabled, addGrades or updateGrades must be provided.`
+  - `400` with `At least one of serviceGradeId or enabled must be provided.` for an item in `updateGrades`
+  - `400` with `Each service category can be changed only once.` or `Each service grade can be changed only once.`
+  - `400` with a message naming `serviceCategoryId`, `serviceCategoryGradeId` (the `id` in `updateGrades`) or `serviceGradeId` when that id is missing, blank or contains control characters
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `404` with `Service category not found.`
+  - `404` with `Service grade not found.` when a grade or a link doesn't exist, or the link belongs to another category
+  - `409` with `A service category with this name already exists.`
+  - `409` with `This service grade is already in this service category.` Disabled grades count too.
+
+## Service Grades
+
+A service grade can be used in many service categories. An Admin, a Manager and a Viewer can read the grades, and only an Admin can add one. Grades can't be renamed or deleted. They are enabled and disabled in each category, with `PATCH /service-categories`.
+
+### GET /service-grades
+
+Lists every service grade by name, ignoring capitals and without pagination.
+
+- Auth: bearer access token required
+- Success `200`:
+
+```json
+{
+  "serviceGrades": [
+    {
+      "id": "uuid",
+      "name": "A",
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "updatedAt": "2026-04-12T10:00:00.000Z"
+    }
+  ]
+}
+```
+
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+
+### POST /service-grades
+
+Creates a service grade. No category has it until it is added there.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "name": "A"
+}
+```
+
+- Success `201`:
+
+```json
+{
+  "serviceGrade": {
+    "id": "uuid",
+    "name": "A",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:00:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `Service grade name must be a string.`
+  - `400` with `Service grade name is required.` or `Service grade name must be 80 characters or fewer.`
+  - `400` with `Service grade name must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user isn't an Admin
+  - `409` with `A service grade with this name already exists.` Names that differ only in capitals, in how an accent is encoded, or in zero-width spaces count as the same.
 
 ## Role Assignments
 

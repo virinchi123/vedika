@@ -12,8 +12,8 @@ info:
     keeps the event status when `eventStatusId` is omitted, and `PUT /payments/{id}` keeps an omitted `amount`.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
-    read them. Everyone else gets 403. Only Admins can use the /users, /service-categories
-    and /role-assignments routes.
+    read them. Everyone else gets 403. Only Admins can use the /users and /role-assignments routes, and only they can
+    change service categories and service grades.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -22,6 +22,7 @@ tags:
   - name: Auth
   - name: Users
   - name: Service Categories
+  - name: Service Grades
   - name: Role Assignments
   - name: Event Statuses
   - name: Event Base Types
@@ -308,8 +309,8 @@ paths:
       operationId: listServiceCategories
       summary: List service categories
       description: |
-        Returns enabled and disabled service categories in descending created-at order using cursor pagination. Only an
-        Admin can use it.
+        Returns enabled and disabled service categories, with their grades, in descending created-at order using cursor
+        pagination.
       security:
         - bearerAuth: []
       parameters:
@@ -332,7 +333,7 @@ paths:
       tags: [Service Categories]
       operationId: createServiceCategory
       summary: Create service category
-      description: Creates an enabled service category. Only an Admin can use it.
+      description: Creates an enabled service category without grades. Only an Admin can use it.
       security:
         - bearerAuth: []
       requestBody:
@@ -360,6 +361,67 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Service Categories]
+      operationId: saveServiceCategoryChanges
+      summary: Save service category changes
+      description: |
+        Adds, renames, enables and disables service categories, and adds, changes, enables and disables their grades.
+        Every change in the request is saved, or none is. Only an Admin can use it.
+
+        Names and grades are checked against the result of the whole request, so two categories can swap names, and two
+        links of a category can swap grades.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceCategoryChangesRequest'
+      responses:
+        '200':
+          description: Every service category, after the changes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCategoriesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          description: A category, link or grade doesn't exist, or a link belongs to another category
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unknownCategory:
+                  value:
+                    error: Service category not found.
+                unknownGrade:
+                  value:
+                    error: Service grade not found.
+        '409':
+          description: A name is already used, or a category would have a grade twice
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                nameTaken:
+                  value:
+                    error: A service category with this name already exists.
+                gradeTaken:
+                  value:
+                    error: This service grade is already in this service category.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /service-categories/{id}:
     put:
@@ -368,7 +430,8 @@ paths:
       summary: Update service category
       description: |
         Renames, enables or disables a service category. Send `name`, `enabled` or both; at least one is required.
-        A field that is left out keeps its value. The category keeps its id and its vendor assignments. Only an Admin can use it.
+        A field that is left out keeps its value. The category keeps its id, its grades and its vendor assignments. Only an
+        Admin can use it.
       security:
         - bearerAuth: []
       parameters:
@@ -396,6 +459,64 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /service-grades:
+    get:
+      tags: [Service Grades]
+      operationId: listServiceGrades
+      summary: List service grades
+      description: Returns every service grade by name, ignoring capitals and without pagination.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every service grade
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceGradesEnvelope'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Service Grades]
+      operationId: createServiceGrade
+      summary: Create service grade
+      description: Creates a service grade, which no category has yet. Only an Admin can use it.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceGradeCreateRequest'
+      responses:
+        '201':
+          description: Service grade created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceGradeEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The name is already used by another service grade
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: A service grade with this name already exists.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2411,7 +2532,7 @@ components:
 
     ServiceCategory:
       type: object
-      required: [id, name, enabled, createdAt, updatedAt]
+      required: [id, name, enabled, createdAt, updatedAt, grades]
       properties:
         id:
           type: string
@@ -2425,6 +2546,31 @@ components:
         updatedAt:
           type: string
           format: date-time
+        grades:
+          type: array
+          description: Oldest link first.
+          items:
+            $ref: '#/components/schemas/ServiceCategoryGrade'
+
+    ServiceCategoryGrade:
+      type: object
+      description: The link between a service category and one of its grades.
+      required: [id, enabled, serviceGrade]
+      properties:
+        id:
+          type: string
+          description: The id of the link, not of the grade.
+        enabled:
+          type: boolean
+          description: The grade's switch in this category only.
+        serviceGrade:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
 
     ServiceCategoryEnvelope:
       type: object
@@ -2466,6 +2612,130 @@ components:
           description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
         enabled:
           type: boolean
+
+    ServiceCategoryChangesRequest:
+      type: object
+      description: Needs at least one item in `add` or `update`. Either list can be left out.
+      properties:
+        add:
+          type: array
+          description: The new categories, newest first.
+          maxItems: 100
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+                minLength: 1
+                maxLength: 80
+                description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
+              enabled:
+                type: boolean
+                default: true
+              grades:
+                $ref: '#/components/schemas/NewServiceCategoryGrades'
+        update:
+          type: array
+          description: Each item needs `name`, `enabled`, or an item in `addGrades` or `updateGrades`. A field that is left out keeps its value. An id can appear only once.
+          maxItems: 100
+          items:
+            type: object
+            required: [id]
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+                minLength: 1
+                maxLength: 80
+                description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
+              enabled:
+                type: boolean
+              addGrades:
+                $ref: '#/components/schemas/NewServiceCategoryGrades'
+              updateGrades:
+                type: array
+                description: Each item needs `serviceGradeId`, `enabled` or both. A field that is left out keeps its value. An id can appear only once.
+                maxItems: 100
+                items:
+                  type: object
+                  required: [id]
+                  properties:
+                    id:
+                      type: string
+                      description: The id of the link, which has to belong to this category.
+                    serviceGradeId:
+                      type: string
+                    enabled:
+                      type: boolean
+
+    NewServiceCategoryGrades:
+      type: array
+      description: The new grades of a category, in the order in which they are listed. A category can have a grade only once.
+      maxItems: 100
+      items:
+        type: object
+        required: [serviceGradeId]
+        properties:
+          serviceGradeId:
+            type: string
+          enabled:
+            type: boolean
+            default: true
+
+    ServiceCategoriesEnvelope:
+      type: object
+      required: [serviceCategories]
+      properties:
+        serviceCategories:
+          type: array
+          description: Newest first.
+          items:
+            $ref: '#/components/schemas/ServiceCategory'
+
+    ServiceGrade:
+      type: object
+      required: [id, name, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Unique, ignoring capitals.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ServiceGradeEnvelope:
+      type: object
+      required: [serviceGrade]
+      properties:
+        serviceGrade:
+          $ref: '#/components/schemas/ServiceGrade'
+
+    ServiceGradesEnvelope:
+      type: object
+      required: [serviceGrades]
+      properties:
+        serviceGrades:
+          type: array
+          description: By name, ignoring capitals.
+          items:
+            $ref: '#/components/schemas/ServiceGrade'
+
+    ServiceGradeCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
 
     UserSummary:
       type: object

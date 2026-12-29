@@ -15,7 +15,12 @@ type UniqueConstraintMessages = Readonly<Record<string, string>>;
 
 type CrudModelDelegate<TPayload, TSelect, TResponse, TUpdatePayload> = {
   create(args: { data: TPayload; select: TSelect }): Promise<TResponse>;
-  findMany(args: unknown): Promise<TResponse[]>;
+  findMany(args: {
+    where: ReturnType<typeof buildCreatedAtDescCursorWhere>;
+    orderBy: ReturnType<typeof buildCreatedAtDescCursorOrderBy>;
+    take: number;
+    select: TSelect;
+  }): Promise<TResponse[]>;
   update(args: { where: { id: string }; data: TUpdatePayload; select: TSelect }): Promise<TResponse>;
   delete(args: { where: { id: string } }): Promise<unknown>;
 };

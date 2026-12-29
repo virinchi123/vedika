@@ -7,12 +7,16 @@ import { createCreatedAtCrudService } from "../lib/crud-service.js";
 import { prisma } from "../lib/prisma.js";
 import { lockUserAdministration } from "../user/user-admin-lock.js";
 
-const serviceCategorySelect = {
+export const serviceCategorySelect = {
   id: true,
   name: true,
   enabled: true,
   createdAt: true,
   updatedAt: true,
+  grades: {
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, enabled: true, serviceGrade: { select: { id: true, name: true } } },
+  },
 } satisfies ServiceCategorySelect;
 
 export type ServiceCategoryPayload = {
@@ -28,7 +32,7 @@ export type ServiceCategoryResponse = ServiceCategoryGetPayload<{
 }>;
 
 // The unique index is on lower(name). Prisma's adapter cuts that at its first closing bracket.
-const serviceCategoryConflictMessages = {
+export const serviceCategoryConflictMessages = {
   "lower(name": "A service category with this name already exists.",
 } as const;
 

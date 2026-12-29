@@ -1440,8 +1440,8 @@ paths:
       description: |
         Updates one or more editable financial fields on a service.
 
-        Only `contractedAmount`, `customerPaidAmount`, `grossCommission`, `deduction`, and
-        `commissionPaidAmount` are accepted. Omitted fields are left unchanged.
+        Only `contractedAmount`, `grossCommission`, and `deduction` are accepted. Omitted fields are left unchanged.
+        `customerPaidAmount` and `commissionPaidAmount` can't be sent: the server changes them when a payment is saved.
       security:
         - bearerAuth: []
       parameters:
@@ -3175,22 +3175,12 @@ components:
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
           description: Non-negative decimal string with up to 2 fractional digits, or null.
-        customerPaidAmount:
-          type: string
-          nullable: true
-          pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
         grossCommission:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
           description: Non-negative decimal string with up to 2 fractional digits, or null.
         deduction:
-          type: string
-          nullable: true
-          pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
-        commissionPaidAmount:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'

@@ -40,10 +40,8 @@ export type ServiceResponse = Omit<
 
 export type ServiceUpdatePayload = {
   contractedAmount?: Prisma.Decimal | null;
-  customerPaidAmount?: Prisma.Decimal | null;
   grossCommission?: Prisma.Decimal | null;
   deduction?: Prisma.Decimal | null;
-  commissionPaidAmount?: Prisma.Decimal | null;
 };
 
 type ServiceAmountKey = keyof ServiceUpdatePayload;
@@ -110,25 +108,17 @@ export const updateService = async (
   const contractedAmount = data.contractedAmount === undefined
     ? existingService.contractedAmount
     : data.contractedAmount;
-  const customerPaidAmount = data.customerPaidAmount === undefined
-    ? existingService.customerPaidAmount
-    : data.customerPaidAmount;
   const grossCommission = data.grossCommission === undefined
     ? existingService.grossCommission
     : data.grossCommission;
   const deduction = data.deduction === undefined
     ? existingService.deduction
     : data.deduction;
-  const commissionPaidAmount = data.commissionPaidAmount === undefined
-    ? existingService.commissionPaidAmount
-    : data.commissionPaidAmount;
 
   validateServiceAmounts({
     contractedAmount,
-    customerPaidAmount,
     grossCommission,
     deduction,
-    commissionPaidAmount,
   });
 
   try {

@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { Response } from "supertest";
+
 import { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
 } from "./integration-test-utils.js";
 
 const serviceTableExists = await (async () => {
@@ -105,6 +108,9 @@ const assertServiceAmounts = (
   assert.equal(service.commissionPaidAmount, expected.commissionPaidAmount);
 };
 
+const onlyEditableAmountsMessage =
+  "Only contractedAmount, grossCommission, and deduction can be updated. The server works out what was paid.";
+
 setupIntegrationTestLifecycle();
 
 describe("service api routes", { skip: !serviceTableExists }, () => {
@@ -165,17 +171,6 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
       },
     },
     {
-      fieldName: "customerPaidAmount",
-      value: "11750.10",
-      expected: {
-        contractedAmount: "12000.00",
-        customerPaidAmount: "11750.10",
-        grossCommission: "1200.00",
-        deduction: "50.00",
-        commissionPaidAmount: "1150.00",
-      },
-    },
-    {
       fieldName: "grossCommission",
       value: "1100.10",
       expected: {
@@ -195,17 +190,6 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
         grossCommission: "1200.00",
         deduction: "75.25",
         commissionPaidAmount: "1150.00",
-      },
-    },
-    {
-      fieldName: "commissionPaidAmount",
-      value: "1124.75",
-      expected: {
-        contractedAmount: "12000.00",
-        customerPaidAmount: "11800.00",
-        grossCommission: "1200.00",
-        deduction: "50.00",
-        commissionPaidAmount: "1124.75",
       },
     },
   ] as const) {
@@ -235,7 +219,6 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
       .send({
         contractedAmount: "14000.00",
         grossCommission: "1000.50",
-        commissionPaidAmount: "960.25",
       });
 
     assert.equal(response.status, 200);
@@ -244,7 +227,7 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
       customerPaidAmount: "11800.00",
       grossCommission: "1000.50",
       deduction: "50.00",
-      commissionPaidAmount: "960.25",
+      commissionPaidAmount: "1150.00",
     });
   });
 
@@ -273,18 +256,16 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
         contractedAmount: null,
-        customerPaidAmount: null,
         deduction: null,
-        commissionPaidAmount: null,
       });
 
     assert.equal(secondResponse.status, 200);
     assertServiceAmounts(secondResponse.body.service, {
       contractedAmount: null,
-      customerPaidAmount: null,
+      customerPaidAmount: "11800.00",
       grossCommission: null,
       deduction: null,
-      commissionPaidAmount: null,
+      commissionPaidAmount: "1150.00",
     });
   });
 
@@ -315,6 +296,57 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
     });
   });
 
+  for (const fieldName of ["customerPaidAmount", "commissionPaidAmount"] as const) {
+    for (const [description, body] of [
+      ["alone", { [fieldName]: "100.00" }],
+      ["as null", { [fieldName]: null }],
+      ["together with contractedAmount", { contractedAmount: "13000.00", [fieldName]: "100.00" }],
+    ] as const) {
+      it(`refuses a typed paid total: ${fieldName} ${description}`, async () => {
+        const accessToken = await registerAndAuthenticate();
+        const { service } = await createServiceRecord();
+
+        const response = await api
+          .patch(`/services/${service.id}`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send(body);
+
+        assert.equal(response.status, 400);
+        assert.equal(response.body.error, onlyEditableAmountsMessage);
+        assert.deepEqual(await prisma.service.findUniqueOrThrow({ where: { id: service.id } }), service);
+      });
+    }
+  }
+
+  it("keeps the totals that a payment changes at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    let pendingUpdate: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.service.update({
+        where: { id: service.id },
+        data: { customerPaidAmount: "11900.00", commissionPaidAmount: "1175.00" },
+      });
+      pendingUpdate = api
+        .patch(`/services/${service.id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ contractedAmount: "13000.00" })
+        .then((response) => response);
+      await waitForBlockedStatement('UPDATE "public"."Service"');
+    });
+    const response = await pendingUpdate!;
+
+    assert.equal(response.status, 200);
+    assertServiceAmounts(response.body.service, {
+      contractedAmount: "13000.00",
+      customerPaidAmount: "11900.00",
+      grossCommission: "1200.00",
+      deduction: "50.00",
+      commissionPaidAmount: "1175.00",
+    });
+  });
+
   it("rejects extra fields in the payload", async () => {
     const accessToken = await registerAndAuthenticate();
     const { service } = await createServiceRecord();
@@ -330,7 +362,7 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
     assert.equal(response.status, 400);
     assert.equal(
       response.body.error,
-      "Only contractedAmount, customerPaidAmount, grossCommission, deduction, and commissionPaidAmount can be updated.",
+      onlyEditableAmountsMessage,
     );
   });
 
@@ -348,7 +380,7 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
     assert.equal(response.status, 400);
     assert.equal(
       response.body.error,
-      "Only contractedAmount, customerPaidAmount, grossCommission, deduction, and commissionPaidAmount can be updated.",
+      onlyEditableAmountsMessage,
     );
   });
 
@@ -364,16 +396,14 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
     assert.equal(response.status, 400);
     assert.equal(
       response.body.error,
-      "At least one of contractedAmount, customerPaidAmount, grossCommission, deduction, or commissionPaidAmount must be provided.",
+      "At least one of contractedAmount, grossCommission, or deduction must be provided.",
     );
   });
 
   for (const fieldName of [
     "contractedAmount",
-    "customerPaidAmount",
     "grossCommission",
     "deduction",
-    "commissionPaidAmount",
   ] as const) {
     it(`rejects a negative ${fieldName}`, async () => {
       const accessToken = await registerAndAuthenticate();

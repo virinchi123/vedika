@@ -5,10 +5,8 @@ import type { ServiceUpdatePayload } from "./service.service.js";
 
 const editableFields = [
   "contractedAmount",
-  "customerPaidAmount",
   "grossCommission",
   "deduction",
-  "commissionPaidAmount",
 ] as const;
 const editableFieldSet = new Set<string>(editableFields);
 
@@ -57,17 +55,13 @@ export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload =>
   if (extraFields.length > 0) {
     throw new HttpError(
       400,
-      "Only contractedAmount, customerPaidAmount, grossCommission, deduction, and commissionPaidAmount can be updated.",
+      "Only contractedAmount, grossCommission, and deduction can be updated. The server works out what was paid.",
     );
   }
 
   const contractedAmount = parseOptionalDecimalField(
     payload.contractedAmount,
     "contractedAmount",
-  );
-  const customerPaidAmount = parseOptionalDecimalField(
-    payload.customerPaidAmount,
-    "customerPaidAmount",
   );
   const grossCommission = parseOptionalDecimalField(
     payload.grossCommission,
@@ -77,29 +71,21 @@ export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload =>
     payload.deduction,
     "deduction",
   );
-  const commissionPaidAmount = parseOptionalDecimalField(
-    payload.commissionPaidAmount,
-    "commissionPaidAmount",
-  );
 
   if (
     contractedAmount === undefined &&
-    customerPaidAmount === undefined &&
     grossCommission === undefined &&
-    deduction === undefined &&
-    commissionPaidAmount === undefined
+    deduction === undefined
   ) {
     throw new HttpError(
       400,
-      "At least one of contractedAmount, customerPaidAmount, grossCommission, deduction, or commissionPaidAmount must be provided.",
+      "At least one of contractedAmount, grossCommission, or deduction must be provided.",
     );
   }
 
   return {
     contractedAmount,
-    customerPaidAmount,
     grossCommission,
     deduction,
-    commissionPaidAmount,
   };
 };

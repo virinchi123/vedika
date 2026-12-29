@@ -6,7 +6,7 @@ export type PaidTotals = {
   commissionPaidAmount: Prisma.Decimal | null;
 };
 
-const totalFields = {
+export const totalFields = {
   CUSTOMER: "customerPaidAmount",
   COMMISSION: "commissionPaidAmount",
 } as const;
@@ -14,7 +14,7 @@ const totalFields = {
 export type PaidTotalKind = keyof typeof totalFields;
 
 // The most that the amount columns can hold.
-const largestAmount = new Prisma.Decimal("99999999.99");
+export const largestAmount = new Prisma.Decimal("99999999.99");
 
 export const assertAmountFits = (amount: Prisma.Decimal): void => {
   if (amount.greaterThan(largestAmount)) {
@@ -38,6 +38,31 @@ export const lockServicePaidTotals = async (
   return totals;
 };
 
+// The same for several services at once. Services that don't exist are left out. Everything that locks several does so
+// in this order, so that two of them can't end in a deadlock.
+export const lockServicesPaidTotals = async (
+  tx: Prisma.TransactionClient,
+  serviceIds: string[],
+): Promise<Map<string, PaidTotals>> => {
+  const services = await tx.$queryRaw<Array<PaidTotals & { id: string }>>`
+    SELECT "id", "customerPaidAmount", "commissionPaidAmount" FROM "Service"
+    WHERE "id" = ANY(${serviceIds})
+    ORDER BY "id" FOR UPDATE
+  `;
+
+  return new Map(services.map(({ id, ...totals }) => [id, totals]));
+};
+
+// Call this only while the service is locked.
+export const setPaidTotal = async (
+  tx: Prisma.TransactionClient,
+  serviceId: string,
+  kind: PaidTotalKind,
+  total: Prisma.Decimal,
+): Promise<void> => {
+  await tx.service.update({ where: { id: serviceId }, data: { [totalFields[kind]]: total } });
+};
+
 // The totals are those that lockServicePaidTotals returned in the same transaction.
 export const addToPaidTotal = async (
   tx: Prisma.TransactionClient,
@@ -51,8 +76,7 @@ export const addToPaidTotal = async (
     return;
   }
 
-  const field = totalFields[kind];
-  const total = (totals[field] ?? new Prisma.Decimal(0)).plus(change);
+  const total = (totals[totalFields[kind]] ?? new Prisma.Decimal(0)).plus(change);
 
   if (total.lessThan(0)) {
     throw new HttpError(
@@ -63,5 +87,5 @@ export const addToPaidTotal = async (
 
   assertAmountFits(total);
 
-  await tx.service.update({ where: { id: serviceId }, data: { [field]: total } });
+  await setPaidTotal(tx, serviceId, kind, total);
 };

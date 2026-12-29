@@ -16,7 +16,7 @@ import type {
   PaymentUpdatePayload,
 } from "./payment.service.js";
 
-const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
+export const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
 const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 const requestIdPattern = /^[A-Za-z0-9-]{8,100}$/;
 

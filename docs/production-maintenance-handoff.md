@@ -621,6 +621,212 @@ gcloud run services update-traffic vedika \
   --remove-tags=candidate
 ```
 
+If this release introduces payment kinds, now
+[review the existing payments](#review-existing-payments).
+
+## Review existing payments
+
+Payments recorded before they had a kind may not say whether they were a customer
+payment or a commission, and some paid totals are wrong. One command reports
+them, and applies what the owner decides. Do this once, after the revision that
+introduces payment kinds has all traffic: the previous one still saves payments
+without a kind.
+
+Someone with production access runs `report`, goes through it with the owner,
+fills in `decisions.json`, runs `apply`, compares the changes it shows, then runs
+it again with `--confirm`.
+
+The files hold customer names and amounts. Keep them private: not in this
+repository, tickets or chats. Delete them afterwards. The job logs show ids and
+amounts, never names.
+
+### Report
+
+Both jobs use one private bucket that exists only for this review. Pick a new name
+for it. Set the other values as in the [release procedure](#normal-release-procedure);
+`NEW_IMAGE` is the image of the revision that has all traffic.
+
+```bash
+PROJECT_ID="<project-id>"
+REVIEW_BUCKET="<new-private-bucket-name>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud storage buckets create "gs://${REVIEW_BUCKET}" \
+  --project="$PROJECT_ID" \
+  --location=us-central1 \
+  --uniform-bucket-level-access \
+  --public-access-prevention \
+  --soft-delete-duration=0
+
+gcloud storage buckets add-iam-policy-binding "gs://${REVIEW_BUCKET}" \
+  --member="serviceAccount:${RUNTIME_ACCOUNT}" \
+  --role=roles/storage.objectUser
+```
+
+Without `--soft-delete-duration=0`, deleted files would stay recoverable for seven
+days.
+
+Run the report. The mount path in `--add-volume-mount` must be the folder in
+`--args`:
+
+```bash
+gcloud run jobs deploy vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --add-volume="name=review,type=cloud-storage,bucket=${REVIEW_BUCKET}" \
+  --add-volume-mount=volume=review,mount-path=/review \
+  --command=node \
+  --args=dist/commands/review-payments.js,report,/review \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+It writes `payments.csv` and an empty `decisions.json`. Copy both to a private
+folder outside the checkout:
+
+```bash
+REVIEW_FOLDER="$(mktemp -d)"
+gcloud storage cp "gs://${REVIEW_BUCKET}/*" "$REVIEW_FOLDER/"
+```
+
+Running the report again replaces `payments.csv` and keeps the `decisions.json`
+that is in the bucket.
+
+### Decide
+
+`payments.csv` has one row per payment, and one row for a service without
+payments. It lists only services with at least one of these:
+
+- a payment of kind `UNSORTED`
+- a paid total that differs from the sum of its payments of that kind
+- payments with the same amount, date and mode, which may be one payment saved
+  twice
+
+Removed payments are left out. A total that differs isn't always wrong: it may
+have been typed for money that was never recorded as a payment.
+
+Fill in `decisions.json`. Leave a list empty if there is nothing to put in it:
+
+```json
+{
+  "customer": ["<payment id>"],
+  "commission": ["<payment id>"],
+  "remove": ["<payment id>"],
+  "totals": [
+    {
+      "serviceId": "<service id>",
+      "customerPaid": { "was": "<total in the report>", "correct": "<right total>" },
+      "commissionPaid": { "was": null, "correct": "<right total>" }
+    }
+  ]
+}
+```
+
+- `customer` and `commission` sort `UNSORTED` payments.
+- `remove` takes out payments of any kind that were recorded by mistake. The
+  records stay in the database.
+- None of these three lists changes a total. If a total has to change, also put
+  it in `totals`.
+- `was` is the total in the report, or `null` where the report shows none.
+  `correct` is what it should be. Write both in quotes without separators, such as
+  `"1200.00"`. Leave out `customerPaid` or `commissionPaid` if that total is right.
+
+Copy the file back:
+
+```bash
+gcloud storage cp "$REVIEW_FOLDER/decisions.json" "gs://${REVIEW_BUCKET}/decisions.json"
+```
+
+### Apply
+
+The first run only shows the changes:
+
+```bash
+gcloud run jobs deploy vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --add-volume="name=review,type=cloud-storage,bucket=${REVIEW_BUCKET},readonly=true" \
+  --add-volume-mount=volume=review,mount-path=/review \
+  --command=node \
+  --args=dist/commands/review-payments.js,apply,/review/decisions.json \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+Read its log, and raise the limit if there are more changes than that. For the
+report's log, use `vedika-payment-report`:
+
+```bash
+gcloud logging read \
+  'resource.type="cloud_run_job" AND resource.labels.job_name="vedika-payment-apply"' \
+  --project="$PROJECT_ID" \
+  --freshness=1h \
+  --order=asc \
+  --limit=1000 \
+  --format='value(textPayload)'
+```
+
+A `DeprecationWarning` in the log is harmless.
+
+Compare every line with what was decided. If they match, make the changes. No
+command undoes them, so have a [recovery point](#backups-and-recovery) first:
+
+```bash
+gcloud run jobs execute vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/review-payments.js,apply,/review/decisions.json,--confirm \
+  --wait
+```
+
+All changes are made together or, if one is refused, none is. The log gives the
+reason. If a total isn't what the report showed any more, run the report again,
+check that service with the owner, correct `decisions.json` and start again with
+the run that only shows the changes.
+
+### Clean up
+
+Run the report once more. It should list only what was left as it is on purpose.
+Then delete the jobs, the bucket with its files, and every local copy:
+
+```bash
+gcloud run jobs delete vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1
+
+gcloud run jobs delete vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1
+
+gcloud storage rm --recursive "gs://${REVIEW_BUCKET}"
+
+rm -r "$REVIEW_FOLDER"
+```
+
 ## Application rollback
 
 **Don't roll back past the release that introduced roles if you can fix forward.**
@@ -633,6 +839,13 @@ If you must roll back that far, return to the new revision as soon as possible.
 Then review every account created in the meantime and, if the
 [first Admin](#first-admin) job still exists, run it again, for the same reason as
 its second run.
+
+**Don't roll back past the release that introduced payment kinds once phones have
+the new app. Repair forward instead.** The previous version would save payments
+without changing a total, and a retry could save one twice. If a rollback can't be
+avoided, nobody records, changes or removes payments until the new version is
+back. Then [run the payment report again](#review-existing-payments) before anyone
+does.
 
 Traffic rollback is immediate and does not rebuild:
 

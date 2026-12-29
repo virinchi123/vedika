@@ -27,8 +27,10 @@ import {
   formatCalendarDate,
   getCalendarDateInTimeZone,
   getStartOfCalendarDateAtUtcOffset,
+  importFinalizedCallRecording,
   type CalendarDate,
 } from "../src/call-record/call-record-sync.js";
+import { toRecordingObject } from "../src/recording-fetch/recording-object.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 import {
   api,
@@ -303,6 +305,46 @@ describe("call record routes", () => {
     assert.ok(outcome.durationMs >= 0);
     assert.ok(await prisma.callRecord.findUnique({ where: { id: "eventarc-call" } }));
   });
+
+  for (const { direction, from, to, interactionType } of [
+    { direction: "incoming", from: "9876500001", to: "9876500002", interactionType: "PHONE_IN" },
+    { direction: "outgoing", from: "9876500002", to: "9876500001", interactionType: "PHONE_OUT" },
+  ]) {
+    it(`imports the file made for an ${direction} recording of the phone provider`, async () => {
+      const startedAt = new Date("2026-12-29T23:50:00+05:30");
+      const object = toRecordingObject(
+        {
+          id: "0f3b1c2d-1111-4222-8333-444455556666",
+          callId: null,
+          from: `91${from}`,
+          to: `91${to}`,
+          format: "mp3",
+          startedAt,
+          durationMs: null,
+          audioUrl: "https://media.plivo.com/recording.mp3",
+        },
+        new Set(["9876500002"]),
+      );
+      assert.ok("path" in object);
+
+      const { result } = await importFinalizedCallRecording({
+        path: object.path,
+        timeCreated: new Date("2026-12-30T08:00:00+05:30"),
+        recordedAt: object.recordedAt.toISOString(),
+      });
+
+      assert.deepEqual(result, { scanned: 1, created: 1, alreadyImported: 0, skipped: 0 });
+      const record = await prisma.callRecord.findUniqueOrThrow({
+        where: { id: object.callId },
+        include: { customerInteraction: true, file: true },
+      });
+      assert.equal(record.callerNumber, from);
+      assert.equal(record.receiverNumber, to);
+      assert.deepEqual(record.occurredAt, startedAt);
+      assert.equal(record.file?.gcsPath, object.path);
+      assert.equal(record.customerInteraction?.interactionType, interactionType);
+    });
+  }
 
   it("authenticates and imports a valid HTTP CloudEvent without logging its phone numbers", async () => {
     const signIdentityToken = await configureEventarcTestIdentity();

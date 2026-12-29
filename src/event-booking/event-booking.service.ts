@@ -15,6 +15,7 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
+import { lockServicesPaidTotals } from "../payment/paid-totals.js";
 import { assertStatusChangeAllowed, assertStatusForNewEvent } from "./event-status-rules.js";
 import { assertTypeChangeAllowed, assertTypeForNewEvent } from "./event-type-rules.js";
 
@@ -199,6 +200,29 @@ const buildServiceRows = (
   }));
 };
 
+// Until the transaction ends, payments for these services wait. That can't end in a deadlock: a payment locks only its
+// own service, and never the event.
+const assertServicesCanGo = async (tx: Prisma.TransactionClient, serviceIds: string[]): Promise<void> => {
+  await lockServicesPaidTotals(tx, serviceIds);
+  // A query of its own, because the one that locks doesn't see payments that were saved while it waited.
+  const servicesWithPayments = await tx.service.findMany({
+    where: { id: { in: serviceIds }, payments: { some: { removedAt: null } } },
+    select: { serviceProvider: { select: { name: true } } },
+  });
+
+  if (servicesWithPayments.length > 0) {
+    const names = servicesWithPayments
+      .map(({ serviceProvider }) => serviceProvider.name)
+      .sort((left, right) => left.localeCompare(right, "en"))
+      .join(", ");
+
+    throw new HttpError(
+      409,
+      `${names} can't be taken off this event, because payments are recorded for them.`,
+    );
+  }
+};
+
 const syncServicesForEventBooking = async (
   tx: Prisma.TransactionClient,
   eventBookingId: string,
@@ -209,6 +233,7 @@ const syncServicesForEventBooking = async (
       eventBookingId,
     },
     select: {
+      id: true,
       serviceProviderId: true,
     },
   });
@@ -221,9 +246,9 @@ const syncServicesForEventBooking = async (
   const providerIdsToCreate = serviceProviderIds.filter(
     (serviceProviderId) => !existingProviderIds.has(serviceProviderId),
   );
-  const providerIdsToDelete = existingServices
-    .map((service) => service.serviceProviderId)
-    .filter((serviceProviderId) => !nextProviderIds.has(serviceProviderId));
+  const serviceIdsToDelete = existingServices
+    .filter((service) => !nextProviderIds.has(service.serviceProviderId))
+    .map((service) => service.id);
 
   if (providerIdsToCreate.length > 0) {
     await tx.service.createMany({
@@ -231,12 +256,12 @@ const syncServicesForEventBooking = async (
     });
   }
 
-  if (providerIdsToDelete.length > 0) {
+  if (serviceIdsToDelete.length > 0) {
+    await assertServicesCanGo(tx, serviceIdsToDelete);
     await tx.service.deleteMany({
       where: {
-        eventBookingId,
-        serviceProviderId: {
-          in: providerIdsToDelete,
+        id: {
+          in: serviceIdsToDelete,
         },
       },
     });

@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `41` protected business routes.
+Vedika exposes `60` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `3` service category routes, `6` role assignment routes, and `42` protected business routes.
 
 ## Shared Conventions
 
@@ -48,6 +48,7 @@ Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
   - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
+  - `PUT /payments/{id}` keeps an omitted `amount`
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create
@@ -90,6 +91,7 @@ Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
 - `PaymentMode`: `CASH`, `BANK_TRANSFER`, `UPI`
+- `PaymentKind`: `CUSTOMER`, `COMMISSION`, `UNSORTED`
 - `CalendarEventType`: `event_booking`, `followup`
 
 ## Health
@@ -1389,13 +1391,14 @@ Lists merged calendar events for a bounded date range.
 
 ### GET /payments
 
-Lists payments using cursor pagination.
+Lists payments using cursor pagination. Removed payments are left out.
 
 - Auth: bearer access token required
 - Query params:
   - `limit?: integer`
   - `cursor?: string`
   - `serviceId?: string`
+- `kind` says whether the customer paid (`CUSTOMER`) or a commission was paid (`COMMISSION`). It is `UNSORTED` for an older payment that nobody has marked as either yet.
 - Success `200`:
 
 ```json
@@ -1409,7 +1412,8 @@ Lists payments using cursor pagination.
       "amount": "1200.00",
       "date": "2026-04-12",
       "serviceId": "uuid",
-      "paymentProofFileId": "uuid"
+      "paymentProofFileId": "uuid",
+      "kind": "CUSTOMER"
     }
   ],
   "pageInfo": {
@@ -1426,9 +1430,13 @@ Lists payments using cursor pagination.
 
 ### POST /payments
 
-Creates a payment linked to a service. `paymentProofFileId` is optional.
+Creates a payment linked to a service, and adds its amount to one of that service's totals: `customerPaidAmount` for a `CUSTOMER` payment, `commissionPaidAmount` for a `COMMISSION`. An empty total counts as 0. Both are saved together or not at all.
 
 - Auth: bearer access token required
+- `kind` is `CUSTOMER` or `COMMISSION`.
+- `requestId` is an id that the caller chooses for this payment: 8 to 100 letters, digits or hyphens. Send the same one when trying again. If it has already been used, for any service, the answer is `201` with the payment that is stored, and nothing changes. If that payment was removed, the answer is `409`.
+- `amount` is at most `99999999.99`.
+- `paymentProofFileId` is optional.
 - Request body:
 
 ```json
@@ -1437,7 +1445,9 @@ Creates a payment linked to a service. `paymentProofFileId` is optional.
   "amount": "1200.50",
   "date": "2026-04-12",
   "serviceId": "uuid",
-  "paymentProofFileId": "uuid"
+  "paymentProofFileId": "uuid",
+  "kind": "CUSTOMER",
+  "requestId": "3f0c9a52-6f0e-4d0b-9d1c-2b7f5a1e8c44"
 }
 ```
 
@@ -1453,16 +1463,22 @@ Creates a payment linked to a service. `paymentProofFileId` is optional.
     "amount": "1200.50",
     "date": "2026-04-12",
     "serviceId": "uuid",
-    "paymentProofFileId": "uuid"
+    "paymentProofFileId": "uuid",
+    "kind": "CUSTOMER"
   }
 }
 ```
 
 - Common errors:
+  - `400` with `Update the app to record payments.` when `kind` or `requestId` is missing
+  - `400` with `kind must be one of CUSTOMER, COMMISSION.`
+  - `400` with `requestId must be 8 to 100 letters, digits or hyphens.`
+  - `400` with `The amount is too large.` when the amount or the new total would be over `99999999.99`
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced service or file not found
+  - `409` with `This payment was removed.` when `requestId` belongs to a removed payment
 
 ### GET /payments/{id}
 
@@ -1475,15 +1491,18 @@ Returns a payment by id.
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` payment not found
+  - `404` payment not found, or removed
 
 ### PUT /payments/{id}
 
-Replaces a payment using a full replacement payload.
+Replaces a payment's details. A new amount changes the matching total on its service by the difference. Both are saved together or not at all.
 
 - Auth: bearer access token required
 - Path params:
   - `id: string`
+- `amount` may be left out, and then stays as it is.
+- `serviceId` must be the service that the payment already belongs to. The kind can't change either: `kind` and `requestId` are ignored.
+- The date, mode and proof of an `UNSORTED` payment can change, but not its amount.
 - Request body:
 
 ```json
@@ -1498,10 +1517,30 @@ Replaces a payment using a full replacement payload.
 
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
+  - `400` with `A payment can't move to another service.`
+  - `400` with `The amount is too large.` when the amount or the new total would be over `99999999.99`
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` payment, service, or file not found
+  - `404` payment, service, or file not found, or the payment was removed
+  - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
+  - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
+
+### DELETE /payments/{id}
+
+Removes a payment that was recorded by mistake, and takes its amount off the matching total on its service. Both are saved together or not at all. The payment and its proof file stay in the database, but no endpoint returns the payment any more. It can't be brought back. An `UNSORTED` payment can't be removed.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Success `204`: no response body
+- Common errors:
+  - `400` with `paymentId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` payment not found, or already removed
+  - `409` with `This older payment isn't marked as customer or commission yet, so it can't be removed.`
+  - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 
 ## Services
 
@@ -1539,8 +1578,9 @@ Returns a service record by id.
 
 ### PATCH /services/{id}
 
-Updates one or more editable financial fields on a service. Only `contractedAmount`, `customerPaidAmount`,
-`grossCommission`, `deduction`, and `commissionPaidAmount` are accepted; omitted fields are left unchanged.
+Updates one or more editable financial fields on a service. Only `contractedAmount`, `grossCommission`,
+and `deduction` are accepted; omitted fields are left unchanged. `customerPaidAmount` and `commissionPaidAmount`
+can't be sent: the server changes them when a payment is saved or removed.
 
 - Auth: bearer access token required
 - Path params:
@@ -1550,8 +1590,7 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
 ```json
 {
   "contractedAmount": "14000.00",
-  "grossCommission": "1000.50",
-  "commissionPaidAmount": "960.25"
+  "grossCommission": "1000.50"
 }
 ```
 
@@ -1569,13 +1608,15 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
     "customerPaidAmount": "11800.00",
     "grossCommission": "1000.50",
     "deduction": "50.00",
-    "commissionPaidAmount": "960.25"
+    "commissionPaidAmount": "1150.00"
   }
 }
 ```
 
 - Common errors:
-  - `400` invalid decimal strings, negative amounts, empty patch payloads, or extra fields
+  - `400` with `Only contractedAmount, grossCommission, and deduction can be updated. The server works out what was paid.`
+  - `400` with `At least one of contractedAmount, grossCommission, or deduction must be provided.`
+  - `400` invalid decimal strings or negative amounts
   - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
@@ -1746,6 +1787,8 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 Replaces an event booking. This is a full update, except that the event keeps its status when `eventStatusId` is omitted. `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
 
+A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were removed don't count: they are deleted together with the `Service` row.
+
 An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)), and only to an enabled event type. Sending the status or the event type that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
 - Auth: bearer access token required
@@ -1807,6 +1850,7 @@ An event can change only to an enabled event status whose type is in the `nextTy
   - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`
   - `409` with `This event type is disabled. Choose another.`
+  - `409` with a message such as `Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.` when providers with payments are missing from `serviceProviderIds`. It names all of them, in alphabetical order.
 
 ### PATCH /event-bookings/{id}/status
 

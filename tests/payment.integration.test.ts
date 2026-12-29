@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Prisma } from "../src/generated/prisma/client.js";
+import type { Response } from "supertest";
+
+import { Prisma, type PaymentKind } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
 } from "./integration-test-utils.js";
 
 const paymentTableExists = await (async () => {
@@ -32,7 +35,9 @@ const createFileRecord = async () => {
   });
 };
 
-const createServiceRecord = async () => {
+const createServiceRecord = async (
+  totals: { customerPaidAmount?: string | null; commissionPaidAmount?: string | null } = {},
+) => {
   const eventStatus = await prisma.eventStatus.create({
     data: {
       name: `Event Status ${crypto.randomUUID()}`,
@@ -66,6 +71,7 @@ const createServiceRecord = async () => {
     data: {
       serviceProviderId: serviceProvider.id,
       eventBookingId: eventBooking.id,
+      ...totals,
     },
   });
 
@@ -82,6 +88,7 @@ const createPaymentRecord = async ({
   mode = "UPI",
   amount = new Prisma.Decimal("1200.00"),
   date = new Date("2026-04-12T00:00:00.000Z"),
+  kind,
 }: {
   serviceId: string;
   paymentProofFileId?: string | null;
@@ -89,6 +96,7 @@ const createPaymentRecord = async ({
   mode?: "CASH" | "BANK_TRANSFER" | "UPI";
   amount?: Prisma.Decimal;
   date?: Date;
+  kind?: PaymentKind;
 }) => {
   return prisma.payment.create({
     data: {
@@ -97,6 +105,7 @@ const createPaymentRecord = async ({
       mode,
       amount,
       date,
+      kind,
       createdAt: new Date(createdAt),
     },
   });
@@ -132,6 +141,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
       amount: "1200.00",
       date: "2026-04-12",
       serviceId: service.id,
+      kind: "CUSTOMER",
+      requestId: crypto.randomUUID(),
     });
 
     assert.equal(response.status, 401);
@@ -151,6 +162,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "1200.50",
         date: "2026-04-12",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
         paymentProofFileId: file.id,
       });
 
@@ -174,6 +187,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "800.00",
         date: "2026-04-12",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
       });
 
     assert.equal(response.status, 201);
@@ -191,6 +206,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "500.00",
         date: "2026-04-12",
         serviceId: crypto.randomUUID(),
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
       });
 
     assert.equal(response.status, 404);
@@ -209,6 +226,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "500.00",
         date: "2026-04-12",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
         paymentProofFileId: crypto.randomUUID(),
       });
 
@@ -303,15 +322,15 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
     );
   });
 
-  it("updates a payment including service and proof file changes", async () => {
+  it("updates a payment including its proof file", async () => {
     const accessToken = await registerAndAuthenticate();
-    const { service: originalService } = await createServiceRecord();
-    const { service: replacementService } = await createServiceRecord();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00" });
     const originalFile = await createFileRecord();
     const replacementFile = await createFileRecord();
     const payment = await createPaymentRecord({
-      serviceId: originalService.id,
+      serviceId: service.id,
       paymentProofFileId: originalFile.id,
+      kind: "CUSTOMER",
     });
 
     const response = await api
@@ -321,7 +340,7 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         mode: "CASH",
         amount: "950.25",
         date: "2026-04-15",
-        serviceId: replacementService.id,
+        serviceId: service.id,
         paymentProofFileId: replacementFile.id,
       });
 
@@ -329,7 +348,7 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
     assert.equal(response.body.payment.mode, "CASH");
     assert.equal(response.body.payment.amount, "950.25");
     assert.equal(response.body.payment.date, "2026-04-15");
-    assert.equal(response.body.payment.serviceId, replacementService.id);
+    assert.equal(response.body.payment.serviceId, service.id);
     assert.equal(response.body.payment.paymentProofFileId, replacementFile.id);
   });
 
@@ -369,6 +388,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "1200.00",
         date: "2026-04-12",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
       });
 
     assert.equal(response.status, 400);
@@ -387,6 +408,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "12.345",
         date: "2026-04-12",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
       });
 
     assert.equal(response.status, 400);
@@ -405,6 +428,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "0.00",
         date: "2026-04-12",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
       });
 
     assert.equal(response.status, 400);
@@ -423,6 +448,8 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
         amount: "100.00",
         date: "2026-02-30",
         serviceId: service.id,
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
       });
 
     assert.equal(response.status, 400);
@@ -486,5 +513,651 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
     });
 
     assert.equal(storedPayment, null);
+  });
+});
+
+type PaymentChange = {
+  mode?: string;
+  amount?: string;
+  date?: string;
+  serviceId?: string;
+  paymentProofFileId?: string | null;
+  kind?: unknown;
+  requestId?: unknown;
+};
+
+const recordPayment = (accessToken: string, body: PaymentChange) =>
+  api
+    .post("/payments")
+    .set("Authorization", `Bearer ${accessToken}`)
+    .send({ mode: "UPI", date: "2026-04-12", kind: "CUSTOMER", requestId: crypto.randomUUID(), ...body });
+
+const changePayment = (accessToken: string, id: string, body: PaymentChange) =>
+  api
+    .put(`/payments/${id}`)
+    .set("Authorization", `Bearer ${accessToken}`)
+    .send({ mode: "UPI", date: "2026-04-12", ...body });
+
+const readTotals = async (id: string) => {
+  const { customerPaidAmount, commissionPaidAmount } = await prisma.service.findUniqueOrThrow({ where: { id } });
+
+  return {
+    customer: customerPaidAmount?.toFixed(2) ?? null,
+    commission: commissionPaidAmount?.toFixed(2) ?? null,
+  };
+};
+
+const readRecords = async () => ({
+  payments: await prisma.payment.findMany({ orderBy: { id: "asc" } }),
+  services: await prisma.service.findMany({ orderBy: { id: "asc" } }),
+});
+
+const assertRefused = (response: Response, status: number, error: string) => {
+  assert.equal(response.status, status, response.text);
+  assert.deepEqual(response.body, { error });
+};
+
+const largestAmount = "99999999.99";
+const tooLarge = "The amount is too large.";
+const updateTheApp = "Update the app to record payments.";
+const invalidKind = "kind must be one of CUSTOMER, COMMISSION.";
+const invalidRequestId = "requestId must be 8 to 100 letters, digits or hyphens.";
+
+describe("recording a payment", { skip: !paymentTableExists }, () => {
+  it("adds a customer payment to the customer total only", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00", commissionPaidAmount: "200.00" });
+
+    const response = await recordPayment(accessToken, { serviceId: service.id, amount: "900.00", kind: "CUSTOMER" });
+
+    assert.equal(response.status, 201, response.text);
+    assert.equal(response.body.payment.kind, "CUSTOMER");
+    assert.deepEqual(await readTotals(service.id), { customer: "1000.00", commission: "200.00" });
+  });
+
+  it("adds a commission to the commission total only", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00", commissionPaidAmount: null });
+
+    const response = await recordPayment(accessToken, { serviceId: service.id, amount: "200.00", kind: "COMMISSION" });
+
+    assert.equal(response.status, 201, response.text);
+    assert.equal(response.body.payment.kind, "COMMISSION");
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: "200.00" });
+  });
+
+  it("keeps a total that was typed by hand", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00" });
+
+    assert.equal((await recordPayment(accessToken, { serviceId: service.id, amount: "50.00" })).status, 201);
+    assert.deepEqual(await readTotals(service.id), { customer: "150.00", commission: null });
+  });
+
+  it("adds paise exactly", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+
+    for (const amount of ["0.1", "0.2", "33333333.33"]) {
+      assert.equal((await recordPayment(accessToken, { serviceId: service.id, amount })).status, 201);
+    }
+
+    assert.deepEqual(await readTotals(service.id), { customer: "33333333.63", commission: null });
+  });
+
+  it("saves a repeated request once", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00" });
+    const body = { serviceId: service.id, amount: "900.00", requestId: "request-1" };
+
+    const first = await recordPayment(accessToken, body);
+    const second = await recordPayment(accessToken, body);
+
+    assert.equal(first.status, 201, first.text);
+    assert.equal(second.status, 201, second.text);
+    assert.deepEqual(second.body, first.body);
+    assert.equal(await prisma.payment.count(), 1);
+    assert.deepEqual(await readTotals(service.id), { customer: "1000.00", commission: null });
+  });
+
+  it("answers a used requestId with the stored payment, whatever else is sent", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const { service: otherService } = await createServiceRecord({ commissionPaidAmount: "5.00" });
+    const requestId = crypto.randomUUID();
+    const first = await recordPayment(accessToken, { serviceId: service.id, amount: "900.00", requestId });
+    const before = await readRecords();
+
+    const second = await recordPayment(accessToken, {
+      serviceId: otherService.id,
+      amount: "10.00",
+      kind: "COMMISSION",
+      paymentProofFileId: crypto.randomUUID(),
+      requestId,
+    });
+
+    assert.equal(second.status, 201, second.text);
+    assert.deepEqual(second.body, first.body);
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("saves two equal requests at the same moment once", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00" });
+    const body = { serviceId: service.id, amount: "900.00", requestId: crypto.randomUUID() };
+
+    const [first, second] = await Promise.all([recordPayment(accessToken, body), recordPayment(accessToken, body)]);
+
+    assert.deepEqual([first.status, second.status], [201, 201], `${first.text} ${second.text}`);
+    assert.deepEqual(second.body, first.body);
+    assert.equal(await prisma.payment.count(), 1);
+    assert.deepEqual(await readTotals(service.id), { customer: "1000.00", commission: null });
+  });
+
+  // The service's lock can't help here, so the second insert waits for the first and then finds the id taken.
+  it("answers with the stored payment when another service takes the requestId at the same moment", async (context) => {
+    const logError = context.mock.method(console, "error", () => undefined);
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00" });
+    const { service: otherService } = await createServiceRecord();
+    const requestId = crypto.randomUUID();
+    let pendingPayment: Promise<Response> | undefined;
+
+    const stored = await prisma.$transaction(async (transactionClient) => {
+      const payment = await transactionClient.payment.create({
+        data: {
+          mode: "CASH",
+          amount: "10.00",
+          date: new Date("2026-04-12"),
+          serviceId: otherService.id,
+          kind: "CUSTOMER",
+          requestId,
+        },
+      });
+      // Supertest sends a request only once something waits for it.
+      pendingPayment = recordPayment(accessToken, { serviceId: service.id, amount: "900.00", requestId }).then(
+        (response) => response,
+      );
+      await waitForBlockedStatement('INSERT INTO "public"."Payment"');
+
+      return payment;
+    });
+    const response = await pendingPayment!;
+
+    assert.equal(response.status, 201, response.text);
+    assert.equal(response.body.payment.id, stored.id);
+    assert.equal(response.body.payment.serviceId, otherService.id);
+    assert.equal(await prisma.payment.count(), 1);
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: null });
+    assert.equal(logError.mock.callCount(), 0);
+  });
+
+  it("counts payments that arrive together", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, () => recordPayment(accessToken, { serviceId: service.id, amount: "10.00" })),
+    );
+
+    assert.deepEqual(responses.map(({ status }) => status), Array(10).fill(201));
+    assert.equal(await prisma.payment.count(), 10);
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: null });
+  });
+
+  it("refuses a body without a kind or a requestId", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const before = await readRecords();
+
+    for (const missing of [{ kind: undefined }, { kind: null }, { requestId: undefined }, { requestId: null }]) {
+      assertRefused(
+        await recordPayment(accessToken, { serviceId: service.id, amount: "10.00", ...missing }),
+        400,
+        updateTheApp,
+      );
+    }
+
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("refuses an unsorted or unknown kind", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const before = await readRecords();
+
+    for (const kind of ["UNSORTED", "REFUND", "customer", "", 1]) {
+      assertRefused(await recordPayment(accessToken, { serviceId: service.id, amount: "10.00", kind }), 400, invalidKind);
+    }
+
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("takes a requestId of 8 to 100 letters, digits or hyphens", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+
+    for (const requestId of ["", "a".repeat(7), "a".repeat(101), "with space", "under_score", "12345678\n", 12345678]) {
+      assertRefused(
+        await recordPayment(accessToken, { serviceId: service.id, amount: "10.00", requestId }),
+        400,
+        invalidRequestId,
+      );
+    }
+
+    assert.equal(await prisma.payment.count(), 0);
+
+    for (const requestId of ["Abc-1234", "a".repeat(100)]) {
+      const response = await recordPayment(accessToken, { serviceId: service.id, amount: "10.00", requestId });
+      assert.equal(response.status, 201, response.text);
+    }
+
+    assert.deepEqual(await readTotals(service.id), { customer: "20.00", commission: null });
+  });
+
+  it("refuses an amount or a total over the largest that can be stored", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ commissionPaidAmount: "0.01" });
+
+    assertRefused(await recordPayment(accessToken, { serviceId: service.id, amount: "100000000" }), 400, tooLarge);
+    assertRefused(
+      await recordPayment(accessToken, { serviceId: service.id, amount: largestAmount, kind: "COMMISSION" }),
+      400,
+      tooLarge,
+    );
+    assert.equal(await prisma.payment.count(), 0);
+    assert.deepEqual(await readTotals(service.id), { customer: null, commission: "0.01" });
+
+    const largest = await recordPayment(accessToken, { serviceId: service.id, amount: largestAmount });
+    assert.equal(largest.status, 201, largest.text);
+    assert.deepEqual(await readTotals(service.id), { customer: largestAmount, commission: "0.01" });
+  });
+});
+
+describe("changing a payment", { skip: !paymentTableExists }, () => {
+  for (const [kind, before, after] of [
+    ["CUSTOMER", ["1000.00", "2000.00"], ["500.00", "2000.00"]],
+    ["COMMISSION", ["1000.00", "2000.00"], ["1000.00", "1500.00"]],
+  ] as const) {
+    it(`changes the ${kind.toLowerCase()} total by the difference when the amount changes`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { service } = await createServiceRecord({ customerPaidAmount: before[0], commissionPaidAmount: before[1] });
+      const { id } = await createPaymentRecord({ serviceId: service.id, amount: new Prisma.Decimal("900.00"), kind });
+
+      const lowered = await changePayment(accessToken, id, { serviceId: service.id, amount: "400.00" });
+
+      assert.equal(lowered.status, 200, lowered.text);
+      assert.equal(lowered.body.payment.amount, "400.00");
+      assert.equal(lowered.body.payment.kind, kind);
+      assert.deepEqual(await readTotals(service.id), { customer: after[0], commission: after[1] });
+
+      const raised = await changePayment(accessToken, id, { serviceId: service.id, amount: "900.00" });
+
+      assert.equal(raised.status, 200, raised.text);
+      assert.deepEqual(await readTotals(service.id), { customer: before[0], commission: before[1] });
+    });
+  }
+
+  it("counts two changes of one payment at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "900.00" });
+    const { id } = await createPaymentRecord({
+      serviceId: service.id,
+      amount: new Prisma.Decimal("900.00"),
+      kind: "CUSTOMER",
+    });
+
+    const responses = await Promise.all(
+      ["400.00", "500.00"].map((amount) => changePayment(accessToken, id, { serviceId: service.id, amount })),
+    );
+
+    assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
+    const { amount } = await prisma.payment.findUniqueOrThrow({ where: { id } });
+    assert.ok(["400.00", "500.00"].includes(amount.toFixed(2)), amount.toFixed(2));
+    assert.deepEqual(await readTotals(service.id), { customer: amount.toFixed(2), commission: null });
+  });
+
+  it("works out the difference from the amount that an earlier change stores", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "900.00" });
+    const { id } = await createPaymentRecord({
+      serviceId: service.id,
+      amount: new Prisma.Decimal("900.00"),
+      kind: "CUSTOMER",
+    });
+    let pendingChange: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.service.update({ where: { id: service.id }, data: { customerPaidAmount: "400.00" } });
+      await transactionClient.payment.update({ where: { id }, data: { amount: "400.00" } });
+      pendingChange = changePayment(accessToken, id, { serviceId: service.id, amount: "500.00" }).then(
+        (response) => response,
+      );
+      await waitForBlockedStatement('SELECT "customerPaidAmount"');
+    });
+    const response = await pendingChange!;
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.payment.amount, "500.00");
+    assert.deepEqual(await readTotals(service.id), { customer: "500.00", commission: null });
+  });
+
+  it("keeps an amount that isn't sent", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "900.00" });
+    const { id } = await createPaymentRecord({
+      serviceId: service.id,
+      amount: new Prisma.Decimal("900.00"),
+      kind: "CUSTOMER",
+    });
+    assert.equal((await changePayment(accessToken, id, { serviceId: service.id, amount: "400.00" })).status, 200);
+
+    const response = await changePayment(accessToken, id, { serviceId: service.id, mode: "CASH" });
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.payment.mode, "CASH");
+    assert.equal(response.body.payment.amount, "400.00");
+    assert.deepEqual(await readTotals(service.id), { customer: "400.00", commission: null });
+  });
+
+  it("leaves an empty total empty when the amount stays the same", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+
+    const response = await changePayment(accessToken, id, { serviceId: service.id, amount: "1200", mode: "CASH" });
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(await readTotals(service.id), { customer: null, commission: null });
+  });
+
+  it("changes the date and mode of an unsorted payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00", commissionPaidAmount: "0.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "UNSORTED" });
+
+    for (const [mode, amount] of [["CASH", undefined], ["BANK_TRANSFER", "1200.00"]] as const) {
+      const response = await changePayment(accessToken, id, { serviceId: service.id, mode, amount, date: "2026-04-15" });
+
+      assert.equal(response.status, 200, response.text);
+      assert.equal(response.body.payment.mode, mode);
+      assert.equal(response.body.payment.date, "2026-04-15");
+      assert.equal(response.body.payment.amount, "1200.00");
+      assert.equal(response.body.payment.kind, "UNSORTED");
+    }
+
+    assert.deepEqual(await readTotals(service.id), { customer: "1200.00", commission: "0.00" });
+  });
+
+  it("refuses a new amount for an unsorted payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00", commissionPaidAmount: "0.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "UNSORTED" });
+    const before = await readRecords();
+
+    assertRefused(
+      await changePayment(accessToken, id, { serviceId: service.id, mode: "CASH", amount: "1000.00" }),
+      409,
+      "This older payment isn't marked as customer or commission yet, so its amount can't change.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("ignores a kind and a requestId", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+
+    const response = await changePayment(accessToken, id, {
+      serviceId: service.id,
+      amount: "1000.00",
+      kind: "COMMISSION",
+      requestId: "?",
+    });
+
+    assert.equal(response.status, 200, response.text);
+    const stored = await prisma.payment.findUniqueOrThrow({ where: { id } });
+    assert.deepEqual([stored.kind, stored.requestId], ["CUSTOMER", null]);
+    assert.deepEqual(await readTotals(service.id), { customer: "1000.00", commission: null });
+  });
+
+  it("refuses to move a payment to another service", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00" });
+    const { service: otherService } = await createServiceRecord();
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const before = await readRecords();
+
+    assertRefused(
+      await changePayment(accessToken, id, { serviceId: otherService.id, amount: "1000.00" }),
+      400,
+      "A payment can't move to another service.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("saves nothing when the total can't change", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "50.00" });
+    const { id } = await createPaymentRecord({
+      serviceId: service.id,
+      amount: new Prisma.Decimal("100.00"),
+      kind: "CUSTOMER",
+    });
+    const before = await readRecords();
+
+    assertRefused(
+      await changePayment(accessToken, id, { serviceId: service.id, mode: "CASH", amount: "20.00" }),
+      409,
+      "This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.",
+    );
+    assert.deepEqual(await readRecords(), before);
+
+    const response = await changePayment(accessToken, id, { serviceId: service.id, amount: "50.00" });
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(await readTotals(service.id), { customer: "0.00", commission: null });
+  });
+
+  it("refuses an amount or a total over the largest that can be stored", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: largestAmount });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const before = await readRecords();
+
+    for (const amount of ["100000000.00", "1200.01"]) {
+      assertRefused(await changePayment(accessToken, id, { serviceId: service.id, amount }), 400, tooLarge);
+    }
+
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("returns 404 when the proof file is missing", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const before = await readRecords();
+
+    assertRefused(
+      await changePayment(accessToken, id, {
+        serviceId: service.id,
+        amount: "1000.00",
+        paymentProofFileId: crypto.randomUUID(),
+      }),
+      404,
+      "File not found.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+});
+
+const removePayment = (accessToken: string, id: string) =>
+  api.delete(`/payments/${id}`).set("Authorization", `Bearer ${accessToken}`);
+
+const paymentNotFound = "Payment not found.";
+
+describe("removing a payment", { skip: !paymentTableExists }, () => {
+  for (const [kind, before, after] of [
+    ["CUSTOMER", ["1000.00", "2000.00"], ["100.00", "2000.00"]],
+    ["COMMISSION", ["1000.00", "2000.00"], ["1000.00", "1100.00"]],
+  ] as const) {
+    it(`removes a payment and takes it off its total: ${kind.toLowerCase()}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { service } = await createServiceRecord({ customerPaidAmount: before[0], commissionPaidAmount: before[1] });
+      const file = await createFileRecord();
+      const payment = await createPaymentRecord({
+        serviceId: service.id,
+        amount: new Prisma.Decimal("900.00"),
+        paymentProofFileId: file.id,
+        kind,
+      });
+
+      const response = await removePayment(accessToken, payment.id);
+
+      assert.equal(response.status, 204, response.text);
+      assert.equal(response.text, "");
+      assert.deepEqual(await readTotals(service.id), { customer: after[0], commission: after[1] });
+
+      const stored = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+      assert.ok(stored.removedAt instanceof Date);
+      assert.deepEqual({ ...stored, removedAt: null, updatedAt: payment.updatedAt }, payment);
+      assert.deepEqual(await prisma.file.findMany(), [file]);
+    });
+  }
+
+  it("hides a removed payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "2400.00" });
+    const kept = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const { id } = await createPaymentRecord({
+      serviceId: service.id,
+      kind: "CUSTOMER",
+      createdAt: "2026-04-13T10:00:00.000Z",
+    });
+    assert.equal((await removePayment(accessToken, id)).status, 204);
+    const before = await readRecords();
+
+    for (const query of [{}, { serviceId: service.id }]) {
+      const list = await api
+        .get("/payments")
+        .query({ limit: "1", ...query })
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      assert.equal(list.status, 200, list.text);
+      assert.deepEqual(list.body.payments.map((payment: { id: string }) => payment.id), [kept.id]);
+      assert.equal(list.body.pageInfo.hasNextPage, false);
+    }
+
+    assertRefused(
+      await api.get(`/payments/${id}`).set("Authorization", `Bearer ${accessToken}`),
+      404,
+      paymentNotFound,
+    );
+    assertRefused(
+      await changePayment(accessToken, id, { serviceId: service.id, amount: "1000.00" }),
+      404,
+      paymentNotFound,
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("removes a payment once", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "3000.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    assert.equal((await removePayment(accessToken, id)).status, 204);
+    const before = await readRecords();
+
+    assertRefused(await removePayment(accessToken, id), 404, paymentNotFound);
+
+    assert.deepEqual(await readRecords(), before);
+    assert.deepEqual(await readTotals(service.id), { customer: "1800.00", commission: null });
+  });
+
+  it("lowers the total once when a payment is removed twice at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "3000.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    let pendingRemovals: Promise<Response[]> | undefined;
+
+    // Holds both requests at the service's lock, so that they are certain to overlap.
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.$queryRaw`SELECT 1 FROM "Service" WHERE "id" = ${service.id} FOR UPDATE`;
+      pendingRemovals = Promise.all([removePayment(accessToken, id), removePayment(accessToken, id)]);
+      await waitForBlockedStatement('SELECT "customerPaidAmount"', 2);
+    });
+    const responses = await pendingRemovals!;
+
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [204, 404]);
+    assert.deepEqual(await readTotals(service.id), { customer: "1800.00", commission: null });
+  });
+
+  it("takes off the amount that an earlier change stores", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1300.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    let pendingRemoval: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.service.update({ where: { id: service.id }, data: { customerPaidAmount: "500.00" } });
+      await transactionClient.payment.update({ where: { id }, data: { amount: "400.00" } });
+      pendingRemoval = removePayment(accessToken, id).then((response) => response);
+      await waitForBlockedStatement('SELECT "customerPaidAmount"');
+    });
+    const response = await pendingRemoval!;
+
+    assert.equal(response.status, 204, response.text);
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: null });
+  });
+
+  it("doesn't bring back a removed payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "100.00" });
+    const { service: otherService } = await createServiceRecord();
+    const body = { serviceId: service.id, amount: "900.00", requestId: crypto.randomUUID() };
+    const recorded = await recordPayment(accessToken, body);
+    assert.equal(recorded.status, 201, recorded.text);
+    assert.equal((await removePayment(accessToken, recorded.body.payment.id)).status, 204);
+    const before = await readRecords();
+
+    for (const serviceId of [service.id, otherService.id]) {
+      assertRefused(await recordPayment(accessToken, { ...body, serviceId }), 409, "This payment was removed.");
+    }
+
+    assert.deepEqual(await readRecords(), before);
+    assert.deepEqual(await readTotals(service.id), { customer: "100.00", commission: null });
+  });
+
+  it("keeps an unsorted payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00", commissionPaidAmount: "0.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "UNSORTED" });
+    const before = await readRecords();
+
+    assertRefused(
+      await removePayment(accessToken, id),
+      409,
+      "This older payment isn't marked as customer or commission yet, so it can't be removed.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("keeps a payment that is larger than its total", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1000.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+    const before = await readRecords();
+
+    assertRefused(
+      await removePayment(accessToken, id),
+      409,
+      "This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.",
+    );
+    assert.deepEqual(await readRecords(), before);
+  });
+
+  it("returns 404 when the payment doesn't exist", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    assertRefused(await removePayment(accessToken, crypto.randomUUID()), 404, paymentNotFound);
   });
 });

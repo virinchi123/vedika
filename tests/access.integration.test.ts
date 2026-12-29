@@ -71,10 +71,16 @@ const createRecords = async () => {
   } as const;
   const eventBooking = await prisma.eventBooking.create({ data: bookingData });
   const service = await prisma.service.create({
-    data: { serviceProviderId: serviceProvider.id, eventBookingId: eventBooking.id },
+    data: { serviceProviderId: serviceProvider.id, eventBookingId: eventBooking.id, customerPaidAmount: "100.00" },
   });
   const payment = await prisma.payment.create({
-    data: { mode: "CASH", amount: "100.00", date: new Date("2026-04-12"), serviceId: service.id },
+    data: {
+      mode: "CASH",
+      amount: "100.00",
+      date: new Date("2026-04-12"),
+      serviceId: service.id,
+      kind: "CUSTOMER",
+    },
   });
   const interactionData = { interactionType: "WALK_IN", occurredAt: new Date("2026-04-12T10:00:00.000Z") } as const;
   const customerInteraction = await prisma.customerInteraction.create({ data: interactionData });
@@ -127,7 +133,14 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     serviceProviderIds: [records.serviceProvider.id],
   };
   const customerInteraction = { interactionType: "PHONE_IN", occurredAt: "2026-05-12T10:00:00.000Z" };
-  const payment = { mode: "UPI", amount: "250.00", date: "2026-05-12", serviceId: records.service.id };
+  const payment = {
+    mode: "UPI",
+    amount: "250.00",
+    date: "2026-05-12",
+    serviceId: records.service.id,
+    kind: "CUSTOMER",
+    requestId: crypto.randomUUID(),
+  };
 
   return {
     "GET /event-bookings": {},
@@ -185,6 +198,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /payments/:id": { id: records.payment.id },
     "POST /payments": { body: payment },
     "PUT /payments/:id": { id: records.payment.id, body: payment },
+    "DELETE /payments/:id": { id: records.payment.id },
     "GET /services/:id": { id: records.service.id },
     "PATCH /services/:id": { id: records.service.id, body: { contractedAmount: "500.00" } },
     "GET /service-providers": {},

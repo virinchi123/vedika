@@ -7,8 +7,9 @@ info:
 
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
-    that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`, and
-    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted.
+    that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
+    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, `PUT /event-bookings/{id}`
+    keeps the event status when `eventStatusId` is omitted, and `PUT /payments/{id}` keeps an omitted `amount`.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them. Everyone else gets 403. Only Admins can use the /users, /service-categories
@@ -1236,7 +1237,7 @@ paths:
       tags: [Payments]
       operationId: listPayments
       summary: List payments
-      description: Returns payments in descending created-at order using cursor pagination. When `serviceId` is supplied, it filters to payments for that exact service.
+      description: Returns payments in descending created-at order using cursor pagination. Removed payments are left out. When `serviceId` is supplied, it filters to payments for that exact service.
       security:
         - bearerAuth: []
       parameters:
@@ -1265,7 +1266,15 @@ paths:
       tags: [Payments]
       operationId: createPayment
       summary: Create payment
-      description: Creates a payment linked to a service. `paymentProofFileId` is optional and must reference an existing file when provided.
+      description: |
+        Creates a payment linked to a service, and adds its amount to one of that service's totals: `customerPaidAmount`
+        for a `CUSTOMER` payment, `commissionPaidAmount` for a `COMMISSION`. An empty total counts as 0. Both are saved
+        together or not at all.
+
+        Send the same `requestId` when trying again. If it has already been used, for any service, the answer is 201 with
+        the payment that is stored, and nothing changes. If that payment was removed, the answer is 409.
+
+        `paymentProofFileId` is optional and must reference an existing file when provided.
       security:
         - bearerAuth: []
       requestBody:
@@ -1273,22 +1282,47 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PaymentRequest'
+              $ref: '#/components/schemas/PaymentCreateRequest'
       responses:
         '201':
-          description: Payment created
+          description: Payment created, or already stored by an earlier request with this `requestId`
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentEnvelope'
         '400':
-          $ref: '#/components/responses/BadRequestResponse'
+          description: Invalid request payload, or an amount or new total that is too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                appTooOld:
+                  value:
+                    error: Update the app to record payments.
+                invalidKind:
+                  value:
+                    error: kind must be one of CUSTOMER, COMMISSION.
+                invalidRequestId:
+                  value:
+                    error: requestId must be 8 to 100 letters, digits or hyphens.
+                tooLarge:
+                  value:
+                    error: The amount is too large.
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The `requestId` belongs to a removed payment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This payment was removed.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -1299,7 +1333,7 @@ paths:
       tags: [Payments]
       operationId: getPaymentById
       summary: Get payment by id
-      description: Returns a single payment by id.
+      description: Returns a single payment by id. A removed payment isn't found.
       security:
         - bearerAuth: []
       parameters:
@@ -1323,7 +1357,12 @@ paths:
       tags: [Payments]
       operationId: updatePayment
       summary: Replace payment
-      description: Replaces a payment using a full replacement payload.
+      description: |
+        Replaces a payment's details. A new amount changes the matching total on its service by the difference. Both are
+        saved together or not at all.
+
+        Without an `amount`, the stored one stays. The service and the kind can't change. The date, mode and proof of an
+        `UNSORTED` payment can change, but not its amount. A removed payment isn't found.
       security:
         - bearerAuth: []
       parameters:
@@ -1333,7 +1372,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PaymentRequest'
+              $ref: '#/components/schemas/PaymentUpdateRequest'
       responses:
         '200':
           description: Payment updated
@@ -1342,6 +1381,59 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaymentEnvelope'
         '400':
+          description: Invalid request, another service, or an amount or new total that is too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                otherService:
+                  value:
+                    error: A payment can't move to another service.
+                tooLarge:
+                  value:
+                    error: The amount is too large.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The amount can't change like this
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unsorted:
+                  value:
+                    error: This older payment isn't marked as customer or commission yet, so its amount can't change.
+                totalBelowZero:
+                  value:
+                    error: This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    delete:
+      tags: [Payments]
+      operationId: removePayment
+      summary: Remove payment
+      description: |
+        Removes a payment that was recorded by mistake, and takes its amount off the matching total on its service. Both
+        are saved together or not at all.
+
+        The payment and its proof file stay in the database, but no endpoint returns the payment any more. It can't be
+        brought back. An `UNSORTED` payment can't be removed.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
@@ -1349,10 +1441,19 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
-        '413':
-          $ref: '#/components/responses/PayloadTooLargeResponse'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '409':
+          description: The payment can't be removed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unsorted:
+                  value:
+                    error: This older payment isn't marked as customer or commission yet, so it can't be removed.
+                totalBelowZero:
+                  value:
+                    error: This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.
 
   /services/{id}:
     get:
@@ -1386,8 +1487,9 @@ paths:
       description: |
         Updates one or more editable financial fields on a service.
 
-        Only `contractedAmount`, `customerPaidAmount`, `grossCommission`, `deduction`, and
-        `commissionPaidAmount` are accepted. Omitted fields are left unchanged.
+        Only `contractedAmount`, `grossCommission`, and `deduction` are accepted. Omitted fields are left unchanged.
+        `customerPaidAmount` and `commissionPaidAmount` can't be sent: the server changes them when a payment is saved
+        or removed.
       security:
         - bearerAuth: []
       parameters:
@@ -1549,6 +1651,9 @@ paths:
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
 
+        A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were
+        removed don't count: they are deleted together with the `Service` row.
+
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one, and
         only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
         it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the
@@ -1579,7 +1684,10 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The event can't move to that event status, or the status or the event type is disabled
+          description: |
+            The event can't move to that event status, the status or the event type is disabled, or providers with
+            payments are missing from `serviceProviderIds`. The message names all of those providers, in alphabetical
+            order.
           content:
             application/json:
               schema:
@@ -1597,6 +1705,9 @@ paths:
                 eventTypeDisabled:
                   value:
                     error: This event type is disabled. Choose another.
+                providersHavePayments:
+                  value:
+                    error: Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2218,6 +2329,11 @@ components:
     PaymentMode:
       type: string
       enum: [CASH, BANK_TRANSFER, UPI]
+
+    PaymentKind:
+      type: string
+      enum: [CUSTOMER, COMMISSION, UNSORTED]
+      description: Whether the customer paid or a commission was paid. `UNSORTED` is an older payment that nobody has marked as either yet.
 
     CalendarEventType:
       type: string
@@ -3010,17 +3126,17 @@ components:
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
 
-    PaymentRequest:
+    PaymentCreateRequest:
       type: object
       additionalProperties: false
-      required: [mode, amount, date, serviceId]
+      required: [mode, amount, date, serviceId, kind, requestId]
       properties:
         mode:
           $ref: '#/components/schemas/PaymentMode'
         amount:
           type: string
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Positive decimal string with up to 2 fractional digits.
+          description: Positive decimal string with up to 2 fractional digits, at most 99999999.99.
         date:
           type: string
           format: date
@@ -3030,10 +3146,39 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        kind:
+          type: string
+          enum: [CUSTOMER, COMMISSION]
+        requestId:
+          type: string
+          pattern: '^[A-Za-z0-9-]{8,100}$'
+          description: An id that the caller chooses for this payment, and sends again when it tries again.
+
+    PaymentUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, date, serviceId]
+      properties:
+        mode:
+          $ref: '#/components/schemas/PaymentMode'
+        amount:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Positive decimal string with up to 2 fractional digits, at most 99999999.99. The stored amount stays when it is left out.
+        date:
+          type: string
+          format: date
+          description: Payment date in `YYYY-MM-DD` format.
+        serviceId:
+          type: string
+          description: The service that the payment already belongs to.
+        paymentProofFileId:
+          type: string
+          nullable: true
 
     Payment:
       type: object
-      required: [id, createdAt, updatedAt, mode, amount, date, serviceId, paymentProofFileId]
+      required: [id, createdAt, updatedAt, mode, amount, date, serviceId, paymentProofFileId, kind]
       properties:
         id:
           type: string
@@ -3056,6 +3201,8 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        kind:
+          $ref: '#/components/schemas/PaymentKind'
 
     PaymentEnvelope:
       type: object
@@ -3085,22 +3232,12 @@ components:
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
           description: Non-negative decimal string with up to 2 fractional digits, or null.
-        customerPaidAmount:
-          type: string
-          nullable: true
-          pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
         grossCommission:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
           description: Non-negative decimal string with up to 2 fractional digits, or null.
         deduction:
-          type: string
-          nullable: true
-          pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
-        commissionPaidAmount:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'

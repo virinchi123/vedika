@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Prisma, type EventStatusType } from "../src/generated/prisma/client.js";
+import { Prisma, type EventStatusType, type PaymentKind } from "../src/generated/prisma/client.js";
 import { EventBookingMode } from "../src/generated/prisma/enums.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
@@ -154,6 +154,7 @@ const disabledTypeMessage = "This event type is disabled. Choose another.";
 const lockStatuses = 'SELECT "id", "type", "enabled" FROM "EventStatus"';
 const lockType = 'SELECT "enabled" FROM "EventType"';
 const lockEvent = 'SELECT "eventStatusId", "eventTypeId" FROM "EventBooking"';
+const lockServices = 'SELECT "id", "customerPaidAmount"';
 
 const createEvent = async (accessToken: string, payload: EventBookingPayloadOverrides) =>
   api.post("/event-bookings").set("Authorization", `Bearer ${accessToken}`).send(payload);
@@ -1814,5 +1815,146 @@ describe("event types on events", { skip: !eventBookingTableExists }, () => {
       assertRefused(await send(unknownType), 404, "Event type not found.");
       assertRefused(await send(unknownProvider), 404, "Service provider not found.");
     }
+  });
+});
+
+describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
+  type PaymentRow = { kind: PaymentKind; removedAt?: Date };
+
+  const createVendor = async (eventBookingId: string, name: string, payments: PaymentRow[] = []) => {
+    const vendor = await createServiceProviderRecord(name);
+    await prisma.eventBooking.update({
+      where: { id: eventBookingId },
+      data: { serviceProviders: { connect: { id: vendor.id } } },
+    });
+    const service = await prisma.service.create({
+      data: {
+        serviceProviderId: vendor.id,
+        eventBookingId,
+        payments: {
+          create: payments.map((payment) => ({
+            mode: "CASH",
+            amount: "100.00",
+            date: new Date("2026-04-12"),
+            ...payment,
+          })),
+        },
+      },
+    });
+
+    return { vendorId: vendor.id, serviceId: service.id };
+  };
+
+  const stayMessage = (names: string) =>
+    `${names} can't be taken off this event, because payments are recorded for them.`;
+
+  for (const kind of ["CUSTOMER", "COMMISSION", "UNSORTED"] as const) {
+    it(`keeps a vendor that has payments: ${kind}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const references = await createReferences();
+      const { id } = await createEventBookingRecord(references);
+      await createVendor(id, "Lights", [{ kind }]);
+      await createVendor(id, "Flowers");
+      const catering = await createServiceProviderRecord("Catering");
+      const before = await readEvent(id);
+
+      const response = await updateEvent(
+        accessToken,
+        id,
+        buildEventBookingPayload(references, { customerName: "Ananya Rao", serviceProviderIds: [catering.id] }),
+      );
+
+      assertRefused(response, 409, stayMessage("Lights"));
+      assert.deepEqual(await readEvent(id), before);
+    });
+  }
+
+  it("names every vendor that has to stay", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    await createVendor(id, "Music", [{ kind: "CUSTOMER" }, { kind: "COMMISSION" }]);
+    await createVendor(id, "Flowers");
+    await createVendor(id, "catering", [{ kind: "CUSTOMER" }]);
+    const before = await readEvent(id);
+
+    const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
+
+    assertRefused(response, 409, stayMessage("catering, Music"));
+    assert.deepEqual(await readEvent(id), before);
+  });
+
+  it("takes off a vendor without payments, and one whose payments were all removed", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    const lights = await createVendor(id, "Lights", [{ kind: "CUSTOMER" }]);
+    await createVendor(id, "Flowers");
+    await createVendor(id, "Music", [{ kind: "CUSTOMER", removedAt: new Date("2026-04-13") }]);
+
+    const response = await updateEvent(
+      accessToken,
+      id,
+      buildEventBookingPayload(references, { serviceProviderIds: [lights.vendorId] }),
+    );
+
+    assert.equal(response.status, 200, response.text);
+    const { serviceProviders, services } = await readEvent(id);
+    assert.deepEqual(serviceProviders.map((vendor) => vendor.id), [lights.vendorId]);
+    assert.deepEqual(services.map((service) => service.id), [lights.serviceId]);
+    assert.deepEqual((await prisma.payment.findMany()).map(({ serviceId }) => serviceId), [lights.serviceId]);
+  });
+
+  it("keeps payments when a vendor is taken off at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+
+    for (let round = 1; round <= 20; round += 1) {
+      const { id } = await createEventBookingRecord(references);
+      const { serviceId } = await createVendor(id, `Lights ${round}`);
+
+      const [payment, change] = await Promise.all([
+        api.post("/payments").set("Authorization", `Bearer ${accessToken}`).send({
+          mode: "CASH",
+          amount: "100.00",
+          date: "2026-04-12",
+          serviceId,
+          kind: "CUSTOMER",
+          requestId: crypto.randomUUID(),
+        }),
+        updateEvent(accessToken, id, buildEventBookingPayload(references)),
+      ]);
+
+      const { serviceProviders, services } = await readEvent(id);
+      const stored = [serviceProviders.length, services.length, await prisma.payment.count({ where: { serviceId } })];
+
+      if (payment.status === 201) {
+        assertRefused(change, 409, stayMessage(`Lights ${round}`));
+        assert.deepEqual(stored, [1, 1, 1]);
+      } else {
+        assertRefused(payment, 404, "Service not found.");
+        assert.equal(change.status, 200, change.text);
+        assert.deepEqual(stored, [0, 0, 0]);
+      }
+    }
+  });
+
+  it("keeps a payment that is still being saved when its vendor is taken off", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    const { serviceId } = await createVendor(id, "Lights");
+    let pending: ReturnType<typeof updateEvent> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.payment.create({
+        data: { mode: "CASH", amount: "100.00", date: new Date("2026-04-12"), kind: "CUSTOMER", serviceId },
+      });
+      pending = updateEvent(accessToken, id, buildEventBookingPayload(references));
+      await waitForBlockedStatement(lockServices);
+    });
+
+    assertRefused(await pending!, 409, stayMessage("Lights"));
+    assert.equal(await prisma.payment.count({ where: { serviceId } }), 1);
   });
 });

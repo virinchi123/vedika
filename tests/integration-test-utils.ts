@@ -204,14 +204,14 @@ export const resetDatabase = async () => {
 };
 
 // Resolves when a statement starting with this text waits for a lock that another transaction holds.
-export const waitForBlockedStatement = async (statementStart: string): Promise<void> => {
+export const waitForBlockedStatement = async (statementStart: string, blockedCount = 1): Promise<void> => {
   for (let attempt = 0; attempt < 150; attempt += 1) {
     const [row] = await prisma.$queryRaw<Array<{ count: number }>>`
       SELECT count(*)::int AS count FROM pg_stat_activity
       WHERE datname = current_database() AND wait_event_type = 'Lock' AND starts_with(ltrim(query, E' \\n'), ${statementStart})
     `;
 
-    if (row!.count > 0) {
+    if (row!.count >= blockedCount) {
       return;
     }
 

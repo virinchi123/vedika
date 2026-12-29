@@ -8,14 +8,17 @@ import {
   parseOptionalId,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { assertAmountFits, type PaidTotalKind } from "./paid-totals.js";
 import type {
   ListPaymentsInput,
+  PaymentCreatePayload,
   PaymentListCursor,
-  PaymentPayload,
+  PaymentUpdatePayload,
 } from "./payment.service.js";
 
-const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
+export const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
 const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
+const requestIdPattern = /^[A-Za-z0-9-]{8,100}$/;
 
 const parsePaymentMode = (value: unknown): PaymentMode => {
   const normalizedValue = ensureRequiredString(value, "mode");
@@ -40,7 +43,25 @@ const parseAmount = (value: unknown): Prisma.Decimal => {
     throw new HttpError(400, "amount must be greater than 0.");
   }
 
+  assertAmountFits(amount);
+
   return amount;
+};
+
+const parseKind = (value: unknown): PaidTotalKind => {
+  if (value !== "CUSTOMER" && value !== "COMMISSION") {
+    throw new HttpError(400, "kind must be one of CUSTOMER, COMMISSION.");
+  }
+
+  return value;
+};
+
+const parseRequestId = (value: unknown): string => {
+  if (typeof value !== "string" || !requestIdPattern.test(value)) {
+    throw new HttpError(400, "requestId must be 8 to 100 letters, digits or hyphens.");
+  }
+
+  return value;
 };
 
 const parseDateOnly = (value: unknown, fieldName: string): Date => {
@@ -67,17 +88,12 @@ const parseDateOnly = (value: unknown, fieldName: string): Date => {
   return date;
 };
 
-const parsePaymentPayload = (value: unknown): PaymentPayload => {
-  const payload = ensureObject(value, "body");
-
-  return {
-    mode: parsePaymentMode(payload.mode),
-    amount: parseAmount(payload.amount),
-    date: parseDateOnly(payload.date, "date"),
-    serviceId: parseId(payload.serviceId, "serviceId"),
-    paymentProofFileId: parseOptionalId(payload.paymentProofFileId, "paymentProofFileId"),
-  };
-};
+const parsePaymentDetails = (payload: Record<string, unknown>) => ({
+  mode: parsePaymentMode(payload.mode),
+  date: parseDateOnly(payload.date, "date"),
+  serviceId: parseId(payload.serviceId, "serviceId"),
+  paymentProofFileId: parseOptionalId(payload.paymentProofFileId, "paymentProofFileId"),
+});
 
 const parsePaymentListCursor = (value: string): PaymentListCursor => {
   return parseCreatedAtCursor(value);
@@ -87,8 +103,30 @@ export const parsePaymentId = (value: unknown): string => {
   return parseId(value, "paymentId");
 };
 
-export const parseCreatePaymentInput = parsePaymentPayload;
-export const parseUpdatePaymentInput = parsePaymentPayload;
+export const parseCreatePaymentInput = (value: unknown): PaymentCreatePayload => {
+  const payload = ensureObject(value, "body");
+
+  // Older app versions send neither. They get this message whatever else is wrong.
+  if ((payload.kind ?? null) === null || (payload.requestId ?? null) === null) {
+    throw new HttpError(400, "Update the app to record payments.");
+  }
+
+  return {
+    ...parsePaymentDetails(payload),
+    amount: parseAmount(payload.amount),
+    kind: parseKind(payload.kind),
+    requestId: parseRequestId(payload.requestId),
+  };
+};
+
+export const parseUpdatePaymentInput = (value: unknown): PaymentUpdatePayload => {
+  const payload = ensureObject(value, "body");
+
+  return {
+    ...parsePaymentDetails(payload),
+    amount: payload.amount === undefined ? undefined : parseAmount(payload.amount),
+  };
+};
 
 export const parseListPaymentsInput = (value: unknown): ListPaymentsInput => {
   const query = ensureObject(value, "query");

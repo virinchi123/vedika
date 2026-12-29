@@ -20,7 +20,7 @@ export type FetchResult = {
   isComplete: boolean;
 };
 
-type NewRecording = { recording: SourceRecording; object: RecordingObject };
+export type UsableRecording = { recording: SourceRecording; object: RecordingObject };
 
 const lookUpSize = 100;
 const copiesAtOnce = 2;
@@ -45,13 +45,20 @@ export const getRegularRange = (now: Date, fetchFrom: Date): { from: Date; befor
   before: now,
 });
 
+// The message of an error that the provider didn't cause can hold a number or a link.
+export const logProviderFailure = (step: "numbers" | "list" | "audio", error: unknown): void =>
+  console.error(
+    "[recording-fetch] provider request failed",
+    JSON.stringify({ step, status: error instanceof RecordingSourceError ? error.status : null }),
+  );
+
 /** Null when `signal` ended it. */
-const readFromProvider = async (
+export const readFromProvider = async (
   source: RecordingSource,
   range: { from: Date; before: Date },
   signal: AbortSignal,
 ): Promise<{ ownNumbers: string[]; recordings: SourceRecording[] } | null> => {
-  let step = "numbers";
+  let step: "numbers" | "list" = "numbers";
 
   try {
     const ownNumbers = await source.listOwnNumbers(signal);
@@ -62,12 +69,33 @@ const readFromProvider = async (
       return null;
     }
 
-    console.error(
-      "[recording-fetch] provider request failed",
-      JSON.stringify({ step, status: error instanceof RecordingSourceError ? error.status : null }),
-    );
+    logProviderFailure(step, error);
     throw new HttpError(502, "Plivo could not be reached.");
   }
+};
+
+export const separateUsable = ({
+  ownNumbers,
+  recordings,
+}: {
+  ownNumbers: string[];
+  recordings: SourceRecording[];
+}): { usable: UsableRecording[]; skipReasons: SkipReason[] } => {
+  const ownIndianNumbers = new Set(ownNumbers.map(toIndianNumber).filter((number) => number !== null));
+  const usable: UsableRecording[] = [];
+  const skipReasons: SkipReason[] = [];
+
+  for (const recording of recordings) {
+    const object = toRecordingObject(recording, ownIndianNumbers);
+
+    if ("skipped" in object) {
+      skipReasons.push(object.skipped);
+    } else {
+      usable.push({ recording, object });
+    }
+  }
+
+  return { usable, skipReasons };
 };
 
 const logSkipped = (reasons: SkipReason[]): void => {
@@ -91,7 +119,7 @@ const logFailure = (path: string, error: unknown): void =>
   );
 
 const copyAndImport = async (
-  { recording, object: { path, recordedAt } }: NewRecording,
+  { recording, object: { path, recordedAt } }: UsableRecording,
   source: RecordingSource,
   store: RecordingStore,
   signal: AbortSignal,
@@ -115,6 +143,12 @@ const copyAndImport = async (
   return result.skipped === 0 ? "created" : "skipped";
 };
 
+/** Shows in the log whether the schedule works. */
+const finish = (result: FetchResult): FetchResult => {
+  console.info("[recording-fetch] finished", JSON.stringify(result));
+  return result;
+};
+
 /** Brings the recordings of the range that aren't in Vedika yet. One that fails doesn't end the run. */
 export const fetchRecordings = async ({
   source,
@@ -131,23 +165,10 @@ export const fetchRecordings = async ({
   const answer = await readFromProvider(source, range, signal);
 
   if (answer === null) {
-    return { ...result, isComplete: false };
+    return finish({ ...result, isComplete: false });
   }
 
-  const ownIndianNumbers = new Set(answer.ownNumbers.map(toIndianNumber).filter((number) => number !== null));
-  const usable: NewRecording[] = [];
-  const skipReasons: SkipReason[] = [];
-
-  for (const recording of answer.recordings) {
-    const object = toRecordingObject(recording, ownIndianNumbers);
-
-    if ("skipped" in object) {
-      skipReasons.push(object.skipped);
-    } else {
-      usable.push({ recording, object });
-    }
-  }
-
+  const { usable, skipReasons } = separateUsable(answer);
   logSkipped(skipReasons);
   result.skipped = skipReasons.length;
 
@@ -181,5 +202,5 @@ export const fetchRecordings = async ({
 
   await Promise.all(Array.from({ length: copiesAtOnce }, copyWaiting));
 
-  return { ...result, isComplete: result.isComplete && waiting.length === 0 };
+  return finish({ ...result, isComplete: result.isComplete && waiting.length === 0 });
 };

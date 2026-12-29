@@ -41,6 +41,10 @@ flowchart LR
     Run -->|"Direct VPC egress<br/>TCP 5432"| DB["Compute Engine: vedika-db<br/>PostgreSQL, us-central1-a"]
     Run -->|"Secret references"| Secrets["Secret Manager<br/>DATABASE_URL + JWT_SECRET"]
     Run -->|"List call-record metadata"| Bucket["Firebase Storage bucket<br/>asia-south1"]
+    Plivo["Plivo"] -->|"Call recordings"| Run
+    Run -->|"Copy new recordings"| Bucket
+    Scheduler["Cloud Scheduler"] -->|"OIDC request"| FetchRoute["POST /call-records/events/fetch-due"]
+    FetchRoute --> Run
     Bucket -->|"object finalized"| Eventarc["Eventarc trigger<br/>asia-south1"]
     Eventarc -->|"OIDC push"| EventRoute["POST /call-records/events/storage-finalized"]
     EventRoute --> Run
@@ -51,7 +55,11 @@ flowchart LR
 The API is public at the Cloud Run IAM layer because it serves mobile clients.
 Application routes enforce their own authentication. The Eventarc route uses a
 separate Google OIDC check: both the exact audience and the Eventarc service
-account email must match.
+account email must match. The route for Cloud Scheduler checks its own audience and
+account in the same way.
+
+Plivo and Cloud Scheduler are part of this from the release that introduces the
+[recording fetch](#recording-fetch).
 
 ## Current resource inventory
 
@@ -634,6 +642,9 @@ If this release introduces payment kinds, first finish steps 1 to 3 under
 If this release introduces the `/stored-files` requests, first give the server its
 [rights to stored files](#rights-to-stored-files).
 
+If this release introduces the [recording fetch](#recording-fetch), first look at
+the report of its command. Create the schedule only after the promotion.
+
 Promote only the explicit candidate revision:
 
 ```bash
@@ -1041,6 +1052,31 @@ The repository's local fixture script is ignored by Git and is not part of a
 clean checkout. Do not make production maintenance depend on that untracked
 helper until it is deliberately versioned and reviewed.
 
+## Recording fetch
+
+The server copies new call recordings from Plivo into the bucket, on a schedule and
+when someone presses Fetch Calls. [recording-fetch.md](./recording-fetch.md)
+describes the runs, the settings, the command and the log.
+
+What it needs in production:
+
+- the three `PLIVO_` settings. The password is a pinned Secret Manager reference,
+  like the other secrets
+- a service account of its own for Cloud Scheduler, and the two
+  `RECORDING_FETCH_` settings that name it and the exact route
+- one Cloud Scheduler job that sends `POST` without a body, with an OIDC token for
+  that audience, a limit of 300 seconds and one repeat
+
+Nothing else may copy the same recordings into the bucket: a call would be in
+Vedika twice.
+
+To stop it, pause the schedule. To turn it off completely, also remove all three
+`PLIVO_` settings together, because the server doesn't start with only some of
+them. Calls that were fetched stay and can be played.
+
+Before rolling back to a revision from before the recording fetch, pause the
+schedule: that revision doesn't know its request.
+
 ## Database host maintenance
 
 The database is self-managed PostgreSQL, not Cloud SQL. The maintainer owns:
@@ -1109,7 +1145,9 @@ The Firebase Storage bucket was verified with:
 - legacy ACLs still present
 - runtime service account restricted to a custom metadata-listing role
 
-The call-record importer reads metadata and never downloads audio. Review
+The call-record importer reads metadata and never downloads audio. Copying audio
+from Plivo into the bucket is a part of its own, the
+[recording fetch](#recording-fetch). Review
 bucket ACLs, uniform access, object lifecycle, retention, and soft-delete costs
 before changing them because Firebase client behavior may depend on the current
 configuration.
@@ -1208,7 +1246,11 @@ Current intended boundaries:
 - `vedika-runtime` runs the container and can access only the two runtime
   secrets, the bucket metadata-listing role needed by reconciliation, and, from
   the release that introduces `/stored-files`, its
-  [rights to stored files](#rights-to-stored-files).
+  [rights to stored files](#rights-to-stored-files). From the release that
+  introduces the [recording fetch](#recording-fetch), it can also read the secret
+  with Plivo's password.
+- the account of Cloud Scheduler can only call the service, and is the identity
+  expected by the scheduled fetch.
 - `eventarc-call-records` has Eventarc Event Receiver and is the identity
   expected by the ingestion route.
 - the Cloud Storage service agent publishes only to the generated Eventarc
@@ -1234,6 +1276,10 @@ Useful application log markers:
 - `[call-records/sync] failed`
 - `[call-records/eventarc] finalized object processed`
 - `[call-records/eventarc] finalized object persistence failed`
+- `[recording-fetch] finished`
+- `[recording-fetch] recordings skipped`
+- `[recording-fetch] recording failed`
+- `[recording-fetch] provider request failed`
 - `[http] unhandled request error`
 
 Call-record logs contain timing breakdowns and hashed object identifiers rather
@@ -1246,6 +1292,7 @@ At minimum, alert on:
 - instance startup failures
 - database connection failures
 - Eventarc push failures or growing undelivered-message age
+- failed or missing runs of the recording fetch
 - database VM stopped/unhealthy
 - disk utilization
 - PostgreSQL backup failures
@@ -1290,6 +1337,21 @@ Monitoring project separately and assign ownership.
 5. Confirm the Storage service agent still publishes to the generated topic.
 6. After recovery, run the authenticated reconciliation endpoint for the
    affected date range.
+
+### New calls stop arriving from Plivo
+
+1. Look for `[recording-fetch] finished` in the logs. If it is there after each
+   scheduled time, its counts and the lines before it say what happened to the
+   recordings.
+2. If it is missing, check that the schedule isn't paused, and the status of its
+   last run. `401` means that the audience or the account differs from the
+   server's settings, and `503` that settings are missing.
+3. `provider request failed` with `401` or `403` means that Plivo refused the
+   request: check the account id and the version of the password. With another
+   status, or `null`, check whether Plivo has an outage.
+4. Runs look back 7 days, so a shorter outage is made up by the next run. After a
+   longer one, use the [command](./recording-fetch.md#the-command) for the missing
+   days.
 
 ### Deployment builds but candidate does not start
 
@@ -1410,6 +1472,7 @@ Migration execution:
 Database recovery point:
 Database secret version:
 JWT secret version:
+Plivo secret version:
 Pre-promotion checks:
 Traffic promotion time:
 Post-promotion checks:
@@ -1428,6 +1491,7 @@ Do not include secret payloads or customer data.
   application contract and trigger context
 - [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md):
   reconciliation importer contract
+- [recording-fetch.md](./recording-fetch.md): how call recordings come from Plivo
 - [api-reference.md](./api-reference.md): human-readable API reference
 - [openapi.yaml](./openapi.yaml): machine-readable public API contract
 

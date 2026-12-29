@@ -161,3 +161,4 @@ yarn prisma:migrate:deploy
 - [Production deployment and maintenance handoff](docs/production-maintenance-handoff.md)
 - [Cloud Run and e2-micro deployment context](docs/deploy-cloud-run-e2-micro.md)
 - [Eventarc call-record ingestion](docs/call-record-eventarc.md)
+- [Fetching call recordings from Plivo](docs/recording-fetch.md)

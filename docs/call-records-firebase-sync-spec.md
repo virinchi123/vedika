@@ -4,7 +4,7 @@
 
 Introduce a synchronous, authenticated backend import that discovers call-recording objects already uploaded to Firebase Storage and creates the corresponding database metadata.
 
-The backend is a metadata importer only. It lists Cloud Storage objects and reads their object metadata; it **must never download, decode, transcode, or otherwise inspect audio bytes**.
+The importer works with metadata only. It lists Cloud Storage objects and reads their object metadata; it **must never download, decode, transcode, or otherwise inspect audio bytes**. Copying recordings from Plivo into the storage is a part of its own, described in [recording-fetch.md](./recording-fetch.md). It hands each stored file to this importer.
 
 This specification is intentionally limited to first-party call recording import. It creates one linked `PHONE_IN` or `PHONE_OUT` customer interaction for each newly imported recording, based on its folder, but does not infer event bookings, voice notes, or any other customer association.
 
@@ -22,7 +22,7 @@ This specification is intentionally limited to first-party call recording import
 ### Explicit non-goals
 
 - Uploading files from a phone, Firebase authentication setup, or Storage Rules.
-- Downloading or serving audio bytes from the backend.
+- Downloading or serving audio bytes in the importer.
 - Reconciling objects deleted from Firebase after import; importing is append-only.
 - Updating/replacing an uploaded object. The uploader promises that completed objects are immutable.
 - Automatic association of calls with an `EventBooking` or a customer. Those links will be made manually in a future feature.

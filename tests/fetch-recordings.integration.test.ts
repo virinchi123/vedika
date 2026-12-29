@@ -10,7 +10,12 @@ import pg from "pg";
 import { HttpError } from "../src/auth/http-error.js";
 import { importFinalizedCallRecord } from "../src/call-record/call-record.service.js";
 import { prisma } from "../src/lib/prisma.js";
-import { fetchRecordings, findImportedCallIds, getRegularRange } from "../src/recording-fetch/fetch-recordings.js";
+import {
+  fetchRecordings,
+  findImportedCallIds,
+  getRegularRange,
+  type FetchResult,
+} from "../src/recording-fetch/fetch-recordings.js";
 import { RecordingSourceError, type RecordingSource } from "../src/recording-fetch/recording-source.js";
 import type { RecordingStore } from "../src/recording-fetch/recording-store.js";
 import { createRecording, customer, MemorySource, MemoryStore, own } from "./fake-recordings.js";
@@ -39,6 +44,9 @@ const captureLog = (t: TestContext): string[] => {
 
   return lines;
 };
+
+/** What each finished run logs. */
+const finished = (result: FetchResult): string => `[recording-fetch] finished ${JSON.stringify(result)}`;
 
 const waitUntil = async (isTrue: () => boolean): Promise<void> => {
   for (let attempt = 0; attempt < 500; attempt += 1) {
@@ -211,7 +219,7 @@ describe("one run of the recording fetch", () => {
 
       assert.deepEqual(await run(new MemorySource([createRecording(1)]), store), expected);
       await assertCalls([1]);
-      assert.deepEqual(log, []);
+      assert.deepEqual(log, [finished(expected)]);
     });
 
     it("makes one call when both start together", async (t) => {
@@ -225,7 +233,7 @@ describe("one run of the recording fetch", () => {
       assert.deepEqual(await run(new MemorySource([createRecording(1)]), store), expected);
       assert.equal((await event)?.result.skipped, 0);
       await assertCalls([1]);
-      assert.deepEqual(log, []);
+      assert.deepEqual(log, [finished(expected)]);
     });
 
     it("makes one call when that is saved while the run saves its own", async (t) => {
@@ -255,7 +263,7 @@ describe("one run of the recording fetch", () => {
       assert.deepEqual(await run(new MemorySource([createRecording(1)]), store), expected);
       await event;
       await assertCalls([1]);
-      assert.deepEqual(log, []);
+      assert.deepEqual(log, [finished(expected)]);
     });
 
     it("makes one call when that comes between looking for the call and for the file", async (t) => {
@@ -274,7 +282,7 @@ describe("one run of the recording fetch", () => {
       assert.deepEqual(await run(new MemorySource([createRecording(1)]), new MemoryStore()), expected);
       assert.equal(isPending, false);
       await assertCalls([1]);
-      assert.deepEqual(log, []);
+      assert.deepEqual(log, [finished(expected)]);
     });
   });
 
@@ -291,7 +299,7 @@ describe("one run of the recording fetch", () => {
     assert.deepEqual(results, [expected, expected]);
     assert.equal(store.files.size, 3);
     await assertCalls([1, 2, 3]);
-    assert.deepEqual(log, []);
+    assert.deepEqual(log, [finished(expected), finished(expected)]);
   });
 
   it("goes on after a failure, and the next run finishes what failed", async (t) => {
@@ -378,14 +386,10 @@ describe("one run of the recording fetch", () => {
       createRecording(4, { to: "sip:made-up@phone.plivo.com" }),
     ]);
 
-    assert.deepEqual(await run(source, new MemoryStore()), {
-      created: 1,
-      alreadyImported: 0,
-      skipped: 3,
-      failed: 0,
-      isComplete: true,
-    });
+    const expected = { created: 1, alreadyImported: 0, skipped: 3, failed: 0, isComplete: true };
+    assert.deepEqual(await run(source, new MemoryStore()), expected);
     assert.deepEqual(log.sort(), [
+      finished(expected),
       '[recording-fetch] recordings skipped {"reason":"no_start_time","count":1}',
       '[recording-fetch] recordings skipped {"reason":"not_an_indian_number","count":2}',
     ]);
@@ -399,8 +403,9 @@ describe("one run of the recording fetch", () => {
     const result = await run(new MemorySource([createRecording(1)]), new MemoryStore());
 
     assert.deepEqual(result, { created: 0, alreadyImported: 0, skipped: 1, failed: 0, isComplete: true });
-    assert.equal(log.length, 1);
+    assert.equal(log.length, 2);
     assert.match(log[0]!, /"reasonCode":"orphaned_file"/);
+    assert.equal(log[1], finished(result));
   });
 
   it("starts with the newest and copies at most two at a time", async () => {
@@ -446,17 +451,12 @@ describe("one run of the recording fetch", () => {
     await waitUntil(() => source.opened.length === 3);
     stop.abort();
 
-    assert.deepEqual(await running, {
-      created: 1,
-      alreadyImported: 0,
-      skipped: 0,
-      failed: 0,
-      isComplete: false,
-    });
+    const expected = { created: 1, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
+    assert.deepEqual(await running, expected);
     assert.equal(source.opened.length, 3);
     assert.ok(source.opened.every(({ stream }) => stream.destroyed));
     assert.deepEqual([...store.files.keys()], [pathOf(1)]);
-    assert.deepEqual(log, []);
+    assert.deepEqual(log, [finished(expected)]);
 
     assert.deepEqual(await run(new MemorySource(recordings), store), {
       created: 3,
@@ -482,14 +482,9 @@ describe("one run of the recording fetch", () => {
       };
       Object.assign(source, { [method]: (...args: unknown[]) => wait(args.at(-1) as AbortSignal) });
 
-      assert.deepEqual(await run(source, new MemoryStore(), stop.signal), {
-        created: 0,
-        alreadyImported: 0,
-        skipped: 0,
-        failed: 0,
-        isComplete: false,
-      });
-      assert.deepEqual(log, []);
+      const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
+      assert.deepEqual(await run(source, new MemoryStore(), stop.signal), expected);
+      assert.deepEqual(log, [finished(expected)]);
     });
 
     for (const { error, status } of [
@@ -550,8 +545,8 @@ describe("one run of the recording fetch", () => {
       failed: 3,
       isComplete: true,
     });
-    // One for the reason, three for the failures, and two of the import.
-    assert.equal(log.length, 6, log.join("\n"));
+    // One for the reason, three for the failures, two of the import, and one at the end.
+    assert.equal(log.length, 7, log.join("\n"));
     assert.doesNotMatch(log.join("\n"), /98765|6591234567|recording-\d|call-recordings\/|https?:|link-\d|plivo\.com/);
   });
 });

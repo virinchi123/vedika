@@ -22,11 +22,16 @@ import {
 import type { StaffRole } from "../src/generated/prisma/client.js";
 import { createCrudRouter } from "../src/lib/crud-router.js";
 import { prisma } from "../src/lib/prisma.js";
+import {
+  resetRecordingFetchForTesting,
+  setRecordingFetchForTesting,
+} from "../src/recording-fetch/recording-fetch.router.js";
 import { roleAssignmentRouter } from "../src/role-assignment/role-assignment.router.js";
 import { serviceCategoryRouter } from "../src/service-category/service-category.router.js";
 import { serviceGradeRouter } from "../src/service-grade/service-grade.router.js";
 import { storedFileRouter } from "../src/stored-file/stored-file.router.js";
 import { userRouter } from "../src/user/user.router.js";
+import { createRecording, MemorySource, MemoryStore } from "./fake-recordings.js";
 import {
   api,
   authenticateAs,
@@ -53,9 +58,17 @@ beforeEach(() => {
       }
     },
   });
+  setRecordingFetchForTesting({
+    source: new MemorySource([createRecording(1)]),
+    store: new MemoryStore(),
+    fetchFrom: new Date(0),
+  });
 });
 
-afterEach(resetCallRecordStorageForTesting);
+afterEach(() => {
+  resetCallRecordStorageForTesting();
+  resetRecordingFetchForTesting();
+});
 
 const createRecords = async () => {
   const eventStatus = await prisma.eventStatus.create({ data: { name: "Enquiry", type: "PURSUIT" } });
@@ -195,6 +208,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /call-records": {},
     "GET /call-records/:id": { id: records.callRecord.id },
     "POST /call-records/sync": { body: { fromDate: formatCalendarDate(today) } },
+    "POST /call-records/fetches": {},
     "GET /customer-interactions": {},
     "GET /customer-interactions/:id": { id: records.customerInteraction.id },
     "POST /customer-interactions": { body: customerInteraction },
@@ -468,10 +482,14 @@ describe("business routes", () => {
       ].sort(),
     );
 
-    // Cloud Storage calls the last one, with its own authentication.
+    // Cloud Storage and Cloud Scheduler call the last two, each with its own authentication.
     assert.deepEqual(
       businessRoutes.sort(),
-      [...expectedRoutes, "POST /call-records/events/storage-finalized"].sort(),
+      [
+        ...expectedRoutes,
+        "POST /call-records/events/storage-finalized",
+        "POST /call-records/events/fetch-due",
+      ].sort(),
     );
   });
 

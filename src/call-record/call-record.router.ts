@@ -5,6 +5,7 @@ import { requireGoogleCaller } from "../auth/google-identity.middleware.js";
 import { appConfig } from "../config/app.js";
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
+import { recordingFetchRouter } from "../recording-fetch/recording-fetch.router.js";
 import {
   getCallRecordById,
   importFinalizedCallRecord,
@@ -108,6 +109,7 @@ callRecordRouter.post(
   }),
 );
 
+callRecordRouter.use(recordingFetchRouter);
 callRecordRouter.use(authenticatedCallRecordRouter);
 
 authenticatedCallRecordRouter.post(

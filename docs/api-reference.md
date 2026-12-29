@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `73` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, and `46` protected business routes.
+Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `47` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -1888,6 +1888,50 @@ Synchronously imports Firebase call-recording metadata from the configured bucke
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `502` Firebase Storage listing or metadata failure
+  - `500` unexpected persistence failure
+
+### POST /call-records/fetches
+
+Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo into the private file storage, and makes their calls as `POST /call-records/sync` does. It never goes back further than the first day set on the server. It stops after 20 seconds. What isn't done by then, or failed, comes with the next run. Runs can overlap: each call is there once.
+
+- Auth: bearer access token required
+- Request: no body
+- Success `200`:
+
+```json
+{
+  "fetch": {
+    "created": 3,
+    "alreadyImported": 40,
+    "skipped": 2,
+    "failed": 0,
+    "isComplete": true
+  }
+}
+```
+
+- `created` counts the new calls in Vedika, and `alreadyImported` those that were there before.
+- `skipped` counts recordings that can't be a call in Vedika, such as calls with foreign numbers.
+- `failed` counts recordings that the next run tries again. They don't end the run.
+- `isComplete` is `false` when the time was up first.
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `Plivo could not be reached.` when its phone numbers or its list of recordings can't be read
+  - `503` with `Fetching from Plivo isn't set up.` when the server has no settings for it
+  - `500` unexpected persistence failure
+
+### POST /call-records/events/fetch-due
+
+Does the same as `POST /call-records/fetches`, but stops after 240 seconds. Cloud Scheduler calls it.
+
+- Auth: `Authorization: Bearer <identity token>`, with the token that Google issues to the service account of Cloud Scheduler. A user's access token returns `401`.
+- Request: no body
+- Success `200`: as for `POST /call-records/fetches`
+- Common errors:
+  - `401` missing or invalid identity token
+  - `502` with `Plivo could not be reached.` when its phone numbers or its list of recordings can't be read
+  - `503` with `Fetching from Plivo isn't set up.` when the server has no settings for it, or none for the identity of Cloud Scheduler
   - `500` unexpected persistence failure
 
 ## Calendar Events

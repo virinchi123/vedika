@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { PassThrough, Readable, Writable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { format } from "node:util";
@@ -12,91 +11,19 @@ import { HttpError } from "../src/auth/http-error.js";
 import { importFinalizedCallRecord } from "../src/call-record/call-record.service.js";
 import { prisma } from "../src/lib/prisma.js";
 import { fetchRecordings, findImportedCallIds, getRegularRange } from "../src/recording-fetch/fetch-recordings.js";
-import {
-  RecordingSourceError,
-  type RecordingSource,
-  type SourceRecording,
-} from "../src/recording-fetch/recording-source.js";
+import { RecordingSourceError, type RecordingSource } from "../src/recording-fetch/recording-source.js";
 import type { RecordingStore } from "../src/recording-fetch/recording-store.js";
+import { createRecording, customer, MemorySource, MemoryStore, own } from "./fake-recordings.js";
 import { setupIntegrationTestLifecycle, waitForBlockedStatement } from "./integration-test-utils.js";
 
-const own = "9876500001";
 const otherOwn = "9876500002";
-const customer = "9876500010";
 const range = { from: new Date("2026-12-22T12:00:00Z"), before: new Date("2026-12-29T12:00:00Z") };
-
-/** The higher the number, the older the call. */
-const createRecording = (number: number, fields: Partial<SourceRecording> = {}): SourceRecording => ({
-  id: `recording-${number}`,
-  callId: `call-uuid-${number}`,
-  from: `91${customer}`,
-  to: `91${own}`,
-  format: "mp3",
-  startedAt: new Date(Date.parse("2026-12-29T10:00:00.250Z") - number * 60_000),
-  durationMs: 60_000,
-  audioUrl: `https://media.plivo.com/link-${number}.mp3`,
-  ...fields,
-});
 
 const pathOf = (number: number): string =>
   `call-recordings/incoming/2026/12/29/recording-${number}__${customer}__${own}.mp3`;
 
 const importStorageEvent = (path: string, recordedAt: Date) =>
   importFinalizedCallRecord({ path, timeCreated: new Date(), recordedAt: recordedAt.toISOString() });
-
-class MemorySource implements RecordingSource {
-  readonly opened: { id: string; stream: Readable }[] = [];
-  readonly audio = new Map<string, () => Readable>();
-  beforeOpening = async (): Promise<void> => {};
-
-  constructor(readonly recordings: SourceRecording[]) {}
-
-  async listOwnNumbers(): Promise<string[]> {
-    return ["919876500001", "+919876500002", "6591234567"];
-  }
-
-  async listRecordings(): Promise<SourceRecording[]> {
-    return this.recordings;
-  }
-
-  async openAudio({ id }: SourceRecording, signal: AbortSignal): Promise<{ stream: Readable; contentType: string }> {
-    signal.throwIfAborted();
-    const stream = this.audio.get(id)?.() ?? Readable.from([Buffer.from(`audio of ${id}`)]);
-    this.opened.push({ id, stream });
-    await this.beforeOpening();
-    return { stream, contentType: "audio/mpeg" };
-  }
-}
-
-class MemoryStore implements RecordingStore {
-  readonly files = new Map<string, { audio: string; contentType: string; recordedAt: Date }>();
-  afterSaving = async (_path: string, _recordedAt: Date): Promise<void> => {};
-
-  async save({
-    path,
-    recordedAt,
-    contentType,
-    audio,
-    signal,
-  }: Parameters<RecordingStore["save"]>[0]): Promise<"saved" | "already there"> {
-    const chunks: Buffer[] = [];
-    const collect = new Writable({
-      write: (chunk: Buffer, _encoding, done) => {
-        chunks.push(chunk);
-        done();
-      },
-    });
-    await pipeline(audio, collect, { signal });
-
-    if (this.files.has(path)) {
-      return "already there";
-    }
-
-    this.files.set(path, { audio: Buffer.concat(chunks).toString(), contentType, recordedAt });
-    await this.afterSaving(path, recordedAt);
-    return "saved";
-  }
-}
 
 const run = (source: RecordingSource, store: RecordingStore, signal = new AbortController().signal) =>
   fetchRecordings({ source, store, range, signal });

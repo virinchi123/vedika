@@ -7,7 +7,7 @@ const args = [
   "tsx",
   "--input-type=module",
   "--eval",
-  'const { appConfig } = await import("./src/config/app.ts"); console.log(appConfig.trustProxyHops);',
+  'const { appConfig } = await import("./src/config/app.ts"); console.log(JSON.stringify(appConfig));',
 ];
 
 const optionsFor = (environment: Record<string, string>) => ({
@@ -22,19 +22,21 @@ const optionsFor = (environment: Record<string, string>) => ({
   },
 });
 
-const readTrustProxyHops = (environment: Record<string, string>): string =>
-  execFileSync(process.execPath, args, optionsFor(environment)).trim();
+const readConfig = (environment: Record<string, string>): Record<string, unknown> =>
+  JSON.parse(execFileSync(process.execPath, args, optionsFor(environment))) as Record<string, unknown>;
+
+const readTrustProxyHops = (environment: Record<string, string>): unknown => readConfig(environment).trustProxyHops;
 
 describe("TRUST_PROXY_HOPS", () => {
   it("defaults to 1 in production and 0 elsewhere", () => {
-    assert.equal(readTrustProxyHops({ NODE_ENV: "production" }), "1");
-    assert.equal(readTrustProxyHops({ NODE_ENV: "development" }), "0");
-    assert.equal(readTrustProxyHops({}), "0");
+    assert.equal(readTrustProxyHops({ NODE_ENV: "production" }), 1);
+    assert.equal(readTrustProxyHops({ NODE_ENV: "development" }), 0);
+    assert.equal(readTrustProxyHops({}), 0);
   });
 
   it("uses the value it is given", () => {
-    assert.equal(readTrustProxyHops({ NODE_ENV: "production", TRUST_PROXY_HOPS: "0" }), "0");
-    assert.equal(readTrustProxyHops({ TRUST_PROXY_HOPS: "2" }), "2");
+    assert.equal(readTrustProxyHops({ NODE_ENV: "production", TRUST_PROXY_HOPS: "0" }), 0);
+    assert.equal(readTrustProxyHops({ TRUST_PROXY_HOPS: "2" }), 2);
   });
 
   it("stops startup unless it is a non-negative integer", () => {
@@ -43,6 +45,67 @@ describe("TRUST_PROXY_HOPS", () => {
 
       assert.equal(status, 1, value);
       assert.match(stderr, /TRUST_PROXY_HOPS must be a non-negative integer\./, value);
+    }
+  });
+});
+
+describe("the settings for fetching recordings", () => {
+  const plivo = { PLIVO_AUTH_ID: "MADE-UP-ID", PLIVO_AUTH_TOKEN: "made-up-token", PLIVO_FETCH_FROM: "2026-12-28" };
+  const names = Object.keys(plivo) as (keyof typeof plivo)[];
+
+  const assertStops = (environment: Record<string, string>, message: string): void => {
+    const { status, stderr } = spawnSync(process.execPath, args, optionsFor(environment));
+
+    assert.equal(status, 1, stderr);
+    assert.ok(stderr.includes(`Error: ${message}\n`), stderr);
+
+    for (const value of Object.values(environment).filter((value) => value !== "")) {
+      assert.ok(!stderr.includes(value), "The text holds the value of a setting.");
+    }
+  };
+
+  it("are null without any of them", () => {
+    const config = readConfig({});
+
+    assert.equal(config.plivo, null);
+    assert.equal(config.recordingFetchAudience, null);
+    assert.equal(config.recordingFetchServiceAccountEmail, null);
+  });
+
+  it("start with the first day in India, with or without the scheduler's", () => {
+    const expected = { authId: "MADE-UP-ID", authToken: "made-up-token", fetchFrom: "2026-12-27T18:30:00.000Z" };
+    const withoutScheduler = readConfig(plivo);
+    const complete = readConfig({
+      ...plivo,
+      RECORDING_FETCH_AUDIENCE: "https://example.run.app/scheduled",
+      RECORDING_FETCH_SERVICE_ACCOUNT_EMAIL: "scheduler@example-project.iam.gserviceaccount.com",
+    });
+
+    assert.deepEqual(withoutScheduler.plivo, expected);
+    assert.equal(withoutScheduler.recordingFetchAudience, null);
+    assert.deepEqual(complete.plivo, expected);
+    assert.equal(complete.recordingFetchAudience, "https://example.run.app/scheduled");
+    assert.equal(
+      complete.recordingFetchServiceAccountEmail,
+      "scheduler@example-project.iam.gserviceaccount.com",
+    );
+  });
+
+  it("stop startup when some of the three for Plivo are missing or empty", () => {
+    for (const name of names) {
+      const others = names.filter((other) => other !== name);
+
+      assertStops({ [name]: plivo[name] }, `${others.join(" and ")} must be set too, to fetch from Plivo.`);
+      assertStops({ ...plivo, [name]: "" }, `${name} must be set too, to fetch from Plivo.`);
+    }
+  });
+
+  it("stop startup when the first day doesn't exist", () => {
+    for (const day of ["2026-02-30", "2026-13-01", "28-12-2026", "2026-12-28T10:00:00Z", "yesterday"]) {
+      assertStops(
+        { ...plivo, PLIVO_FETCH_FROM: day },
+        "PLIVO_FETCH_FROM must be a day that exists, written as YYYY-MM-DD.",
+      );
     }
   });
 });

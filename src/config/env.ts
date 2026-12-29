@@ -74,6 +74,37 @@ const resolveDatabaseConnectionUrl = (): string => {
 const databaseConnectionUrl = resolveDatabaseConnectionUrl();
 const parsedDatabaseUrl = new URL(databaseConnectionUrl);
 
+/** The start of a day in India. */
+const parseDayInIndia = (name: string, value: string): Date => {
+  const startInUtc = new Date(`${value}T00:00:00Z`);
+
+  // A day such as 2026-02-30 becomes one in March.
+  if (Number.isNaN(startInUtc.getTime()) || startInUtc.toISOString().slice(0, 10) !== value) {
+    throw new Error(`${name} must be a day that exists, written as YYYY-MM-DD.`);
+  }
+
+  return new Date(`${value}T00:00:00+05:30`);
+};
+
+const resolvePlivo = (): { authId: string; authToken: string; fetchFrom: Date } | null => {
+  const { PLIVO_AUTH_ID: authId, PLIVO_AUTH_TOKEN: authToken, PLIVO_FETCH_FROM: fetchFrom } = process.env;
+
+  if (!authId && !authToken && !fetchFrom) {
+    return null;
+  }
+
+  if (!authId || !authToken || !fetchFrom) {
+    const missing = Object.entries({
+      PLIVO_AUTH_ID: authId,
+      PLIVO_AUTH_TOKEN: authToken,
+      PLIVO_FETCH_FROM: fetchFrom,
+    }).flatMap(([name, value]) => (value ? [] : [name]));
+    throw new Error(`${missing.join(" and ")} must be set too, to fetch from Plivo.`);
+  }
+
+  return { authId, authToken, fetchFrom: parseDayInIndia("PLIVO_FETCH_FROM", fetchFrom) };
+};
+
 export const runtimeConfig = {
   nodeEnv,
   app: {
@@ -109,5 +140,10 @@ export const runtimeConfig = {
   callRecordEvents: {
     audience: process.env.CALL_RECORD_EVENTARC_AUDIENCE ?? null,
     serviceAccountEmail: process.env.CALL_RECORD_EVENTARC_SERVICE_ACCOUNT_EMAIL ?? null,
+  },
+  plivo: resolvePlivo(),
+  recordingFetch: {
+    audience: process.env.RECORDING_FETCH_AUDIENCE || null,
+    serviceAccountEmail: process.env.RECORDING_FETCH_SERVICE_ACCOUNT_EMAIL || null,
   },
 } as const;

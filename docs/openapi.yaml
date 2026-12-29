@@ -1486,6 +1486,53 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /call-records/fetches:
+    post:
+      tags: [Call Records]
+      operationId: fetchCallRecordings
+      summary: Fetch new call recordings from Plivo
+      description: |
+        Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo into the private file storage, and
+        makes their calls as `POST /call-records/sync` does. It never goes back further than the first day set on the
+        server.
+
+        It stops after 20 seconds. What isn't done by then, or failed, comes with the next run. Runs can overlap: each
+        call is there once.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RecordingFetchResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/PlivoUnavailableResponse'
+        '503':
+          $ref: '#/components/responses/PlivoNotSetUpResponse'
+  /call-records/events/fetch-due:
+    post:
+      tags: [Call Records]
+      operationId: fetchDueCallRecordings
+      summary: Fetch new call recordings from Plivo on schedule
+      description: Does the same as `POST /call-records/fetches`, but stops after 240 seconds. Only Cloud Scheduler can call it, with its Google identity token. A user's access token returns 401.
+      security:
+        - googleIdentity: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RecordingFetchResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/PlivoUnavailableResponse'
+        '503':
+          $ref: '#/components/responses/PlivoNotSetUpResponse'
+
   /files:
     post:
       tags: [Files]
@@ -2794,6 +2841,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    googleIdentity:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: An identity token that Google issues to the service account of Cloud Scheduler
   parameters:
     IdParam:
       name: id
@@ -2882,6 +2934,28 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: File storage could not be reached.
+    RecordingFetchResponse:
+      description: The run ended, and these are its counts
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RecordingFetchEnvelope'
+    PlivoUnavailableResponse:
+      description: Plivo's phone numbers or its list of recordings could not be read
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Plivo could not be reached.
+    PlivoNotSetUpResponse:
+      description: The server has no settings for this fetch
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Fetching from Plivo isn't set up.
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -4171,6 +4245,37 @@ components:
         skipped:
           type: integer
           minimum: 0
+
+    RecordingFetchEnvelope:
+      type: object
+      required: [fetch]
+      properties:
+        fetch:
+          $ref: '#/components/schemas/RecordingFetchResult'
+
+    RecordingFetchResult:
+      type: object
+      required: [created, alreadyImported, skipped, failed, isComplete]
+      properties:
+        created:
+          type: integer
+          minimum: 0
+          description: New calls in Vedika
+        alreadyImported:
+          type: integer
+          minimum: 0
+          description: Calls that were there before
+        skipped:
+          type: integer
+          minimum: 0
+          description: Recordings that can't be a call in Vedika, such as calls with foreign numbers
+        failed:
+          type: integer
+          minimum: 0
+          description: Recordings that the next run tries again
+        isComplete:
+          type: boolean
+          description: False when the time was up first
 
     CallRecord:
       type: object

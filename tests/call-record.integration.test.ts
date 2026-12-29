@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { generateKeyPair, SignJWT, jwtVerify } from "jose";
 
 import { fileBucketName } from "../src/config/storage.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
-  resetCallRecordEventarcAuthForTesting,
-  setCallRecordEventarcAuthForTesting,
-} from "../src/call-record/call-record-event-auth.middleware.js";
+  resetGoogleIdentityForTesting,
+  setGoogleIdentityForTesting,
+} from "../src/auth/google-identity.middleware.js";
 import {
   importFinalizedCallRecord,
   resetCallRecordStorageForTesting,
@@ -87,15 +88,18 @@ const eventarcAudience =
   "https://example.run.app/call-records/events/storage-finalized";
 const eventarcServiceAccountEmail =
   "eventarc-call-records@example-project.iam.gserviceaccount.com";
+const eventarcCaller = {
+  audience: eventarcAudience,
+  serviceAccountEmail: eventarcServiceAccountEmail,
+};
 const googleIssuer = "https://accounts.google.com";
 
 const configureEventarcTestIdentity = async () => {
   const { privateKey, publicKey } = await generateKeyPair("RS256");
 
-  setCallRecordEventarcAuthForTesting({
-    audience: eventarcAudience,
-    serviceAccountEmail: eventarcServiceAccountEmail,
-    verifyIdentityToken: async (token, audience) => {
+  setGoogleIdentityForTesting({
+    callers: { Eventarc: eventarcCaller },
+    verify: async (token, audience) => {
       const { payload } = await jwtVerify(token, publicKey, {
         audience,
         issuer: ["https://accounts.google.com", "accounts.google.com"],
@@ -192,11 +196,11 @@ setupIntegrationTestLifecycle();
 
 after(() => {
   resetCallRecordStorageForTesting();
-  resetCallRecordEventarcAuthForTesting();
+  resetGoogleIdentityForTesting();
 });
 
 afterEach(() => {
-  resetCallRecordEventarcAuthForTesting();
+  resetGoogleIdentityForTesting();
 });
 
 describe("call record routes", () => {
@@ -427,6 +431,58 @@ describe("call record routes", () => {
       }),
       null,
     );
+  });
+
+  it("answers a refused storage event with Eventarc's own messages", async () => {
+    const send = (authorization?: string) => {
+      const request = api.post("/call-records/events/storage-finalized");
+      return authorization === undefined ? request : request.set("Authorization", authorization);
+    };
+    const answers = [await send()];
+    const signIdentityToken = await configureEventarcTestIdentity();
+    answers.push(
+      await send(),
+      await send("Basic abc"),
+      await send("Bearer abc"),
+      await send(`Bearer ${await signIdentityToken({ emailVerified: false })}`),
+    );
+
+    assert.deepEqual(
+      answers.map(({ status, body }) => [status, body.error]),
+      [
+        [503, "Call-record Eventarc ingestion is not configured."],
+        [401, "Missing Eventarc identity token."],
+        [401, "Invalid Eventarc identity token."],
+        [401, "Invalid or expired Eventarc identity token."],
+        [401, "Invalid Eventarc identity token."],
+      ],
+    );
+  });
+
+  it("logs how long checking Eventarc's identity took", async (context) => {
+    setGoogleIdentityForTesting({
+      callers: { Eventarc: eventarcCaller },
+      verify: async () => {
+        await setTimeout(50);
+        return { email: eventarcServiceAccountEmail, email_verified: true };
+      },
+    });
+    const info = context.mock.method(console, "info", () => {});
+
+    const response = await sendStorageFinalizedEvent("any", {
+      path: "somewhere-else/file.txt",
+      timeCreated: new Date(),
+      recordedAt: null,
+    });
+
+    assert.equal(response.status, 204);
+    const log = info.mock.calls
+      .map((call): unknown[] => call.arguments)
+      .find(([message]) => message === "[call-records/eventarc] finalized object ignored");
+    const { timings } = JSON.parse(String(log?.[1])) as { timings: { totalMs: number; authMs: number } };
+    // Timers may fire a moment early.
+    assert.ok(timings.authMs >= 45, String(timings.authMs));
+    assert.ok(timings.totalMs >= timings.authMs);
   });
 
   it("validates the CloudEvent envelope after authenticating Eventarc", async () => {

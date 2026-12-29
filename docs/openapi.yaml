@@ -31,6 +31,7 @@ tags:
   - name: Event Types
   - name: Service Providers
   - name: Files
+  - name: Stored Files
   - name: Call Records
   - name: Calendar Events
   - name: Payments
@@ -1521,6 +1522,123 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
+  /stored-files:
+    get:
+      tags: [Stored Files]
+      operationId: listStoredFiles
+      summary: List the stored files of an event
+      description: Returns the event's files sorted by `createdAt` descending, without pagination. An event without files has an empty list.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: eventBookingId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,128}$'
+        - name: kind
+          in: query
+          required: true
+          description: |
+            `documents` are the files under `documents/{eventBookingId}/`, except voice notes. `voice-notes` are the
+            files under `walk-ins/{eventBookingId}/` and `documents/{eventBookingId}/voice-notes/`.
+          schema:
+            type: string
+            enum: [documents, voice-notes]
+      responses:
+        '200':
+          description: The event's files
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFilesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/details:
+    post:
+      tags: [Stored Files]
+      operationId: getStoredFile
+      summary: Describe a stored file
+      description: Returns one file by its path. A Viewer can use it too.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFilePathRequest'
+      responses:
+        '200':
+          description: The file, or null when it isn't there
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFileEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/links:
+    post:
+      tags: [Stored Files]
+      operationId: createStoredFileLink
+      summary: Create a link to a stored file
+      description: Creates a link that opens one file, without a bearer token, for 10 minutes. A Viewer can use it too.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFilePathRequest'
+      responses:
+        '200':
+          description: The link, or null when the file isn't there
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFileLinkEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
   /call-records/{id}:
     get:
       tags: [Call Records]
@@ -2539,6 +2657,12 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
 
 components:
+  headers:
+    NoStore:
+      description: The answer must not be kept.
+      schema:
+        type: string
+        enum: [no-store]
   securitySchemes:
     bearerAuth:
       type: http
@@ -2624,6 +2748,14 @@ components:
             contentEncoding:
               value:
                 error: Request body must use a supported content encoding.
+    FileStorageUnavailableResponse:
+      description: The file storage could not be reached
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: File storage could not be reached.
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -3716,6 +3848,71 @@ components:
       properties:
         file:
           $ref: '#/components/schemas/File'
+
+    StoredFile:
+      type: object
+      required: [gcsPath, sizeInBytes, contentType, createdAt, labels]
+      properties:
+        gcsPath:
+          type: string
+        sizeInBytes:
+          type: integer
+          minimum: 0
+        contentType:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        labels:
+          type: object
+          description: Texts that were stored with the file, such as `originalName`.
+          additionalProperties:
+            type: string
+
+    StoredFilesEnvelope:
+      type: object
+      required: [files]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoredFile'
+
+    StoredFileEnvelope:
+      type: object
+      required: [file]
+      properties:
+        file:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/StoredFile'
+
+    StoredFilePathRequest:
+      type: object
+      required: [gcsPath]
+      properties:
+        gcsPath:
+          type: string
+          description: |
+            Starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. At most
+            1,024 bytes, no control characters, and no part that is empty, `.` or `..`.
+
+    StoredFileLinkEnvelope:
+      type: object
+      required: [link]
+      properties:
+        link:
+          type: object
+          nullable: true
+          required: [url, expiresAt]
+          properties:
+            url:
+              type: string
+              format: uri
+            expiresAt:
+              type: string
+              format: date-time
 
     CallRecordSyncRequest:
       type: object

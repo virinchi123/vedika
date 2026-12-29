@@ -25,6 +25,7 @@ import { prisma } from "../src/lib/prisma.js";
 import { roleAssignmentRouter } from "../src/role-assignment/role-assignment.router.js";
 import { serviceCategoryRouter } from "../src/service-category/service-category.router.js";
 import { serviceGradeRouter } from "../src/service-grade/service-grade.router.js";
+import { storedFileRouter } from "../src/stored-file/stored-file.router.js";
 import { userRouter } from "../src/user/user.router.js";
 import {
   api,
@@ -402,6 +403,11 @@ describe("business routes", () => {
         continue;
       }
 
+      if ((layer.handle as unknown) === storedFileRouter) {
+        otherRoutes.push(...listRoutes(storedFileRouter.stack as unknown as RouterLayer[], "/stored-files"));
+        continue;
+      }
+
       if ((layer.handle as unknown) === roleAssignmentRouter) {
         otherRoutes.push(...listRoutes(roleAssignmentRouter.stack as unknown as RouterLayer[], "/role-assignments"));
         continue;
@@ -426,7 +432,8 @@ describe("business routes", () => {
     assert.deepEqual(pathlessHandlers, ["<anonymous>/3", "jsonParser/3", "<anonymous>/4"]);
 
     // buildRequests has none of these. Service categories and grades are business data that a Manager can read but not
-    // change, and the others give no access to business data. Apart from /health, each has its own tests.
+    // change, stored files are also read with POST requests, and the others give no access to business data. Apart from
+    // /health, each has its own tests.
     assert.deepEqual(
       otherRoutes.sort(),
       [
@@ -445,6 +452,9 @@ describe("business routes", () => {
         "PATCH /service-categories",
         "GET /service-grades",
         "POST /service-grades",
+        "GET /stored-files",
+        "POST /stored-files/details",
+        "POST /stored-files/links",
         "GET /role-assignments",
         "POST /role-assignments/staff",
         "DELETE /role-assignments/staff/:role/:userId",

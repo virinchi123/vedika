@@ -40,8 +40,7 @@ const parseSize = (value: unknown): number => {
   return value;
 };
 
-export const parseNewPackageFile = (value: unknown, itemName: string): NewPackageFile => {
-  const { gcsPath, ...file } = ensureObject(value, itemName);
+export const parsePackageFilePath = (gcsPath: unknown): { gcsPath: string; extension: string } => {
   const extension = typeof gcsPath === "string" ? pathPattern.exec(gcsPath)?.[1] : undefined;
 
   if (typeof gcsPath !== "string" || extension === undefined) {
@@ -52,6 +51,12 @@ export const parseNewPackageFile = (value: unknown, itemName: string): NewPackag
     throw new HttpError(400, "Attachments must be PDF, JPG, PNG, DOC or DOCX files.");
   }
 
+  return { gcsPath, extension };
+};
+
+export const parseNewPackageFile = (value: unknown, itemName: string): NewPackageFile => {
+  const file = ensureObject(value, itemName);
+  const { gcsPath, extension } = parsePackageFilePath(file.gcsPath);
   const originalName = ensureRequiredString(file.originalName, "originalName");
   assertNoControlCharacters(originalName, "originalName");
 

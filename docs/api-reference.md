@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `67` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, and `46` protected business routes.
+Vedika exposes `70` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `3` stored file routes, and `46` protected business routes.
 
 ## Shared Conventions
 
@@ -20,6 +20,7 @@ Vedika exposes `67` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - Every `/users` and `/role-assignments` endpoint needs Admin.
   - On `/service-categories` and `/service-grades`, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin.
+  - Every `/stored-files` endpoint needs Admin, Manager or Viewer, also those that use `POST`.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
 - On every endpoint, a request body that can't be read is rejected before authentication and any other check:
@@ -1556,6 +1557,111 @@ Creates a file directly linked to an event booking. This is the only file-create
   - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
   - `409` duplicate `gcsPath`
+
+## Stored Files
+
+The recordings, documents and voice notes themselves, which are reached by their path in the file storage. An Admin, a Manager and a Viewer can read them. Every answer has the header `Cache-Control: no-store`.
+
+A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. It has at most 1,024 bytes, no control characters, and no part that is empty, `.` or `..`. A path always travels in the request body, so reading one file is a `POST` too.
+
+`contentType` is `null` when the storage doesn't know it. `labels` holds the texts that were stored with the file, such as `originalName`.
+
+### GET /stored-files
+
+Lists the files of an event, sorted by `createdAt` descending and without pagination. An event without files has an empty list.
+
+- Auth: bearer access token required
+- Query params:
+  - `eventBookingId: string` — 1 to 128 letters, digits, `_` or `-`
+  - `kind: documents | voice-notes` — `documents` are the files under `documents/{eventBookingId}/`, except voice notes. `voice-notes` are the files under `walk-ins/{eventBookingId}/` and `documents/{eventBookingId}/voice-notes/`.
+- Success `200`:
+
+```json
+{
+  "files": [
+    {
+      "gcsPath": "documents/uuid/pdfs/menu.pdf",
+      "sizeInBytes": 48213,
+      "contentType": "application/pdf",
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "labels": {
+        "originalName": "Menu.pdf"
+      }
+    }
+  ]
+}
+```
+
+- Common errors:
+  - `400` with `eventBookingId is invalid.` or `kind must be documents or voice-notes.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/details
+
+Describes one file.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+}
+```
+
+- Success `200`, where `file` is `null` when the file isn't there:
+
+```json
+{
+  "file": {
+    "gcsPath": "documents/uuid/pdfs/menu.pdf",
+    "sizeInBytes": 48213,
+    "contentType": "application/pdf",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "labels": {
+      "originalName": "Menu.pdf"
+    }
+  }
+}
+```
+
+- Common errors:
+  - `400` with `gcsPath is invalid.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/links
+
+Creates a link that opens one file, without a bearer token, for 10 minutes.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+}
+```
+
+- Success `200`, where `link` is `null` when the file isn't there:
+
+```json
+{
+  "link": {
+    "url": "https://storage.googleapis.com/...",
+    "expiresAt": "2026-04-12T10:10:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `gcsPath is invalid.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
 
 ## Call Records
 

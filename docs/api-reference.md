@@ -737,7 +737,7 @@ Creates a service package, which is enabled. The package and its files are saved
 
 - Prices are decimal strings.
 - `comments` is optional, and may have line breaks and tabs.
-- `addFiles` is optional. Upload the files to Firebase Storage first, as `documents/service-packages/<name>.<extension>`. The name has 1 to 64 letters, digits, hyphens or underscores. The extension is `pdf`, `jpg`, `jpeg`, `png`, `doc` or `docx`, in small letters.
+- `addFiles` is optional. Upload the files first with `POST /stored-files/uploads`, as `documents/service-packages/<name>.<extension>`. The name has 1 to 64 letters, digits, hyphens or underscores. The extension is `pdf`, `jpg`, `jpeg`, `png`, `doc` or `docx`, in small letters.
 - Success `201`: `servicePackage`, in the same shape as an item of `GET /service-packages`. The files keep the order in which they were sent.
 - Common errors:
   - `400` with `Service package name must be a string.`
@@ -770,7 +770,7 @@ Replaces a package's details, and adds and removes files. Everything is saved to
   - `id: string`
 - Request body: the same as for `POST /service-packages`, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
 - The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
-- Only the record of a file is removed. The stored file has to be deleted in Firebase Storage.
+- Only the record of a file is removed. Delete the stored file with `POST /stored-files/deletions`.
 - A package keeps a category or grade that has been disabled, until it moves to another.
 - Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
 - Common errors: the same as for `POST /service-packages`, apart from these:
@@ -1523,6 +1523,8 @@ Deletes a service provider by id. The request is rejected if any `Service` rows 
 
 Creates a file directly linked to an event booking. This is the only file-create flow that requires `eventBookingId`. Existing file usage in call records, payments, and voice notes is unchanged. The files of a service package are saved with the package.
 
+The same request can be sent again: a path that is already registered for the same event answers `200` with the file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
+
 - Auth: bearer access token required
 - Request body:
 
@@ -1551,12 +1553,13 @@ Creates a file directly linked to an event booking. This is the only file-create
 }
 ```
 
+- Success `200`: the path was already registered for this event. `file` is the existing one, in the same shape.
 - Common errors:
   - `400` invalid or missing `gcsPath`, `extension`, or `eventBookingId`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
-  - `409` duplicate `gcsPath`
+  - `409` with `A file with that gcsPath already exists.` when the path belongs to another event, a service package or no event, or is the file of a call recording or a voice note
 
 ## Stored Files
 

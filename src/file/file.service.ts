@@ -45,28 +45,52 @@ const assertEventBookingExists = async (eventBookingId: string): Promise<void> =
   }
 };
 
-const hasFileWithGcsPath = async (gcsPath: string): Promise<boolean> => {
-  const file = await prisma.file.findUnique({
+// Null when the path is free. Refuses a path whose file isn't a document of this event.
+const findRegisteredFile = async ({ gcsPath, eventBookingId }: CreateFileInput): Promise<FileResponse | null> => {
+  const registered = await prisma.file.findUnique({
     where: {
       gcsPath,
     },
     select: {
       id: true,
+      gcsPath: true,
+      extension: true,
+      originalName: true,
+      eventBookingId: true,
+      createdAt: true,
+      updatedAt: true,
+      servicePackageId: true,
+      _count: { select: { callRecords: true, voiceNotes: true } },
     },
   });
 
-  return file !== null;
-};
+  if (registered === null) {
+    return null;
+  }
 
-const assertGcsPathAvailable = async (gcsPath: string): Promise<void> => {
-  if (await hasFileWithGcsPath(gcsPath)) {
+  const { servicePackageId, _count: uses, ...file } = registered;
+
+  if (
+    file.eventBookingId !== eventBookingId ||
+    servicePackageId !== null ||
+    uses.callRecords > 0 ||
+    uses.voiceNotes > 0
+  ) {
     throw fileConflictError();
   }
+
+  return file;
 };
 
-export const createFile = async (data: CreateFileInput): Promise<FileResponse> => {
+/** A path that is already registered for the same event gives the file that is there, unchanged. */
+export const createFile = async (data: CreateFileInput): Promise<{ file: FileResponse; isNew: boolean }> => {
   await assertEventBookingExists(data.eventBookingId);
-  await assertGcsPathAvailable(data.gcsPath);
+
+  const registeredFile = await findRegisteredFile(data);
+
+  if (registeredFile !== null) {
+    return { file: registeredFile, isNew: false };
+  }
 
   const id = crypto.randomUUID();
   const createdAt = new Date();
@@ -93,9 +117,14 @@ export const createFile = async (data: CreateFileInput): Promise<FileResponse> =
       )
     `;
   } catch (error) {
-    const conflictMessage = findUniqueConstraintMessage(error, fileConflictMessages);
+    // The same path may have been registered since the check above.
+    const fileRegisteredMeanwhile = await findRegisteredFile(data);
 
-    if (conflictMessage !== null || (await hasFileWithGcsPath(data.gcsPath))) {
+    if (fileRegisteredMeanwhile !== null) {
+      return { file: fileRegisteredMeanwhile, isNew: false };
+    }
+
+    if (findUniqueConstraintMessage(error, fileConflictMessages) !== null) {
       throw fileConflictError();
     }
 
@@ -107,12 +136,15 @@ export const createFile = async (data: CreateFileInput): Promise<FileResponse> =
   }
 
   return {
-    id,
-    gcsPath: data.gcsPath,
-    extension: data.extension,
-    originalName: data.originalName,
-    eventBookingId: data.eventBookingId,
-    createdAt,
-    updatedAt: createdAt,
+    file: {
+      id,
+      gcsPath: data.gcsPath,
+      extension: data.extension,
+      originalName: data.originalName,
+      eventBookingId: data.eventBookingId,
+      createdAt,
+      updatedAt: createdAt,
+    },
+    isNew: true,
   };
 };

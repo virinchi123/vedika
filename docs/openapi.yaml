@@ -555,7 +555,7 @@ paths:
       summary: Create service package
       description: |
         Creates a service package, which is enabled, for a service category and one of its grades. The package and its
-        files are saved together or not at all. Upload the files to Firebase Storage first.
+        files are saved together or not at all. Upload the files first with `POST /stored-files/uploads`.
       security:
         - bearerAuth: []
       requestBody:
@@ -1491,7 +1491,13 @@ paths:
       tags: [Files]
       operationId: createFile
       summary: Create file
-      description: Creates a file linked directly to an event booking. This endpoint requires `eventBookingId`; existing file usage in call records, payments, and voice notes is unchanged. The files of a service package are saved with the package.
+      description: |
+        Creates a file linked directly to an event booking. This endpoint requires `eventBookingId`; existing file usage
+        in call records, payments, and voice notes is unchanged. The files of a service package are saved with the
+        package.
+
+        The same request can be sent again: a path that is already registered for the same event answers 200 with the
+        file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
       security:
         - bearerAuth: []
       requestBody:
@@ -1501,6 +1507,12 @@ paths:
             schema:
               $ref: '#/components/schemas/FileRequest'
       responses:
+        '200':
+          description: The path was already registered for this event. The existing file, unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileEnvelope'
         '201':
           description: File created
           content:
@@ -1516,7 +1528,15 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          $ref: '#/components/responses/ConflictResponse'
+          description: |
+            The path belongs to another event, a service package or no event, or is the file of a call recording or a
+            voice note
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: A file with that gcsPath already exists.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -3364,7 +3384,7 @@ components:
           description: Trimmed. A blank value is stored as null. Control characters other than line breaks and tabs return 400.
         addFiles:
           type: array
-          description: Files that are already in Firebase Storage. A package can have at most 10.
+          description: Files that are already uploaded with `POST /stored-files/uploads`. A package can have at most 10.
           items:
             $ref: '#/components/schemas/NewServicePackageFile'
 
@@ -3397,7 +3417,7 @@ components:
           description: Trimmed. A blank value is stored as null. Control characters other than line breaks and tabs return 400.
         addFiles:
           type: array
-          description: Files that are already in Firebase Storage. A package can have at most 10.
+          description: Files that are already uploaded with `POST /stored-files/uploads`. A package can have at most 10.
           items:
             $ref: '#/components/schemas/NewServicePackageFile'
         removeFileIds:

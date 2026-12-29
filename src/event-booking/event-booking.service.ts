@@ -199,6 +199,37 @@ const buildServiceRows = (
   }));
 };
 
+// Until the transaction ends, payments for these services wait. That can't end in a deadlock: a payment locks only its
+// own service, and never the event.
+const assertServicesCanGo = async (
+  tx: Prisma.TransactionClient,
+  eventBookingId: string,
+  serviceProviderIds: string[],
+): Promise<void> => {
+  const services = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "Service"
+    WHERE "eventBookingId" = ${eventBookingId} AND "serviceProviderId" = ANY(${serviceProviderIds})
+    ORDER BY "id" FOR UPDATE
+  `;
+  // A query of its own, because the one above doesn't see payments that were saved while it waited.
+  const servicesWithPayments = await tx.service.findMany({
+    where: { id: { in: services.map(({ id }) => id) }, payments: { some: { removedAt: null } } },
+    select: { serviceProvider: { select: { name: true } } },
+  });
+
+  if (servicesWithPayments.length > 0) {
+    const names = servicesWithPayments
+      .map(({ serviceProvider }) => serviceProvider.name)
+      .sort((left, right) => left.localeCompare(right, "en"))
+      .join(", ");
+
+    throw new HttpError(
+      409,
+      `${names} can't be taken off this event, because payments are recorded for them.`,
+    );
+  }
+};
+
 const syncServicesForEventBooking = async (
   tx: Prisma.TransactionClient,
   eventBookingId: string,
@@ -232,6 +263,7 @@ const syncServicesForEventBooking = async (
   }
 
   if (providerIdsToDelete.length > 0) {
+    await assertServicesCanGo(tx, eventBookingId, providerIdsToDelete);
     await tx.service.deleteMany({
       where: {
         eventBookingId,

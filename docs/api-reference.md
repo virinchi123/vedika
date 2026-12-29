@@ -1787,6 +1787,8 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 Replaces an event booking. This is a full update, except that the event keeps its status when `eventStatusId` is omitted. `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
 
+A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were removed don't count: they are deleted together with the `Service` row.
+
 An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)), and only to an enabled event type. Sending the status or the event type that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
 - Auth: bearer access token required
@@ -1848,6 +1850,7 @@ An event can change only to an enabled event status whose type is in the `nextTy
   - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`
   - `409` with `This event type is disabled. Choose another.`
+  - `409` with a message such as `Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.` when providers with payments are missing from `serviceProviderIds`. It names all of them, in alphabetical order.
 
 ### PATCH /event-bookings/{id}/status
 

@@ -1650,6 +1650,9 @@ paths:
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
 
+        A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were
+        removed don't count: they are deleted together with the `Service` row.
+
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one, and
         only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
         it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the
@@ -1680,7 +1683,10 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The event can't move to that event status, or the status or the event type is disabled
+          description: |
+            The event can't move to that event status, the status or the event type is disabled, or providers with
+            payments are missing from `serviceProviderIds`. The message names all of those providers, in alphabetical
+            order.
           content:
             application/json:
               schema:
@@ -1698,6 +1704,9 @@ paths:
                 eventTypeDisabled:
                   value:
                     error: This event type is disabled. Choose another.
+                providersHavePayments:
+                  value:
+                    error: Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':

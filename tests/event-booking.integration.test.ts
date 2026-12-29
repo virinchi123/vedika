@@ -154,7 +154,7 @@ const disabledTypeMessage = "This event type is disabled. Choose another.";
 const lockStatuses = 'SELECT "id", "type", "enabled" FROM "EventStatus"';
 const lockType = 'SELECT "enabled" FROM "EventType"';
 const lockEvent = 'SELECT "eventStatusId", "eventTypeId" FROM "EventBooking"';
-const lockServices = 'SELECT "id" FROM "Service"';
+const lockServices = 'SELECT "id", "customerPaidAmount"';
 
 const createEvent = async (accessToken: string, payload: EventBookingPayloadOverrides) =>
   api.post("/event-bookings").set("Authorization", `Bearer ${accessToken}`).send(payload);

@@ -38,8 +38,8 @@ export const lockServicePaidTotals = async (
   return totals;
 };
 
-// The same for several services at once. Services that don't exist are left out. Everything that locks several does so
-// in this order, so that two of them can't end in a deadlock.
+// The same for several services at once. Services that don't exist are left out. Everything that locks several uses
+// this, because the fixed order keeps two of them from ending in a deadlock.
 export const lockServicesPaidTotals = async (
   tx: Prisma.TransactionClient,
   serviceIds: string[],

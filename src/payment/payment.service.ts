@@ -14,7 +14,9 @@ import {
   type CursorListResult,
   type CursorPageParams,
 } from "../lib/listing.js";
+import { getUniqueConstraintKey } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { addToPaidTotal, lockServicePaidTotals, type PaidTotalKind } from "./paid-totals.js";
 
 const paymentSelect = {
   id: true,
@@ -25,18 +27,29 @@ const paymentSelect = {
   date: true,
   serviceId: true,
   paymentProofFileId: true,
+  kind: true,
 } satisfies PaymentSelect;
 
 type PaymentRecord = PaymentGetPayload<{
   select: typeof paymentSelect;
 }>;
 
-export type PaymentPayload = {
+type PaymentDetails = {
   mode: PaymentMode;
-  amount: Prisma.Decimal;
   date: Date;
   serviceId: string;
   paymentProofFileId: string | null;
+};
+
+export type PaymentCreatePayload = PaymentDetails & {
+  amount: Prisma.Decimal;
+  kind: PaidTotalKind;
+  requestId: string;
+};
+
+// Without an amount, the stored one stays.
+export type PaymentUpdatePayload = PaymentDetails & {
+  amount?: Prisma.Decimal;
 };
 
 export type PaymentResponse = Omit<PaymentRecord, "amount" | "date"> & {
@@ -51,7 +64,6 @@ export type ListPaymentsInput = CursorPageParams<PaymentListCursor> & {
 export type ListPaymentsResponse = CursorListResult<PaymentResponse>;
 
 const paymentNotFoundError = () => new HttpError(404, "Payment not found.");
-const serviceNotFoundError = () => new HttpError(404, "Service not found.");
 const fileNotFoundError = () => new HttpError(404, "File not found.");
 
 const isForeignKeyError = (error: unknown): boolean => {
@@ -74,60 +86,40 @@ const serializePayment = (payment: PaymentRecord): PaymentResponse => {
   };
 };
 
-const assertServiceExists = async (serviceId: string): Promise<void> => {
-  const service = await prisma.service.findUnique({
-    where: {
-      id: serviceId,
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (service === null) {
-    throw serviceNotFoundError();
-  }
-};
-
-const assertFileExists = async (fileId: string | null): Promise<void> => {
-  if (fileId === null) {
-    return;
-  }
-
-  const file = await prisma.file.findUnique({
-    where: {
-      id: fileId,
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (file === null) {
-    throw fileNotFoundError();
-  }
-};
-
-export const createPayment = async (data: PaymentPayload): Promise<PaymentResponse> => {
-  await assertServiceExists(data.serviceId);
-  await assertFileExists(data.paymentProofFileId);
-
+// Runs one transaction that has locked its service, so the only record that can be missing is the proof file.
+const writePayment = async (
+  write: (tx: Prisma.TransactionClient) => Promise<PaymentRecord>,
+): Promise<PaymentResponse> => {
   try {
-    const payment = await prisma.payment.create({
-      data,
-      select: paymentSelect,
-    });
-
-    return serializePayment(payment);
+    return serializePayment(await prisma.$transaction(write));
   } catch (error) {
-    if (isForeignKeyError(error)) {
-      if (data.serviceId) {
-        throw serviceNotFoundError();
+    throw isForeignKeyError(error) ? fileNotFoundError() : error;
+  }
+};
+
+export const createPayment = async (data: PaymentCreatePayload): Promise<PaymentResponse> => {
+  try {
+    return await writePayment(async (tx) => {
+      // Before the lookup, or two equal requests could both find nothing.
+      const totals = await lockServicePaidTotals(tx, data.serviceId);
+      const storedPayment = await tx.payment.findUnique({
+        where: { requestId: data.requestId },
+        select: paymentSelect,
+      });
+
+      if (storedPayment !== null) {
+        return storedPayment;
       }
 
-      if (data.paymentProofFileId !== null) {
-        throw fileNotFoundError();
-      }
+      const payment = await tx.payment.create({ data, select: paymentSelect });
+      await addToPaidTotal(tx, data.serviceId, data.kind, totals, data.amount);
+
+      return payment;
+    });
+  } catch (error) {
+    // A request for another service has just stored this id, so the next try finds its payment.
+    if (getUniqueConstraintKey(error) === "requestId") {
+      return createPayment(data);
     }
 
     throw error;
@@ -149,38 +141,39 @@ export const getPaymentById = async (id: string): Promise<PaymentResponse> => {
   return serializePayment(payment);
 };
 
-export const updatePayment = async (
+export const updatePayment = (
   id: string,
-  data: PaymentPayload,
-): Promise<PaymentResponse> => {
-  await assertServiceExists(data.serviceId);
-  await assertFileExists(data.paymentProofFileId);
-
-  try {
-    const payment = await prisma.payment.update({
-      where: {
-        id,
-      },
-      data,
-      select: paymentSelect,
+  { serviceId, ...data }: PaymentUpdatePayload,
+): Promise<PaymentResponse> =>
+  writePayment(async (tx) => {
+    // Before the payment is read, so that its amount can't change in between.
+    const totals = await lockServicePaidTotals(tx, serviceId);
+    const storedPayment = await tx.payment.findUnique({
+      where: { id },
+      select: { serviceId: true, amount: true, kind: true },
     });
 
-    return serializePayment(payment);
-  } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2025"
-    ) {
+    if (storedPayment === null) {
       throw paymentNotFoundError();
     }
 
-    if (isForeignKeyError(error)) {
-      throw serviceNotFoundError();
+    if (storedPayment.serviceId !== serviceId) {
+      throw new HttpError(400, "A payment can't move to another service.");
     }
 
-    throw error;
-  }
-};
+    const change = (data.amount ?? storedPayment.amount).minus(storedPayment.amount);
+
+    if (storedPayment.kind !== "UNSORTED") {
+      await addToPaidTotal(tx, serviceId, storedPayment.kind, totals, change);
+    } else if (!change.isZero()) {
+      throw new HttpError(
+        409,
+        "This older payment isn't marked as customer or commission yet, so its amount can't change.",
+      );
+    }
+
+    return tx.payment.update({ where: { id }, data, select: paymentSelect });
+  });
 
 export const listPayments = async ({
   limit,

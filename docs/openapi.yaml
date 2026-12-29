@@ -1265,7 +1265,15 @@ paths:
       tags: [Payments]
       operationId: createPayment
       summary: Create payment
-      description: Creates a payment linked to a service. `paymentProofFileId` is optional and must reference an existing file when provided.
+      description: |
+        Creates a payment linked to a service, and adds its amount to one of that service's totals: `customerPaidAmount`
+        for a `CUSTOMER` payment, `commissionPaidAmount` for a `COMMISSION`. An empty total counts as 0. Both are saved
+        together or not at all.
+
+        Send the same `requestId` when trying again. If it has already been used, for any service, the answer is 201 with
+        the payment that is stored, and nothing changes.
+
+        `paymentProofFileId` is optional and must reference an existing file when provided.
       security:
         - bearerAuth: []
       requestBody:
@@ -1273,16 +1281,33 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PaymentRequest'
+              $ref: '#/components/schemas/PaymentCreateRequest'
       responses:
         '201':
-          description: Payment created
+          description: Payment created, or already stored by an earlier request with this `requestId`
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentEnvelope'
         '400':
-          $ref: '#/components/responses/BadRequestResponse'
+          description: Invalid request payload, or an amount or new total that is too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                appTooOld:
+                  value:
+                    error: Update the app to record payments.
+                invalidKind:
+                  value:
+                    error: kind must be one of CUSTOMER, COMMISSION.
+                invalidRequestId:
+                  value:
+                    error: requestId must be 8 to 100 letters, digits or hyphens.
+                tooLarge:
+                  value:
+                    error: The amount is too large.
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -1323,7 +1348,12 @@ paths:
       tags: [Payments]
       operationId: updatePayment
       summary: Replace payment
-      description: Replaces a payment using a full replacement payload.
+      description: |
+        Replaces a payment's details. A new amount changes the matching total on its service by the difference. Both are
+        saved together or not at all.
+
+        Without an `amount`, the stored one stays. The service and the kind can't change. The date, mode and proof of an
+        `UNSORTED` payment can change, but not its amount.
       security:
         - bearerAuth: []
       parameters:
@@ -1333,7 +1363,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PaymentRequest'
+              $ref: '#/components/schemas/PaymentUpdateRequest'
       responses:
         '200':
           description: Payment updated
@@ -1342,13 +1372,37 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaymentEnvelope'
         '400':
-          $ref: '#/components/responses/BadRequestResponse'
+          description: Invalid request, another service, or an amount or new total that is too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                otherService:
+                  value:
+                    error: A payment can't move to another service.
+                tooLarge:
+                  value:
+                    error: The amount is too large.
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The amount can't change like this
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                unsorted:
+                  value:
+                    error: This older payment isn't marked as customer or commission yet, so its amount can't change.
+                totalBelowZero:
+                  value:
+                    error: This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2219,6 +2273,11 @@ components:
       type: string
       enum: [CASH, BANK_TRANSFER, UPI]
 
+    PaymentKind:
+      type: string
+      enum: [CUSTOMER, COMMISSION, UNSORTED]
+      description: Whether the customer paid or a commission was paid. `UNSORTED` is an older payment that nobody has marked as either yet.
+
     CalendarEventType:
       type: string
       enum: [event_booking, followup]
@@ -3010,17 +3069,17 @@ components:
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
 
-    PaymentRequest:
+    PaymentCreateRequest:
       type: object
       additionalProperties: false
-      required: [mode, amount, date, serviceId]
+      required: [mode, amount, date, serviceId, kind, requestId]
       properties:
         mode:
           $ref: '#/components/schemas/PaymentMode'
         amount:
           type: string
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Positive decimal string with up to 2 fractional digits.
+          description: Positive decimal string with up to 2 fractional digits, at most 99999999.99.
         date:
           type: string
           format: date
@@ -3030,10 +3089,39 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        kind:
+          type: string
+          enum: [CUSTOMER, COMMISSION]
+        requestId:
+          type: string
+          pattern: '^[A-Za-z0-9-]{8,100}$'
+          description: An id that the caller chooses for this payment, and sends again when it tries again.
+
+    PaymentUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [mode, date, serviceId]
+      properties:
+        mode:
+          $ref: '#/components/schemas/PaymentMode'
+        amount:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          description: Positive decimal string with up to 2 fractional digits, at most 99999999.99. The stored amount stays when it is left out.
+        date:
+          type: string
+          format: date
+          description: Payment date in `YYYY-MM-DD` format.
+        serviceId:
+          type: string
+          description: The service that the payment already belongs to.
+        paymentProofFileId:
+          type: string
+          nullable: true
 
     Payment:
       type: object
-      required: [id, createdAt, updatedAt, mode, amount, date, serviceId, paymentProofFileId]
+      required: [id, createdAt, updatedAt, mode, amount, date, serviceId, paymentProofFileId, kind]
       properties:
         id:
           type: string
@@ -3056,6 +3144,8 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        kind:
+          $ref: '#/components/schemas/PaymentKind'
 
     PaymentEnvelope:
       type: object

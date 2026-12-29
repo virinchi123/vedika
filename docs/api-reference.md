@@ -48,6 +48,7 @@ Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
   - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
+  - `PUT /payments/{id}` keeps an omitted `amount`
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create
@@ -90,6 +91,7 @@ Vedika exposes `59` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
 - `PaymentMode`: `CASH`, `BANK_TRANSFER`, `UPI`
+- `PaymentKind`: `CUSTOMER`, `COMMISSION`, `UNSORTED`
 - `CalendarEventType`: `event_booking`, `followup`
 
 ## Health
@@ -1396,6 +1398,7 @@ Lists payments using cursor pagination.
   - `limit?: integer`
   - `cursor?: string`
   - `serviceId?: string`
+- `kind` says whether the customer paid (`CUSTOMER`) or a commission was paid (`COMMISSION`). It is `UNSORTED` for an older payment that nobody has marked as either yet.
 - Success `200`:
 
 ```json
@@ -1409,7 +1412,8 @@ Lists payments using cursor pagination.
       "amount": "1200.00",
       "date": "2026-04-12",
       "serviceId": "uuid",
-      "paymentProofFileId": "uuid"
+      "paymentProofFileId": "uuid",
+      "kind": "CUSTOMER"
     }
   ],
   "pageInfo": {
@@ -1426,9 +1430,13 @@ Lists payments using cursor pagination.
 
 ### POST /payments
 
-Creates a payment linked to a service. `paymentProofFileId` is optional.
+Creates a payment linked to a service, and adds its amount to one of that service's totals: `customerPaidAmount` for a `CUSTOMER` payment, `commissionPaidAmount` for a `COMMISSION`. An empty total counts as 0. Both are saved together or not at all.
 
 - Auth: bearer access token required
+- `kind` is `CUSTOMER` or `COMMISSION`.
+- `requestId` is an id that the caller chooses for this payment: 8 to 100 letters, digits or hyphens. Send the same one when trying again. If it has already been used, for any service, the answer is `201` with the payment that is stored, and nothing changes.
+- `amount` is at most `99999999.99`.
+- `paymentProofFileId` is optional.
 - Request body:
 
 ```json
@@ -1437,7 +1445,9 @@ Creates a payment linked to a service. `paymentProofFileId` is optional.
   "amount": "1200.50",
   "date": "2026-04-12",
   "serviceId": "uuid",
-  "paymentProofFileId": "uuid"
+  "paymentProofFileId": "uuid",
+  "kind": "CUSTOMER",
+  "requestId": "3f0c9a52-6f0e-4d0b-9d1c-2b7f5a1e8c44"
 }
 ```
 
@@ -1453,12 +1463,17 @@ Creates a payment linked to a service. `paymentProofFileId` is optional.
     "amount": "1200.50",
     "date": "2026-04-12",
     "serviceId": "uuid",
-    "paymentProofFileId": "uuid"
+    "paymentProofFileId": "uuid",
+    "kind": "CUSTOMER"
   }
 }
 ```
 
 - Common errors:
+  - `400` with `Update the app to record payments.` when `kind` or `requestId` is missing
+  - `400` with `kind must be one of CUSTOMER, COMMISSION.`
+  - `400` with `requestId must be 8 to 100 letters, digits or hyphens.`
+  - `400` with `The amount is too large.` when the amount or the new total would be over `99999999.99`
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
@@ -1479,11 +1494,14 @@ Returns a payment by id.
 
 ### PUT /payments/{id}
 
-Replaces a payment using a full replacement payload.
+Replaces a payment's details. A new amount changes the matching total on its service by the difference. Both are saved together or not at all.
 
 - Auth: bearer access token required
 - Path params:
   - `id: string`
+- `amount` may be left out, and then stays as it is.
+- `serviceId` must be the service that the payment already belongs to. The kind can't change either: `kind` and `requestId` are ignored.
+- The date, mode and proof of an `UNSORTED` payment can change, but not its amount.
 - Request body:
 
 ```json
@@ -1498,10 +1516,14 @@ Replaces a payment using a full replacement payload.
 
 - Common errors:
   - `400` invalid mode, amount, date, or payload shape
+  - `400` with `A payment can't move to another service.`
+  - `400` with `The amount is too large.` when the amount or the new total would be over `99999999.99`
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` payment, service, or file not found
+  - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
+  - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 
 ## Services
 

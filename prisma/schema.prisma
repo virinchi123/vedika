@@ -31,6 +31,12 @@ enum PaymentMode {
   UPI
 }
 
+enum PaymentKind {
+  UNSORTED
+  CUSTOMER
+  COMMISSION
+}
+
 enum EventStatusType {
   PURSUIT
   CONFIRMED
@@ -275,6 +281,8 @@ model Payment {
   date               DateTime    @db.Date
   serviceId          String
   paymentProofFileId String?
+  kind               PaymentKind @default(UNSORTED)
+  requestId          String?     @unique
   service            Service     @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   paymentProofFile   File?       @relation(fields: [paymentProofFileId], references: [id], onDelete: SetNull)
 

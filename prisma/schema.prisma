@@ -173,15 +173,34 @@ model ServiceProvider {
   services       Service[]
 }
 
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
+model EventBaseType {
+  id                       String      @id @default(uuid())
+  name                     String
+  enabled                  Boolean     @default(true)
+  defaultStartTime         DateTime    @db.Time
+  defaultDurationInMinutes Int
+  createdAt                DateTime    @default(now())
+  updatedAt                DateTime    @updatedAt
+  eventTypes               EventType[]
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
 model EventType {
   id                          String                       @id @default(uuid())
   createdAt                   DateTime                     @default(now())
-  name                        String                       @unique
+  name                        String
+  enabled                     Boolean                      @default(true)
+  position                    Int?
+  /// The default is Other Functions, for the previous backend version, which doesn't send a base type.
+  eventBaseTypeId             String                       @default("5be87c96-240a-4ee5-a389-5d4adcafb09e")
   updatedAt                   DateTime                     @updatedAt
+  eventBaseType               EventBaseType                @relation(fields: [eventBaseTypeId], references: [id], onDelete: Restrict)
   eventBookings               EventBooking[]
   defaultBookingConfiguration DefaultBookingConfiguration?
 }
 
+/// Only the previous backend version uses this table. Start times and lengths are in EventBaseType.
 model DefaultBookingConfiguration {
   id                       String    @id @default(uuid())
   createdAt                DateTime  @default(now())

@@ -27,13 +27,12 @@ const eventBookingTableExists = await (async () => {
 const createEventStatus = (type: EventStatusType, enabled = true) =>
   prisma.eventStatus.create({ data: { name: `Event Status ${crypto.randomUUID()}`, type, enabled } });
 
+const createEventType = (enabled = true) =>
+  prisma.eventType.create({ data: { name: `Event Type ${crypto.randomUUID()}`, enabled } });
+
 const createReferences = async (statusType: EventStatusType = "PURSUIT") => {
   const eventStatus = await createEventStatus(statusType);
-  const eventType = await prisma.eventType.create({
-    data: {
-      name: `Event Type ${crypto.randomUUID()}`,
-    },
-  });
+  const eventType = await createEventType();
 
   return {
     eventStatus,
@@ -151,8 +150,10 @@ const listServicesForEventBooking = async (eventBookingId: string) => {
 };
 
 const disabledStatusMessage = "This event status is disabled. Choose another.";
+const disabledTypeMessage = "This event type is disabled. Choose another.";
 const lockStatuses = 'SELECT "id", "type", "enabled" FROM "EventStatus"';
-const lockEvent = 'SELECT "eventStatusId" FROM "EventBooking"';
+const lockType = 'SELECT "enabled" FROM "EventType"';
+const lockEvent = 'SELECT "eventStatusId", "eventTypeId" FROM "EventBooking"';
 
 const createEvent = async (accessToken: string, payload: EventBookingPayloadOverrides) =>
   api.post("/event-bookings").set("Authorization", `Bearer ${accessToken}`).send(payload);
@@ -1658,5 +1659,160 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
 
     const response = await pending!;
     assert.equal(response.status, 200, response.text);
+  });
+});
+
+describe("disabled event types", { skip: !eventBookingTableExists }, () => {
+  it("can't be given to a new event", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createEventType(false);
+
+    assertRefused(
+      await createEvent(accessToken, buildEventBookingPayload(references, { eventTypeId: disabled.id })),
+      400,
+      disabledTypeMessage,
+    );
+    assert.equal(await prisma.eventBooking.count(), 0);
+  });
+
+  it("can't be given to an existing event, and nothing else in that request is saved", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const nextStatus = await createEventStatus("CONFIRMED");
+    const disabled = await createEventType(false);
+    const provider = await createServiceProviderRecord("Provider");
+    const { id } = await createEventBookingRecord(references);
+    const before = await readEvent(id);
+
+    const response = await updateEvent(
+      accessToken,
+      id,
+      buildEventBookingPayload(references, {
+        eventStatusId: nextStatus.id,
+        eventTypeId: disabled.id,
+        customerName: "Ananya Rao",
+        serviceProviderIds: [provider.id],
+      }),
+    );
+
+    assertRefused(response, 409, disabledTypeMessage);
+    assert.deepEqual(await readEvent(id), before);
+  });
+
+  it("stay on the events that have them, which can still be edited", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createEventType(false);
+    const { id } = await createEventBookingRecord(references, { eventTypeId: disabled.id });
+
+    const response = await updateEvent(
+      accessToken,
+      id,
+      buildEventBookingPayload(references, { eventTypeId: disabled.id, customerName: "Ananya Rao" }),
+    );
+
+    assert.equal(response.status, 200, response.text);
+    const { eventTypeId, customerName } = await readEvent(id);
+    assert.deepEqual({ eventTypeId, customerName }, { eventTypeId: disabled.id, customerName: "Ananya Rao" });
+  });
+
+  it("can be replaced with an enabled one", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createEventType(false);
+    const { id } = await createEventBookingRecord(references, { eventTypeId: disabled.id });
+
+    const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal((await readEvent(id)).eventTypeId, references.eventType.id);
+  });
+
+  it("can't be chosen while someone else is disabling them", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+
+    for (const [send, refusedStatus] of [
+      [(payload: EventBookingPayloadOverrides) => updateEvent(accessToken, id, payload), 409],
+      [(payload: EventBookingPayloadOverrides) => createEvent(accessToken, payload), 400],
+    ] as const) {
+      const eventType = await createEventType();
+      let pending: ReturnType<typeof updateEvent> | undefined;
+
+      await prisma.$transaction(async (transactionClient) => {
+        await transactionClient.eventType.update({ where: { id: eventType.id }, data: { enabled: false } });
+        pending = send(buildEventBookingPayload(references, { eventTypeId: eventType.id }));
+        await waitForBlockedStatement(lockType);
+      });
+
+      assertRefused(await pending!, refusedStatus, disabledTypeMessage);
+      assert.equal(await prisma.eventBooking.count({ where: { eventTypeId: eventType.id } }), 0);
+    }
+  });
+
+  it("can't be put back by a request that started before the event left them", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const disabled = await createEventType(false);
+    const { id } = await createEventBookingRecord(references, { eventTypeId: disabled.id });
+    let pending: ReturnType<typeof updateEvent> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.eventBooking.update({
+        where: { id },
+        data: { eventTypeId: references.eventType.id },
+      });
+      pending = updateEvent(accessToken, id, buildEventBookingPayload(references, { eventTypeId: disabled.id }));
+      await waitForBlockedStatement(lockEvent);
+    });
+
+    assertRefused(await pending!, 409, disabledTypeMessage);
+    assert.equal((await readEvent(id)).eventTypeId, references.eventType.id);
+  });
+});
+
+describe("event types on events", { skip: !eventBookingTableExists }, () => {
+  it("can be chosen and kept when their base type is disabled", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id: eventBaseTypeId } = await prisma.eventBaseType.findFirstOrThrow({ where: { name: "Marriage" } });
+    await prisma.eventBaseType.update({ where: { id: eventBaseTypeId }, data: { enabled: false } });
+    const { id: eventTypeId } = await prisma.eventType.create({ data: { name: "Muhurtham", eventBaseTypeId } });
+    const payload = buildEventBookingPayload(references, { eventTypeId });
+    const { id } = await createEventBookingRecord(references);
+
+    const created = await createEvent(accessToken, payload);
+    assert.equal(created.status, 201, created.text);
+    assert.equal(created.body.eventBooking.eventTypeId, eventTypeId);
+
+    for (const customerName of ["Priya Sharma", "Ananya Rao"]) {
+      const updated = await updateEvent(accessToken, id, { ...payload, customerName });
+
+      assert.equal(updated.status, 200, updated.text);
+      const event = await readEvent(id);
+      assert.deepEqual([event.eventTypeId, event.customerName], [eventTypeId, customerName]);
+    }
+  });
+
+  it("are checked after the event and its status, and before its service providers", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    const unknownProvider = buildEventBookingPayload(references, { serviceProviderIds: ["missing-provider"] });
+    const unknownType = { ...unknownProvider, eventTypeId: "missing-type" };
+    const unknownStatus = { ...unknownType, eventStatusId: "missing-status" };
+
+    assertRefused(await updateEvent(accessToken, "missing-event", unknownStatus), 404, "Event booking not found.");
+
+    for (const send of [
+      (payload: EventBookingPayloadOverrides) => updateEvent(accessToken, id, payload),
+      (payload: EventBookingPayloadOverrides) => createEvent(accessToken, payload),
+    ]) {
+      assertRefused(await send(unknownStatus), 404, "Event status not found.");
+      assertRefused(await send(unknownType), 404, "Event type not found.");
+      assertRefused(await send(unknownProvider), 404, "Service provider not found.");
+    }
   });
 });

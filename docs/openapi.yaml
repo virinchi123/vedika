@@ -23,6 +23,7 @@ tags:
   - name: Service Categories
   - name: Role Assignments
   - name: Event Statuses
+  - name: Event Base Types
   - name: Event Types
   - name: Service Providers
   - name: Files
@@ -30,7 +31,6 @@ tags:
   - name: Calendar Events
   - name: Payments
   - name: Services
-  - name: Default Booking Configurations
   - name: Event Bookings
   - name: Customer Interactions
   - name: Followups
@@ -691,26 +691,114 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
+  /event-base-types:
+    get:
+      tags: [Event Base Types]
+      operationId: listEventBaseTypes
+      summary: List event base types
+      description: Returns every event base type, enabled or disabled, oldest first and without pagination.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every event base type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBaseTypesEnvelope'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    post:
+      tags: [Event Base Types]
+      operationId: createEventBaseType
+      summary: Create event base type
+      description: Creates an enabled event base type.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBaseTypeRequest'
+      responses:
+        '201':
+          description: Event base type created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBaseTypeEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The name is already used by another event base type, enabled or disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: An Event Base Type with this name already exists. Please enter a different name.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Event Base Types]
+      operationId: saveEventBaseTypeChanges
+      summary: Save event base type changes
+      description: |
+        Changes the start times and lengths of event base types, and enables or disables them. Every change in the
+        request is saved, or none is. An event base type can't be deleted or renamed. Disabling one leaves its event
+        types and their events unchanged.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBaseTypeChangesRequest'
+      responses:
+        '200':
+          description: Every event base type, after the changes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBaseTypesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
   /event-types:
     get:
       tags: [Event Types]
       operationId: listEventTypes
       summary: List event types
-      description: Returns event types in descending created-at order using cursor pagination.
+      description: Returns every event type, enabled or disabled, in the order that staff chose and without pagination.
       security:
         - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/LimitParam'
-        - $ref: '#/components/parameters/CursorParam'
       responses:
         '200':
-          description: Paginated event types
+          description: Every event type
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EventTypeListEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
+                $ref: '#/components/schemas/EventTypesEnvelope'
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -719,11 +807,7 @@ paths:
       tags: [Event Types]
       operationId: createEventType
       summary: Create event type
-      description: |
-        Creates a new event type.
-
-        The server also creates a default booking configuration for the event type, but the response only returns the
-        event type itself.
+      description: Creates an enabled event type at the end of the list. A disabled base type returns 400.
       security:
         - bearerAuth: []
       requestBody:
@@ -731,7 +815,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/EventTypeRequest'
       responses:
         '201':
           description: Event type created
@@ -745,8 +829,50 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
         '409':
-          $ref: '#/components/responses/ConflictResponse'
+          description: The name is already used by another event type, enabled or disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: An Event Type with this name already exists. Please enter a different name.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Event Types]
+      operationId: saveEventTypeChanges
+      summary: Save event type changes
+      description: |
+        Puts event types in a new order, and enables or disables them. Every change in the request is saved, or none is.
+        An event type can't be deleted. Disabling one keeps its place in the list.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventTypeChangesRequest'
+      responses:
+        '200':
+          description: Every event type, after the changes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventTypesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -757,7 +883,9 @@ paths:
       tags: [Event Types]
       operationId: updateEventType
       summary: Replace event type
-      description: Replaces an event type. This is a full update and always requires `name`.
+      description: |
+        Replaces the name and the base type of an event type. Both are always required. Its place in the list, and
+        whether it is enabled, stay the same.
       security:
         - bearerAuth: []
       parameters:
@@ -767,7 +895,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NameRequest'
+              $ref: '#/components/schemas/EventTypeRequest'
       responses:
         '200':
           description: Event type updated
@@ -784,31 +912,17 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          $ref: '#/components/responses/ConflictResponse'
+          description: The name is already used by another event type, or the event type would move to a disabled base type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: An Event Type with this name already exists. Please enter a different name.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
-    delete:
-      tags: [Event Types]
-      operationId: deleteEventType
-      summary: Delete event type
-      description: Deletes an event type by id.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/IdParam'
-      responses:
-        '204':
-          $ref: '#/components/responses/NoContentResponse'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '403':
-          $ref: '#/components/responses/ForbiddenResponse'
-        '404':
-          $ref: '#/components/responses/NotFoundResponse'
 
   /service-providers:
     get:
@@ -1304,75 +1418,6 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
-  /default-booking-configurations:
-    get:
-      tags: [Default Booking Configurations]
-      operationId: listDefaultBookingConfigurations
-      summary: List default booking configurations
-      description: |
-        Returns default booking configurations in descending created-at order using cursor pagination.
-
-        `defaultStartTime` is always returned as a time-of-day string in `HH:mm:ss` format.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/LimitParam'
-        - $ref: '#/components/parameters/CursorParam'
-      responses:
-        '200':
-          description: Paginated default booking configurations
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DefaultBookingConfigurationListEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '403':
-          $ref: '#/components/responses/ForbiddenResponse'
-
-  /default-booking-configurations/{id}:
-    put:
-      tags: [Default Booking Configurations]
-      operationId: updateDefaultBookingConfiguration
-      summary: Replace default booking configuration
-      description: |
-        Replaces a default booking configuration.
-
-        `defaultStartTime` accepts `HH:mm` or `HH:mm:ss`, while responses always use `HH:mm:ss`.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/IdParam'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DefaultBookingConfigurationRequest'
-      responses:
-        '200':
-          description: Default booking configuration updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DefaultBookingConfigurationEnvelope'
-        '400':
-          $ref: '#/components/responses/BadRequestResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedResponse'
-        '403':
-          $ref: '#/components/responses/ForbiddenResponse'
-        '404':
-          $ref: '#/components/responses/NotFoundResponse'
-        '409':
-          $ref: '#/components/responses/ConflictResponse'
-        '413':
-          $ref: '#/components/responses/PayloadTooLargeResponse'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
-
   /event-bookings:
     get:
       tags: [Event Bookings]
@@ -1433,7 +1478,8 @@ paths:
         `serviceProviderIds` can be supplied on create. Each selected provider is linked to the booking and
         automatically synced to a backing `Service` row. The response does not currently return provider ids.
 
-        The event status must be enabled and have the type `PURSUIT`. Otherwise the answer is 400.
+        The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. Otherwise the
+        answer is 400.
       security:
         - bearerAuth: []
       requestBody:
@@ -1503,9 +1549,10 @@ paths:
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
 
-        An event can change only to an enabled event status whose type is in the `nextTypes` of its current one.
-        Sending the status that the event already has isn't a change: it is always accepted, and the other fields can
-        still be changed. When a change is refused, nothing in the request is saved.
+        An event can change only to an enabled event status whose type is in the `nextTypes` of its current one, and
+        only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
+        it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the
+        request is saved.
       security:
         - bearerAuth: []
       parameters:
@@ -1532,7 +1579,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The event can't move to that event status, or the status is disabled
+          description: The event can't move to that event status, or the status or the event type is disabled
           content:
             application/json:
               schema:
@@ -1547,6 +1594,9 @@ paths:
                 statusDisabled:
                   value:
                     error: This event status is disabled. Choose another.
+                eventTypeDisabled:
+                  value:
+                    error: This event type is disabled. Choose another.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2507,14 +2557,6 @@ components:
         user:
           $ref: '#/components/schemas/User'
 
-    NameRequest:
-      type: object
-      required: [name]
-      properties:
-        name:
-          type: string
-          minLength: 1
-
     EventStatus:
       type: object
       required: [id, name, type, enabled, createdAt, updatedAt, nextTypes]
@@ -2601,20 +2643,149 @@ components:
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
 
-    EventType:
+    EventBaseType:
       type: object
-      required: [id, name, createdAt, updatedAt]
+      required: [id, name, enabled, defaultStartTime, defaultDurationInMinutes, createdAt, updatedAt]
       properties:
         id:
           type: string
         name:
           type: string
+          description: Unique, ignoring capitals.
+        enabled:
+          type: boolean
+        defaultStartTime:
+          type: string
+          pattern: '^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$'
+          description: Time of day in `HH:mm:ss` format.
+        defaultDurationInMinutes:
+          type: integer
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+
+    EventBaseTypeRequest:
+      type: object
+      required: [name, defaultStartTime, defaultDurationInMinutes]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique, ignoring capitals.
+        defaultStartTime:
+          type: string
+          pattern: '^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$'
+          description: Time of day in `HH:mm` or `HH:mm:ss` format.
+        defaultDurationInMinutes:
+          type: integer
+          minimum: 1
+          maximum: 59940
+
+    EventBaseTypeChangesRequest:
+      type: object
+      required: [update]
+      properties:
+        update:
+          type: array
+          description: Each item needs `defaultStartTime`, `defaultDurationInMinutes` or `enabled`. A field that is left out keeps its value. An id can appear only once, and a `name` returns 400.
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [id]
+            properties:
+              id:
+                type: string
+              defaultStartTime:
+                type: string
+                pattern: '^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$'
+                description: Time of day in `HH:mm` or `HH:mm:ss` format.
+              defaultDurationInMinutes:
+                type: integer
+                minimum: 1
+                maximum: 59940
+              enabled:
+                type: boolean
+
+    EventBaseTypeEnvelope:
+      type: object
+      required: [eventBaseType]
+      properties:
+        eventBaseType:
+          $ref: '#/components/schemas/EventBaseType'
+
+    EventBaseTypesEnvelope:
+      type: object
+      required: [eventBaseTypes]
+      properties:
+        eventBaseTypes:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: '#/components/schemas/EventBaseType'
+
+    EventType:
+      type: object
+      required: [id, name, enabled, position, eventBaseType, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Unique, ignoring capitals.
+        enabled:
+          type: boolean
+        position:
+          type: integer
+          minimum: 1
+          description: The place in the list, counted from 1, without gaps or repeats.
+        eventBaseType:
+          $ref: '#/components/schemas/EventBaseType'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    EventTypeRequest:
+      type: object
+      required: [name, eventBaseTypeId]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique across all base types, ignoring capitals.
+        eventBaseTypeId:
+          type: string
+          minLength: 1
+          description: An enabled base type. An event type can keep a base type that was disabled later.
+
+    EventTypeChangesRequest:
+      type: object
+      description: Needs at least one item in `order` or `update`. Either list can be left out.
+      properties:
+        order:
+          type: array
+          description: Ids of event types, in their new order. An id can appear only once. Event types that aren't listed follow after these, in their present order.
+          items:
+            type: string
+        update:
+          type: array
+          description: The event types to enable or disable. An id can appear only once.
+          items:
+            type: object
+            required: [id, enabled]
+            properties:
+              id:
+                type: string
+              enabled:
+                type: boolean
 
     EventTypeEnvelope:
       type: object
@@ -2623,16 +2794,15 @@ components:
         eventType:
           $ref: '#/components/schemas/EventType'
 
-    EventTypeListEnvelope:
+    EventTypesEnvelope:
       type: object
-      required: [eventTypes, pageInfo]
+      required: [eventTypes]
       properties:
         eventTypes:
           type: array
+          description: Sorted by `position`.
           items:
             $ref: '#/components/schemas/EventType'
-        pageInfo:
-          $ref: '#/components/schemas/PageInfo'
 
     ServiceProviderRequest:
       type: object
@@ -2991,61 +3161,6 @@ components:
       properties:
         service:
           $ref: '#/components/schemas/Service'
-
-    DefaultBookingConfigurationRequest:
-      type: object
-      required: [eventTypeId, defaultStartTime, defaultDurationInMinutes]
-      properties:
-        eventTypeId:
-          type: string
-          minLength: 1
-        defaultStartTime:
-          type: string
-          pattern: '^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$'
-          description: Time of day in `HH:mm` or `HH:mm:ss` format.
-        defaultDurationInMinutes:
-          type: integer
-          minimum: 1
-
-    DefaultBookingConfiguration:
-      type: object
-      required:
-        [id, createdAt, updatedAt, eventTypeId, defaultStartTime, defaultDurationInMinutes]
-      properties:
-        id:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-        eventTypeId:
-          type: string
-        defaultStartTime:
-          type: string
-          pattern: '^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$'
-          description: Time of day in `HH:mm:ss` format.
-        defaultDurationInMinutes:
-          type: integer
-
-    DefaultBookingConfigurationEnvelope:
-      type: object
-      required: [defaultBookingConfiguration]
-      properties:
-        defaultBookingConfiguration:
-          $ref: '#/components/schemas/DefaultBookingConfiguration'
-
-    DefaultBookingConfigurationListEnvelope:
-      type: object
-      required: [defaultBookingConfigurations, pageInfo]
-      properties:
-        defaultBookingConfigurations:
-          type: array
-          items:
-            $ref: '#/components/schemas/DefaultBookingConfiguration'
-        pageInfo:
-          $ref: '#/components/schemas/PageInfo'
 
     EventBookingCommonFields:
       type: object

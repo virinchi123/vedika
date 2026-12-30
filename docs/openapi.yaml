@@ -31,6 +31,7 @@ tags:
   - name: Event Types
   - name: Service Providers
   - name: Files
+  - name: Stored Files
   - name: Call Records
   - name: Calendar Events
   - name: Payments
@@ -554,7 +555,7 @@ paths:
       summary: Create service package
       description: |
         Creates a service package, which is enabled, for a service category and one of its grades. The package and its
-        files are saved together or not at all. Upload the files to Firebase Storage first.
+        files are saved together or not at all. Upload the files first with `POST /stored-files/uploads`.
       security:
         - bearerAuth: []
       requestBody:
@@ -1490,7 +1491,13 @@ paths:
       tags: [Files]
       operationId: createFile
       summary: Create file
-      description: Creates a file linked directly to an event booking. This endpoint requires `eventBookingId`; existing file usage in call records, payments, and voice notes is unchanged. The files of a service package are saved with the package.
+      description: |
+        Creates a file linked directly to an event booking. This endpoint requires `eventBookingId`; existing file usage
+        in call records, payments, and voice notes is unchanged. The files of a service package are saved with the
+        package.
+
+        The same request can be sent again: a path that is already registered for the same event answers 200 with the
+        file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
       security:
         - bearerAuth: []
       requestBody:
@@ -1500,6 +1507,12 @@ paths:
             schema:
               $ref: '#/components/schemas/FileRequest'
       responses:
+        '200':
+          description: The path was already registered for this event. The existing file, unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileEnvelope'
         '201':
           description: File created
           content:
@@ -1515,11 +1528,262 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          $ref: '#/components/responses/ConflictResponse'
+          description: |
+            The path belongs to another event, a service package or no event, or is the file of a call recording or a
+            voice note
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: A file with that gcsPath already exists.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /stored-files:
+    get:
+      tags: [Stored Files]
+      operationId: listStoredFiles
+      summary: List the stored files of an event
+      description: Returns the event's files sorted by `createdAt` descending, without pagination. An event without files has an empty list.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: eventBookingId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,128}$'
+        - name: kind
+          in: query
+          required: true
+          description: |
+            `documents` are the files under `documents/{eventBookingId}/`, except voice notes. `voice-notes` are the
+            files under `walk-ins/{eventBookingId}/` and `documents/{eventBookingId}/voice-notes/`.
+          schema:
+            type: string
+            enum: [documents, voice-notes]
+      responses:
+        '200':
+          description: The event's files
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFilesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/details:
+    post:
+      tags: [Stored Files]
+      operationId: getStoredFile
+      summary: Describe a stored file
+      description: Returns one file by its path. A Viewer can use it too.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFilePathRequest'
+      responses:
+        '200':
+          description: The file, or null when it isn't there
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFileEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/links:
+    post:
+      tags: [Stored Files]
+      operationId: createStoredFileLink
+      summary: Create a link to a stored file
+      description: Creates a link that opens one file, without a bearer token, for 10 minutes. A Viewer can use it too.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFilePathRequest'
+      responses:
+        '200':
+          description: The link, or null when the file isn't there
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFileLinkEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/uploads:
+    post:
+      tags: [Stored Files]
+      operationId: createStoredFileUpload
+      summary: Create a link that stores a file
+      description: |
+        Creates a link that stores one file for 15 minutes. Send the whole file to it with `PUT` and exactly the returned
+        headers, without a bearer token. The file replaces the one that is at the path now, but not one that is stored
+        there, or whose labels change, after this answer. Storage then answers `412`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFileUploadRequest'
+      responses:
+        '201':
+          description: Where and with which headers to send the file
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredFileUploadEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The file at the path is a voice note that already belongs to an interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The voice note belongs to another recording.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/voice-note-bindings:
+    post:
+      tags: [Stored Files]
+      operationId: createVoiceNoteBinding
+      summary: Mark a stored voice note as the one of its interaction
+      description: Adds the labels `interactionId` and `voiceNoteId` to the file and keeps its other labels. The same request can be sent again.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoiceNoteBindingRequest'
+      responses:
+        '200':
+          description: The file with its labels
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceNoteBindingEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The file belongs to another recording, isn't the voice note of this operation, isn't there, or kept changing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: The voice note belongs to another recording.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
+
+  /stored-files/deletions:
+    post:
+      tags: [Stored Files]
+      operationId: deleteStoredFile
+      summary: Delete a stored file
+      description: Deletes one file. Call recordings can't be deleted.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoredFilePathRequest'
+      responses:
+        '204':
+          description: The file is deleted, or was already gone
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
 
   /call-records/{id}:
     get:
@@ -2539,6 +2803,12 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
 
 components:
+  headers:
+    NoStore:
+      description: The answer must not be kept.
+      schema:
+        type: string
+        enum: [no-store]
   securitySchemes:
     bearerAuth:
       type: http
@@ -2624,6 +2894,14 @@ components:
             contentEncoding:
               value:
                 error: Request body must use a supported content encoding.
+    FileStorageUnavailableResponse:
+      description: The file storage could not be reached
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: File storage could not be reached.
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -3106,7 +3384,7 @@ components:
           description: Trimmed. A blank value is stored as null. Control characters other than line breaks and tabs return 400.
         addFiles:
           type: array
-          description: Files that are already in Firebase Storage. A package can have at most 10.
+          description: Files that are already uploaded with `POST /stored-files/uploads`. A package can have at most 10.
           items:
             $ref: '#/components/schemas/NewServicePackageFile'
 
@@ -3139,7 +3417,7 @@ components:
           description: Trimmed. A blank value is stored as null. Control characters other than line breaks and tabs return 400.
         addFiles:
           type: array
-          description: Files that are already in Firebase Storage. A package can have at most 10.
+          description: Files that are already uploaded with `POST /stored-files/uploads`. A package can have at most 10.
           items:
             $ref: '#/components/schemas/NewServicePackageFile'
         removeFileIds:
@@ -3716,6 +3994,176 @@ components:
       properties:
         file:
           $ref: '#/components/schemas/File'
+
+    StoredFile:
+      type: object
+      required: [gcsPath, sizeInBytes, contentType, createdAt, labels]
+      properties:
+        gcsPath:
+          type: string
+        sizeInBytes:
+          type: integer
+          minimum: 0
+        contentType:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        labels:
+          type: object
+          description: Texts that were stored with the file, such as `originalName`.
+          additionalProperties:
+            type: string
+
+    StoredFilesEnvelope:
+      type: object
+      required: [files]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoredFile'
+
+    StoredFileEnvelope:
+      type: object
+      required: [file]
+      properties:
+        file:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/StoredFile'
+
+    StoredFilePathRequest:
+      type: object
+      required: [gcsPath]
+      properties:
+        gcsPath:
+          type: string
+          description: |
+            Starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. At most
+            1,024 bytes, no control characters, and no part that is empty, `.` or `..`.
+
+    StoredFileLinkEnvelope:
+      type: object
+      required: [link]
+      properties:
+        link:
+          type: object
+          nullable: true
+          required: [url, expiresAt]
+          properties:
+            url:
+              type: string
+              format: uri
+            expiresAt:
+              type: string
+              format: date-time
+
+    StoredFileUploadRequest:
+      type: object
+      required: [gcsPath, sizeInBytes, labels]
+      properties:
+        gcsPath:
+          type: string
+          description: |
+            One of these, where `{id}` and `{key}` are 1 to 128 letters, digits, `_` or `-`, and `{ext}` is 1 to 15 small
+            letters or digits:
+            - `documents/{id}/{folder}/{key}.{ext}`, where `{folder}` is `pdfs`, `images`, `files`, `service-invoices`, `payment-proofs` or `voice-notes`
+            - `walk-ins/{id}/{key}.{ext}`
+            - the path of a service package file, as in `NewServicePackageFile`
+        sizeInBytes:
+          type: integer
+          minimum: 1
+          maximum: 104857600
+          description: The exact size. At most 100 MB, or 10 MB for a service package file.
+        labels:
+          type: object
+          additionalProperties: false
+          description: |
+            Stored exactly as sent. As base64 of their JSON text they have at most 6,000 bytes. `eventBookingId` must be
+            the event in `gcsPath`, and is left out for a service package file.
+          properties:
+            eventBookingId:
+              type: string
+              maxLength: 500
+            originalName:
+              type: string
+              maxLength: 500
+            documentKind:
+              type: string
+              maxLength: 500
+            serviceId:
+              type: string
+              maxLength: 500
+            serviceProviderId:
+              type: string
+              maxLength: 500
+            interactionType:
+              type: string
+              maxLength: 500
+            operationId:
+              type: string
+              maxLength: 500
+            ownerUserId:
+              type: string
+              maxLength: 500
+            source:
+              type: string
+              maxLength: 500
+
+    StoredFileUploadEnvelope:
+      type: object
+      required: [upload]
+      properties:
+        upload:
+          type: object
+          required: [url, headers, expiresAt]
+          properties:
+            url:
+              type: string
+              format: uri
+            headers:
+              type: object
+              description: |
+                `x-goog-if-generation-match` is `0` for a new file. When a file is at the path now, it is that file's
+                generation, and `x-goog-if-metageneration-match` is there too.
+              additionalProperties:
+                type: string
+            expiresAt:
+              type: string
+              format: date-time
+
+    VoiceNoteBindingRequest:
+      type: object
+      required: [gcsPath, eventBookingId, operationId, interactionId, voiceNoteId]
+      properties:
+        gcsPath:
+          type: string
+          description: The path that the voice note was uploaded to.
+        eventBookingId:
+          type: string
+          minLength: 1
+          maxLength: 500
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 500
+        interactionId:
+          type: string
+          minLength: 1
+          maxLength: 500
+        voiceNoteId:
+          type: string
+          minLength: 1
+          maxLength: 500
+
+    VoiceNoteBindingEnvelope:
+      type: object
+      required: [file]
+      properties:
+        file:
+          $ref: '#/components/schemas/StoredFile'
 
     CallRecordSyncRequest:
       type: object
@@ -4297,7 +4745,7 @@ components:
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteGcsPath, voiceNoteId]
       properties:
         id:
           type: string
@@ -4325,6 +4773,10 @@ components:
           type: string
           nullable: true
           description: GCS path of the audio file attached to the linked call record, if present.
+        voiceNoteGcsPath:
+          type: string
+          nullable: true
+          description: GCS path of the interaction's voice note, if present.
         voiceNoteId:
           type: string
           nullable: true

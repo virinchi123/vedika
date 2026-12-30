@@ -239,6 +239,70 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ].sort());
   });
 
+  it("answers a voice note's path in voiceNoteGcsPath and a call recording's in gcsPath", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const walkIn = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+      createdAt: "2026-04-11T10:00:00.000Z",
+    });
+    const { voiceNote, file: voiceNoteFile } = await createVoiceNoteRecord(walkIn.id, {
+      gcsPath: `walk-ins/${crypto.randomUUID()}/${crypto.randomUUID()}.m4a`,
+    });
+    const call = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.PHONE_IN,
+      createdAt: "2026-04-12T10:00:00.000Z",
+    });
+    const callRecording = await createFileRecord({
+      gcsPath: "call-recordings/incoming/2026/04/12/recording.mp3",
+      extension: "mp3",
+      originalName: "recording.mp3",
+    });
+    await prisma.callRecord.create({
+      data: {
+        id: crypto.randomUUID(),
+        callerNumber: "9000000001",
+        receiverNumber: "9111111111",
+        occurredAt: new Date("2026-04-12T10:00:00.000Z"),
+        customerInteractionId: call.id,
+        fileId: callRecording.id,
+      },
+    });
+
+    const [listResponse, walkInResponse, callResponse] = await Promise.all(
+      ["", `/${walkIn.id}`, `/${call.id}`].map((path) =>
+        api
+          .get(`/customer-interactions${path}`)
+          .set("Authorization", `Bearer ${accessToken}`),
+      ),
+    );
+
+    const readPaths = ({
+      id,
+      gcsPath,
+      voiceNoteId,
+      voiceNoteGcsPath,
+    }: Record<string, unknown>) => ({ id, gcsPath, voiceNoteId, voiceNoteGcsPath });
+    const expectedWalkIn = {
+      id: walkIn.id,
+      gcsPath: null,
+      voiceNoteId: voiceNote.id,
+      voiceNoteGcsPath: voiceNoteFile.gcsPath,
+    };
+    const expectedCall = {
+      id: call.id,
+      gcsPath: callRecording.gcsPath,
+      voiceNoteId: null,
+      voiceNoteGcsPath: null,
+    };
+
+    assert.deepEqual(readPaths(walkInResponse.body.customerInteraction), expectedWalkIn);
+    assert.deepEqual(readPaths(callResponse.body.customerInteraction), expectedCall);
+    assert.deepEqual(listResponse.body.customerInteractions.map(readPaths), [
+      expectedCall,
+      expectedWalkIn,
+    ]);
+  });
+
   it("returns not found when getting an unknown customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -790,6 +854,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       CustomerInteractionType.WALK_IN,
     );
     assert.ok(typeof response.body.customerInteraction.voiceNoteId === "string");
+    assert.equal(response.body.customerInteraction.voiceNoteGcsPath, voiceNotePayload.gcsPath);
 
     const storedVoiceNote = await prisma.voiceNote.findUnique({
       where: {
@@ -1103,6 +1168,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(response.status, 200);
     assert.ok(typeof response.body.customerInteraction.voiceNoteId === "string");
+    assert.equal(response.body.customerInteraction.voiceNoteGcsPath, voiceNotePayload.gcsPath);
 
     const storedVoiceNote = await prisma.voiceNote.findUnique({
       where: {
@@ -1156,6 +1222,10 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(response.status, 200);
     assert.equal(response.body.customerInteraction.voiceNoteId, voiceNote.id);
+    assert.equal(
+      response.body.customerInteraction.voiceNoteGcsPath,
+      updatedVoiceNotePayload.gcsPath,
+    );
 
     const storedVoiceNote = await prisma.voiceNote.findUnique({
       where: {
@@ -1247,6 +1317,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(response.status, 200);
     assert.equal(response.body.customerInteraction.voiceNoteId, null);
+    assert.equal(response.body.customerInteraction.voiceNoteGcsPath, null);
 
     const [storedVoiceNote, storedFile] = await Promise.all([
       prisma.voiceNote.findUnique({
@@ -1541,6 +1612,29 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     });
 
     assert.deepEqual(storedCustomerInteraction, { ignoredOn: null });
+  });
+
+  it("keeps the voice note path in the answers to ignoring and replacing event bookings", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const gcsPath = `walk-ins/${crypto.randomUUID()}/${crypto.randomUUID()}.m4a`;
+    const walkIn = await createCustomerInteractionRecord({
+      interactionType: CustomerInteractionType.WALK_IN,
+      voiceNote: { gcsPath },
+    });
+
+    const ignoreResponse = await api
+      .patch(`/customer-interactions/${walkIn.id}/ignore`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(buildIgnoreCustomerInteractionPayload());
+    const eventBookingsResponse = await api
+      .patch(`/customer-interactions/${walkIn.id}/event-bookings`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(buildReplaceEventBookingsPayload());
+
+    assert.equal(ignoreResponse.status, 200);
+    assert.equal(ignoreResponse.body.customerInteraction.voiceNoteGcsPath, gcsPath);
+    assert.equal(eventBookingsResponse.status, 200);
+    assert.equal(eventBookingsResponse.body.customerInteraction.voiceNoteGcsPath, gcsPath);
   });
 
   it("returns not found when ignoring an unknown customer interaction", async () => {

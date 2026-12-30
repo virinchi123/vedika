@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `67` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, and `46` protected business routes.
+Vedika exposes `73` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, and `46` protected business routes.
 
 ## Shared Conventions
 
@@ -20,6 +20,7 @@ Vedika exposes `67` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - Every protected endpoint except `GET /auth/me` also checks the user's roles, which are read on each request:
   - Every `/users` and `/role-assignments` endpoint needs Admin.
   - On `/service-categories` and `/service-grades`, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin.
+  - `GET /stored-files`, `POST /stored-files/details` and `POST /stored-files/links` need Admin, Manager or Viewer. The other `/stored-files` endpoints need Admin or Manager.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
 - On every endpoint, a request body that can't be read is rejected before authentication and any other check:
@@ -736,7 +737,7 @@ Creates a service package, which is enabled. The package and its files are saved
 
 - Prices are decimal strings.
 - `comments` is optional, and may have line breaks and tabs.
-- `addFiles` is optional. Upload the files to Firebase Storage first, as `documents/service-packages/<name>.<extension>`. The name has 1 to 64 letters, digits, hyphens or underscores. The extension is `pdf`, `jpg`, `jpeg`, `png`, `doc` or `docx`, in small letters.
+- `addFiles` is optional. Upload the files first with `POST /stored-files/uploads`, as `documents/service-packages/<name>.<extension>`. The name has 1 to 64 letters, digits, hyphens or underscores. The extension is `pdf`, `jpg`, `jpeg`, `png`, `doc` or `docx`, in small letters.
 - Success `201`: `servicePackage`, in the same shape as an item of `GET /service-packages`. The files keep the order in which they were sent.
 - Common errors:
   - `400` with `Service package name must be a string.`
@@ -769,7 +770,7 @@ Replaces a package's details, and adds and removes files. Everything is saved to
   - `id: string`
 - Request body: the same as for `POST /service-packages`, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
 - The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
-- Only the record of a file is removed. The stored file has to be deleted in Firebase Storage.
+- Only the record of a file is removed. Delete the stored file with `POST /stored-files/deletions`.
 - A package keeps a category or grade that has been disabled, until it moves to another.
 - Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
 - Common errors: the same as for `POST /service-packages`, apart from these:
@@ -1522,6 +1523,8 @@ Deletes a service provider by id. The request is rejected if any `Service` rows 
 
 Creates a file directly linked to an event booking. This is the only file-create flow that requires `eventBookingId`. Existing file usage in call records, payments, and voice notes is unchanged. The files of a service package are saved with the package.
 
+The same request can be sent again: a path that is already registered for the same event answers `200` with the file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
+
 - Auth: bearer access token required
 - Request body:
 
@@ -1550,12 +1553,240 @@ Creates a file directly linked to an event booking. This is the only file-create
 }
 ```
 
+- Success `200`: the path was already registered for this event. `file` is the existing one, in the same shape.
 - Common errors:
   - `400` invalid or missing `gcsPath`, `extension`, or `eventBookingId`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
-  - `409` duplicate `gcsPath`
+  - `409` with `A file with that gcsPath already exists.` when the path belongs to another event, a service package or no event, or is the file of a call recording or a voice note
+
+## Stored Files
+
+The recordings, documents and voice notes themselves, which are reached by their path in the file storage. An Admin, a Manager and a Viewer can read them. An Admin and a Manager can also upload, bind and delete them, except call recordings. Every answer has the header `Cache-Control: no-store`.
+
+A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. It has at most 1,024 bytes, no control characters, and no part that is empty, `.` or `..`. A path always travels in the request body, so reading or deleting one file is a `POST` too.
+
+`contentType` is `null` when the storage doesn't know it. `labels` holds the texts that were stored with the file, such as `originalName`.
+
+### GET /stored-files
+
+Lists the files of an event, sorted by `createdAt` descending and without pagination. An event without files has an empty list.
+
+- Auth: bearer access token required
+- Query params:
+  - `eventBookingId: string` — 1 to 128 letters, digits, `_` or `-`
+  - `kind: documents | voice-notes` — `documents` are the files under `documents/{eventBookingId}/`, except voice notes. `voice-notes` are the files under `walk-ins/{eventBookingId}/` and `documents/{eventBookingId}/voice-notes/`.
+- Success `200`:
+
+```json
+{
+  "files": [
+    {
+      "gcsPath": "documents/uuid/pdfs/menu.pdf",
+      "sizeInBytes": 48213,
+      "contentType": "application/pdf",
+      "createdAt": "2026-04-12T10:00:00.000Z",
+      "labels": {
+        "originalName": "Menu.pdf"
+      }
+    }
+  ]
+}
+```
+
+- Common errors:
+  - `400` with `eventBookingId is invalid.` or `kind must be documents or voice-notes.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/details
+
+Describes one file.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+}
+```
+
+- Success `200`, where `file` is `null` when the file isn't there:
+
+```json
+{
+  "file": {
+    "gcsPath": "documents/uuid/pdfs/menu.pdf",
+    "sizeInBytes": 48213,
+    "contentType": "application/pdf",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "labels": {
+      "originalName": "Menu.pdf"
+    }
+  }
+}
+```
+
+- Common errors:
+  - `400` with `gcsPath is invalid.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/links
+
+Creates a link that opens one file, without a bearer token, for 10 minutes.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+}
+```
+
+- Success `200`, where `link` is `null` when the file isn't there:
+
+```json
+{
+  "link": {
+    "url": "https://storage.googleapis.com/...",
+    "expiresAt": "2026-04-12T10:10:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `400` with `gcsPath is invalid.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/uploads
+
+Creates a link that stores one file for 15 minutes. Send the whole file to `url` with `PUT` and exactly the returned `headers`, without a bearer token. The file replaces the one that is at the path now, so an upload can be tried again, but not one that is stored there, or whose labels change, after this answer. Storage then answers `412`.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf",
+  "sizeInBytes": 48213,
+  "labels": {
+    "eventBookingId": "uuid",
+    "originalName": "Menu.pdf",
+    "documentKind": "document"
+  }
+}
+```
+
+- `gcsPath` is one of these, where `{id}` and `{key}` are 1 to 128 letters, digits, `_` or `-`, and `{ext}` is 1 to 15 small letters or digits:
+  - `documents/{id}/{folder}/{key}.{ext}`, where `{folder}` is `pdfs`, `images`, `files`, `service-invoices`, `payment-proofs` or `voice-notes`
+  - `walk-ins/{id}/{key}.{ext}`
+  - the path of a service package file, as in `POST /service-packages`
+- `sizeInBytes` is the exact size, from 1 byte to 100 MB. A service package file has at most 10 MB.
+- `labels` can have `eventBookingId`, `originalName`, `documentKind`, `serviceId`, `serviceProviderId`, `interactionType`, `operationId`, `ownerUserId` and `source`. Each is a text of at most 500 characters and is stored exactly as sent. As base64 of their JSON text they have at most 6,000 bytes together. `eventBookingId` must be the event in `gcsPath`, and is left out for a service package file.
+- The extension decides the content type. One that isn't known gets `application/octet-stream`.
+- Success `201`:
+
+```json
+{
+  "upload": {
+    "url": "https://storage.googleapis.com/...",
+    "headers": {
+      "content-type": "application/pdf",
+      "cache-control": "private, no-store",
+      "x-goog-content-length-range": "48213,48213",
+      "x-goog-if-generation-match": "0",
+      "x-goog-meta-vedika": "eyJldmVudEJvb2tpbmdJZCI6..."
+    },
+    "expiresAt": "2026-04-12T10:15:00.000Z"
+  }
+}
+```
+
+- When a file is at the path now, `x-goog-if-generation-match` has its generation, and `headers` also has `x-goog-if-metageneration-match`.
+- Common errors:
+  - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
+  - `400` with `sizeInBytes must be a non-negative integer.`, `The file is empty.` or `The file is too large.`
+  - `400` for a service package file, with `Attachments must be PDF, JPG, PNG, DOC or DOCX files.`, `An attachment is empty.` or `Each attachment must be 10 MB or smaller.`
+  - `400` with `labels must be an object.`, `labels has an unknown name.`, `labels are too long.` or `eventBookingId must be the event in gcsPath.`
+  - `400` with the name of the label and `must be a string.` or `must be 500 characters or fewer.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `409` with `The voice note belongs to another recording.` when the file at the path already has the label `interactionId` or `voiceNoteId`
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/voice-note-bindings
+
+Marks a stored voice note as the one of its interaction. It adds the labels `interactionId` and `voiceNoteId` and keeps the others. The same request can be sent again.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "walk-ins/uuid/operation-id.m4a",
+  "eventBookingId": "uuid",
+  "operationId": "operation-id",
+  "interactionId": "uuid",
+  "voiceNoteId": "uuid"
+}
+```
+
+- `gcsPath` is `walk-ins/{eventBookingId}/{operationId}.{ext}` or `documents/{eventBookingId}/voice-notes/{operationId}.{ext}`. The file must have the same `eventBookingId` and `operationId` as labels, and `documentKind` must be `voice-note`.
+- Success `200`:
+
+```json
+{
+  "file": {
+    "gcsPath": "walk-ins/uuid/operation-id.m4a",
+    "sizeInBytes": 48213,
+    "contentType": "audio/mp4",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "labels": {
+      "eventBookingId": "uuid",
+      "documentKind": "voice-note",
+      "operationId": "operation-id",
+      "interactionId": "uuid",
+      "voiceNoteId": "uuid"
+    }
+  }
+}
+```
+
+- Common errors:
+  - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
+  - `400` missing or invalid `eventBookingId`, `operationId`, `interactionId` or `voiceNoteId`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `409` with `The voice note belongs to another recording.` when it has another binding, isn't the voice note of this operation, isn't there, or kept changing while it was bound
+  - `502` with `File storage could not be reached.`
+
+### POST /stored-files/deletions
+
+Deletes one file.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+}
+```
+
+- Success `204`: no response body, also when the file was already gone
+- Common errors:
+  - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `502` with `File storage could not be reached.`
 
 ## Call Records
 
@@ -2212,7 +2443,7 @@ Deletes an event booking by id. Linked `Service` rows are deleted automatically.
 
 ### GET /customer-interactions
 
-Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present.
+Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none.
 
 - Auth: bearer access token required
 - Query params:
@@ -2234,6 +2465,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
       "occurredAt": "2026-04-19T11:15:00.000Z",
       "ignoredOn": null,
       "gcsPath": null,
+      "voiceNoteGcsPath": null,
       "voiceNoteId": null,
       "eventBookingIds": [
         "uuid"
@@ -2256,7 +2488,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 
 ### GET /customer-interactions/{id}
 
-Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present.
+Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present. `voiceNoteGcsPath` is the GCS path of the voice note, or `null` when there is none.
 
 - Auth: bearer access token required
 - Path params:
@@ -2273,6 +2505,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
     "occurredAt": "2026-04-22T08:00:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": "walk-ins/uuid/operation-id.m4a",
     "voiceNoteId": "uuid",
     "eventBookingIds": [
       "uuid"
@@ -2316,6 +2549,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -2361,6 +2595,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "occurredAt": "2026-04-21T09:00:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -2419,6 +2654,7 @@ Replaces the event bookings associated with an existing interaction. The supplie
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": null,
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
       "uuid"
@@ -2462,6 +2698,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": "2026-04-19T16:45:00.000+05:30",
     "gcsPath": null,
+    "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": []
   }

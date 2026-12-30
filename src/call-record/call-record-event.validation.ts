@@ -1,6 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
+import { fileBucketName } from "../config/storage.js";
 import { ensureObject } from "../lib/crud-validation.js";
-import { callRecordBucketName, type CallRecordingObject } from "./call-record-storage.js";
+import type { CallRecordingObject } from "./call-record-storage.js";
 
 const acceptedEventType = "google.cloud.storage.object.v1.finalized";
 const callRecordingPathPrefix = /^call-recordings\/(incoming|outgoing)\//;
@@ -29,7 +30,7 @@ export const parseStorageFinalizedEvent = (
   const bucket = ensureEventString(payload.bucket, "bucket");
   const path = ensureEventString(payload.name, "name");
 
-  if (bucket !== callRecordBucketName || !callRecordingPathPrefix.test(path)) {
+  if (bucket !== fileBucketName || !callRecordingPathPrefix.test(path)) {
     return null;
   }
 

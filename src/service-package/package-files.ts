@@ -24,24 +24,29 @@ export const packageFileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",
 } as const;
 
-const parseSize = (value: unknown): number => {
+export const parseSizeInBytes = (value: unknown): number => {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new HttpError(400, "sizeInBytes must be a non-negative integer.");
-  }
-
-  if (value === 0) {
-    throw new HttpError(400, "An attachment is empty.");
-  }
-
-  if (value > maxSizeInBytes) {
-    throw new HttpError(400, "Each attachment must be 10 MB or smaller.");
   }
 
   return value;
 };
 
-export const parseNewPackageFile = (value: unknown, itemName: string): NewPackageFile => {
-  const { gcsPath, ...file } = ensureObject(value, itemName);
+export const parsePackageFileSize = (value: unknown): number => {
+  const sizeInBytes = parseSizeInBytes(value);
+
+  if (sizeInBytes === 0) {
+    throw new HttpError(400, "An attachment is empty.");
+  }
+
+  if (sizeInBytes > maxSizeInBytes) {
+    throw new HttpError(400, "Each attachment must be 10 MB or smaller.");
+  }
+
+  return sizeInBytes;
+};
+
+export const parsePackageFilePath = (gcsPath: unknown): { gcsPath: string; extension: string } => {
   const extension = typeof gcsPath === "string" ? pathPattern.exec(gcsPath)?.[1] : undefined;
 
   if (typeof gcsPath !== "string" || extension === undefined) {
@@ -52,10 +57,16 @@ export const parseNewPackageFile = (value: unknown, itemName: string): NewPackag
     throw new HttpError(400, "Attachments must be PDF, JPG, PNG, DOC or DOCX files.");
   }
 
+  return { gcsPath, extension };
+};
+
+export const parseNewPackageFile = (value: unknown, itemName: string): NewPackageFile => {
+  const file = ensureObject(value, itemName);
+  const { gcsPath, extension } = parsePackageFilePath(file.gcsPath);
   const originalName = ensureRequiredString(file.originalName, "originalName");
   assertNoControlCharacters(originalName, "originalName");
 
-  return { gcsPath, extension, originalName, sizeInBytes: parseSize(file.sizeInBytes) };
+  return { gcsPath, extension, originalName, sizeInBytes: parsePackageFileSize(file.sizeInBytes) };
 };
 
 // Call this only while the package is locked. The same changes can be saved again: a file that is already removed or

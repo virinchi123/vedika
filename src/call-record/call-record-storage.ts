@@ -1,5 +1,7 @@
 import { Storage } from "@google-cloud/storage";
 
+import { fileBucketName } from "../config/storage.js";
+
 /**
  * A deliberately narrow metadata-only view of Firebase Storage. Audio bytes
  * must never cross this boundary.
@@ -13,12 +15,10 @@ export interface CallRecordStorage {
   listObjects(prefix: string): AsyncIterable<CallRecordingObject>;
 }
 
-export const callRecordBucketName = "vedika-494214.firebasestorage.app";
-
 /** Cloud Storage implementation used by the application runtime. */
 export class GoogleCloudCallRecordStorage implements CallRecordStorage {
   async *listObjects(prefix: string): AsyncIterable<CallRecordingObject> {
-    const bucket = new Storage().bucket(callRecordBucketName);
+    const bucket = new Storage().bucket(fileBucketName);
     let pageToken: string | undefined;
 
     do {

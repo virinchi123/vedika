@@ -20,6 +20,7 @@ import {serviceCategoryRouter} from "./service-category/service-category.router.
 import {serviceGradeRouter} from "./service-grade/service-grade.router.js";
 import {servicePackageRouter} from "./service-package/service-package.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
+import {storedFileRouter} from "./stored-file/stored-file.router.js";
 import {userRouter} from "./user/user.router.js";
 
 const allowedUnexpectedErrorClasses = new Set([
@@ -153,6 +154,7 @@ app.use("/service-categories", serviceCategoryRouter);
 app.use("/service-grades", serviceGradeRouter);
 app.use("/service-packages", servicePackageRouter);
 app.use("/service-providers", serviceProviderRouter);
+app.use("/stored-files", storedFileRouter);
 app.use("/users", userRouter);
 
 app.use((error: unknown, request: express.Request, response: express.Response, _next: express.NextFunction) => {

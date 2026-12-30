@@ -951,6 +951,13 @@ vendor's payments without a warning. Then
 [run the payment report again](#review-existing-payments) before anyone does any
 of this.
 
+**Don't roll back past the release that introduced the `PHONE_OUT` event mode once
+an event uses it. Repair forward instead.** The previous version can't read such an
+event, or a list that contains it. If a rollback can't be avoided, nobody creates an
+event from an outgoing call until the new version is back, and before traffic moves,
+the mode of the `PHONE_OUT` events is set to `PHONE_IN` with a reviewed statement.
+The added enum value can stay.
+
 Traffic rollback is immediate and does not rebuild:
 
 ```bash

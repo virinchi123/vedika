@@ -131,7 +131,7 @@ const parseEventBookingMode = (value: unknown): EventBookingMode => {
   const mode = ensureRequiredString(value, "mode");
 
   if (!Object.values(EventBookingMode).includes(mode as EventBookingMode)) {
-    throw new HttpError(400, "mode must be one of PHONE_IN, WALK_IN.");
+    throw new HttpError(400, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT.");
   }
 
   return mode as EventBookingMode;

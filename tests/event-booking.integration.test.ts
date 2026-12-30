@@ -795,6 +795,51 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     assert.equal(response.body.error, "Invalid or missing access token.");
   });
 
+  it("creates, returns and updates an event booking made from an outgoing call", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const payload = buildEventBookingPayload(references, { mode: EventBookingMode.PHONE_OUT });
+
+    const createResponse = await api
+      .post("/event-bookings")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(payload);
+
+    assert.equal(createResponse.status, 201, createResponse.body.error);
+    assert.equal(createResponse.body.eventBooking.mode, "PHONE_OUT");
+
+    const eventBookingId = createResponse.body.eventBooking.id;
+    const readModes = async () => {
+      const byIdResponse = await api
+        .get(`/event-bookings/${eventBookingId}`)
+        .set("Authorization", `Bearer ${accessToken}`);
+      const listResponse = await api
+        .get("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      assert.equal(byIdResponse.status, 200);
+      assert.equal(listResponse.status, 200);
+
+      return {
+        byId: byIdResponse.body.eventBooking.mode,
+        list: listResponse.body.eventBookings.map((item: { id: string; mode: string }) => [item.id, item.mode]),
+      };
+    };
+    const expectedModes = { byId: "PHONE_OUT", list: [[eventBookingId, "PHONE_OUT"]] };
+
+    assert.deepEqual(await readModes(), expectedModes);
+
+    const updateResponse = await api
+      .put(`/event-bookings/${eventBookingId}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ ...payload, customerName: "Ananya Rao" });
+
+    assert.equal(updateResponse.status, 200, updateResponse.body.error);
+    assert.equal(updateResponse.body.eventBooking.customerName, "Ananya Rao");
+    assert.equal(updateResponse.body.eventBooking.mode, "PHONE_OUT");
+    assert.deepEqual(await readModes(), expectedModes);
+  });
+
   it("rejects invalid booking mode values", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
@@ -809,7 +854,7 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       );
 
     assert.equal(response.status, 400);
-    assert.equal(response.body.error, "mode must be one of PHONE_IN, WALK_IN.");
+    assert.equal(response.body.error, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT.");
   });
 
   it("rejects invalid datetime values", async () => {

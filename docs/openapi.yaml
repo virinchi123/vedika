@@ -3024,7 +3024,8 @@ components:
 
     EventBookingMode:
       type: string
-      enum: [PHONE_IN, WALK_IN]
+      description: The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
+      enum: [PHONE_IN, WALK_IN, PHONE_OUT]
 
     EventStatusType:
       type: string

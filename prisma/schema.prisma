@@ -11,6 +11,7 @@ datasource db {
 enum EventBookingMode {
   PHONE_IN
   WALK_IN
+  PHONE_OUT
 }
 
 enum CustomerInteractionType {

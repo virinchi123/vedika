@@ -89,7 +89,7 @@ Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 
 ## Enums
 
-- `EventBookingMode`: `PHONE_IN`, `WALK_IN`
+- `EventBookingMode`: `PHONE_IN`, `WALK_IN`, `PHONE_OUT`. The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
 - `EventStatusType`: `PURSUIT`, `CONFIRMED`, `CLOSED`, `CANCELLED`, `CLOSED_LOST`
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`

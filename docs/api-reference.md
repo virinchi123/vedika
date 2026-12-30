@@ -14,6 +14,8 @@ Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. The only one is `SERVICES_INCOMPLETE`.
+
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
 - Expired or invalid bearer tokens return `401` with `Invalid or expired access token.`.
@@ -90,6 +92,7 @@ Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 ## Enums
 
 - `EventBookingMode`: `PHONE_IN`, `WALK_IN`, `PHONE_OUT`. The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
+- `EventServiceMode`: `ALA_CARTE`, `PACKAGE_DRIVEN`
 - `EventStatusType`: `PURSUIT`, `CONFIRMED`, `CLOSED`, `CANCELLED`, `CLOSED_LOST`
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
@@ -771,7 +774,7 @@ Replaces a package's details, and adds and removes files. Everything is saved to
 - Request body: the same as for `POST /service-packages`, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
 - The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
 - Only the record of a file is removed. Delete the stored file with `POST /stored-files/deletions`.
-- A package keeps a category or grade that has been disabled, until it moves to another.
+- A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an event uses it.
 - Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
 - Common errors: the same as for `POST /service-packages`, apart from these:
   - `400` with `servicePackageId must not contain control characters.`
@@ -779,6 +782,7 @@ Replaces a package's details, and adds and removes files. Everything is saved to
   - `404` with `Service package not found.`
   - `404` with `Attachment not found.` when a file in `removeFileIds` isn't one of this package
   - `409`, not `400`, with `This service category is disabled. Choose another.` or `This service grade is disabled. Choose another.` when the package would move to a disabled one. A grade can stay the same and still be disabled in the new category.
+  - `409` with `This package is used by an event. Add a new package instead.` when the package would move to another category or grade
 
 ### PATCH /service-packages/{id}
 
@@ -2274,7 +2278,7 @@ Lists event bookings using cursor pagination. Filters can be combined, and date 
 
 ### GET /event-bookings/{id}
 
-Returns one event booking by id, including linked `serviceProviderIds` and backing `services`.
+Returns one event booking by id, including linked `serviceProviderIds`, backing `services` and its `serviceConfiguration`: the service categories that apply to the event, by name, and how they are offered.
 
 - Auth: bearer access token required
 - Path params:
@@ -2312,11 +2316,33 @@ Returns one event booking by id, including linked `serviceProviderIds` and backi
         "deduction": "50.00",
         "commissionPaidAmount": "1150.00"
       }
-    ]
+    ],
+    "serviceConfiguration": {
+      "mode": "PACKAGE_DRIVEN",
+      "categories": [
+        {
+          "serviceCategory": {
+            "id": "uuid",
+            "name": "Lighting",
+            "enabled": true
+          },
+          "servicePackage": {
+            "id": "uuid",
+            "name": "Gold",
+            "enabled": true,
+            "serviceGrade": {
+              "id": "uuid",
+              "name": "A"
+            }
+          }
+        }
+      ]
+    }
   }
 }
 ```
 
+- `mode` is `null` until one is chosen. `servicePackage` is `null` when none is chosen, and always in the mode `ALA_CARTE`.
 - Common errors:
   - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -2391,6 +2417,8 @@ A provider that has payments on this event can't be taken off it, whatever their
 
 An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)), and only to an enabled event type. Sending the status or the event type that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
+The event keeps its `serviceConfiguration`. A change to a status of the type `CONFIRMED` needs complete services, with the providers of this request: at least one service category and a service mode, and for `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider. An event that already has such a status and complete services can't lose them. One without complete services can still be changed.
+
 - Auth: bearer access token required
 - Path params:
   - `id: string`
@@ -2450,6 +2478,7 @@ An event can change only to an enabled event status whose type is in the `nextTy
   - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`
   - `409` with `This event type is disabled. Choose another.`
+  - `409` with the code `SERVICES_INCOMPLETE` when the services are incomplete, and the first of these that applies: `Choose at least one service category before booking this event.`, `Choose a service mode before booking this event.`, `Choose a package for Lighting before booking this event.` (the category's name) or `Choose at least one vendor before booking this event.`
   - `409` with a message such as `Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.` when providers with payments are missing from `serviceProviderIds`. It names all of them, in alphabetical order.
 
 ### PATCH /event-bookings/{id}/status
@@ -2477,6 +2506,7 @@ Changes only the event status. The event's other fields, linked providers, `Serv
   - `409` with a message such as `An event can't move from Pursuit to Closed.`
   - `409` with `This event is closed, so its status can't change.`
   - `409` with `This event status is disabled. Choose another.`
+  - `409` with the code `SERVICES_INCOMPLETE` and the messages of `PUT /event-bookings/{id}` when the event's services are incomplete
 
 ### DELETE /event-bookings/{id}
 

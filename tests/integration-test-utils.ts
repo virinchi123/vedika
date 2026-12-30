@@ -224,6 +224,31 @@ export const waitForBlockedStatement = async (statementStart: string, blockedCou
   throw new Error(`No statement starting with ${statementStart} is waiting for a lock.`);
 };
 
+// Gives an event the services that it needs before it can be booked. Package Driven, so it needs no vendor.
+export const bookable = async (eventId: string): Promise<void> => {
+  const id = crypto.randomUUID();
+
+  await prisma.serviceCategory.create({
+    data: {
+      id,
+      name: `Category ${id}`,
+      grades: { create: { serviceGrade: { create: { id, name: `Grade ${id}` } } } },
+    },
+  });
+  await prisma.servicePackage.create({
+    data: { id, name: "Package", serviceCategoryId: id, serviceGradeId: id, vendorPrice: "100", customerPrice: "150" },
+  });
+  await prisma.eventBooking.update({
+    where: { id: eventId },
+    data: {
+      serviceMode: "PACKAGE_DRIVEN",
+      serviceCategories: {
+        create: { serviceCategoryId: id, servicePackageId: id, packageVendorPrice: "100", packageCustomerPrice: "150" },
+      },
+    },
+  });
+};
+
 let createdTestUserCount = 0;
 
 const nextTestPhoneNumber = (): string => {

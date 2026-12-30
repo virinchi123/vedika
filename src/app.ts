@@ -161,6 +161,7 @@ app.use((error: unknown, request: express.Request, response: express.Response, _
     if (isHttpError(error)) {
         response.status(error.statusCode).json({
             error: error.message,
+            code: error.code, // JSON leaves it out when there is none.
         });
         return;
     }

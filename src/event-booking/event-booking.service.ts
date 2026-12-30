@@ -16,8 +16,18 @@ import {
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
 import { lockServicesPaidTotals } from "../payment/paid-totals.js";
-import { assertStatusChangeAllowed, assertStatusForNewEvent } from "./event-status-rules.js";
+import {
+  assertStatusChangeAllowed,
+  assertStatusForNewEvent,
+  mustHaveCompleteServices,
+} from "./event-status-rules.js";
 import { assertTypeChangeAllowed, assertTypeForNewEvent } from "./event-type-rules.js";
+import {
+  assertServicesComplete,
+  serializeServiceConfiguration,
+  serviceConfigurationSelect,
+  type ServiceConfigurationResponse,
+} from "./service-configuration.js";
 
 const eventBookingSelect = {
   id: true,
@@ -42,6 +52,7 @@ type EventBookingRecord = EventBookingGetPayload<{
 
 const eventBookingDetailSelect = {
   ...eventBookingSelect,
+  ...serviceConfigurationSelect,
   serviceProviders: {
     select: {
       id: true,
@@ -93,9 +104,10 @@ export type EventBookingUpdatePayload = Omit<EventBookingPayload, "eventStatusId
 export type EventBookingResponse = EventBookingRecord;
 export type EventBookingDetailResponse = Omit<
   EventBookingDetailRecord,
-  "serviceProviders" | "services"
+  "serviceProviders" | "services" | keyof typeof serviceConfigurationSelect
 > & {
   serviceProviderIds: string[];
+  serviceConfiguration: ServiceConfigurationResponse;
   services: Array<{
     id: string;
     serviceProviderId: string;
@@ -125,11 +137,12 @@ const serializeDecimal = (value: Prisma.Decimal | null): string | null => {
 const serializeEventBookingDetail = (
   eventBooking: EventBookingDetailRecord,
 ): EventBookingDetailResponse => {
-  const { serviceProviders, services, ...eventBookingData } = eventBooking;
+  const { serviceProviders, services, serviceMode, serviceCategories, ...eventBookingData } = eventBooking;
 
   return {
     ...eventBookingData,
     serviceProviderIds: serviceProviders.map((serviceProvider) => serviceProvider.id),
+    serviceConfiguration: serializeServiceConfiguration({ serviceMode, serviceCategories }),
     services: services.map((service) => ({
       id: service.id,
       serviceProviderId: service.serviceProviderId,
@@ -424,6 +437,10 @@ export const changeEventBookingStatus = (
     const current = await lockEventBooking(tx, id);
     await assertStatusChangeAllowed(tx, current.eventStatusId, eventStatusId);
 
+    if (await mustHaveCompleteServices(tx, id, current.eventStatusId, eventStatusId)) {
+      await assertServicesComplete(tx, id);
+    }
+
     return tx.eventBooking.update({
       where: { id },
       data: { eventStatusId },
@@ -440,11 +457,9 @@ export const updateEventBooking = async (
   try {
     return await prisma.$transaction(async (tx) => {
       const current = await lockEventBooking(tx, id);
-
-      if (data.eventStatusId !== undefined) {
-        await assertStatusChangeAllowed(tx, current.eventStatusId, data.eventStatusId);
-      }
-
+      const nextStatusId = data.eventStatusId ?? current.eventStatusId;
+      await assertStatusChangeAllowed(tx, current.eventStatusId, nextStatusId);
+      const needsCompleteServices = await mustHaveCompleteServices(tx, id, current.eventStatusId, nextStatusId);
       await assertTypeChangeAllowed(tx, current.eventTypeId, data.eventTypeId);
       await assertServiceProvidersExist(tx, serviceProviderIds);
 
@@ -495,6 +510,10 @@ export const updateEventBooking = async (
 
       if (needsServiceSync) {
         await syncServicesForEventBooking(tx, id, serviceProviderIds);
+      }
+
+      if (needsCompleteServices) {
+        await assertServicesComplete(tx, id);
       }
 
       return updatedEventBooking;

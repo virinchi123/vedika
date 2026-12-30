@@ -6,6 +6,7 @@ import { EventBookingMode } from "../src/generated/prisma/enums.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
+  bookable,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
   waitForBlockedStatement,
@@ -952,6 +953,7 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     const replacementProviderOne = await createServiceProviderRecord(`Provider ${crypto.randomUUID()}`);
     const replacementProviderTwo = await createServiceProviderRecord(`Provider ${crypto.randomUUID()}`);
     const existingEventBooking = await createEventBookingRecord(originalReferences);
+    await bookable(existingEventBooking.id);
     await prisma.eventBooking.update({
       where: {
         id: existingEventBooking.id,
@@ -1350,6 +1352,7 @@ describe("event status rules", { skip: !eventBookingTableExists }, () => {
         (id: string) => changeStatus(accessToken, id, eventStatusId),
       ]) {
         const { id } = await createEventBookingRecord(references);
+        await bookable(id);
         const response = await send(id);
 
         assert.equal(response.status, 200, response.text);
@@ -1473,6 +1476,7 @@ describe("changing only an event's status", { skip: !eventBookingTableExists }, 
     await prisma.service.create({
       data: { serviceProviderId: catering.id, eventBookingId: id, contractedAmount: "45000.00" },
     });
+    await bookable(id);
     const before = await readEvent(id);
 
     const response = await changeStatus(accessToken, id, nextStatus.id);
@@ -1480,7 +1484,7 @@ describe("changing only an event's status", { skip: !eventBookingTableExists }, 
     assert.equal(response.status, 200, response.text);
     const after = await readEvent(id);
     assert.deepEqual(after, { ...before, eventStatusId: nextStatus.id, updatedAt: after.updatedAt });
-    const { serviceProviders, services, ...eventBooking } = after;
+    const { serviceProviders, services, serviceMode, ...eventBooking } = after;
     assert.deepEqual(response.body, { eventBooking: JSON.parse(JSON.stringify(eventBooking)) });
   });
 
@@ -1636,6 +1640,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
     const references = await createReferences("CONFIRMED");
     const disabled = await createEventStatus("PURSUIT", false);
     const { id } = await createEventBookingRecord(references, { eventStatusId: disabled.id });
+    await bookable(id);
 
     const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
 
@@ -1691,6 +1696,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
     const references = await createReferences();
     const nextStatus = await createEventStatus("CONFIRMED");
     const { id } = await createEventBookingRecord(references);
+    await bookable(id);
     let pending: ReturnType<typeof updateEvent> | undefined;
 
     await prisma.$transaction(async (transactionClient) => {

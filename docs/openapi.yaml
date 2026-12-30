@@ -643,7 +643,8 @@ paths:
         The same request can be sent again: a path that the package already has is not added a second time, and an id in
         `removeFileIds` that no longer exists is ignored. Only the record of a file is removed, not the stored file.
 
-        A package keeps a category or grade that has been disabled, until it moves to another.
+        A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an
+        event uses it.
       security:
         - bearerAuth: []
       parameters:
@@ -701,12 +702,15 @@ paths:
                   value:
                     error: Attachment not found.
         '409':
-          description: The package would move to a disabled category or grade, another package has the name or the category and grade, or something else has a file with the same path
+          description: The package would move to another category or grade while an event uses it, or to a disabled one, another package has the name or the category and grade, or something else has a file with the same path
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
+                usedByEvent:
+                  value:
+                    error: This package is used by an event. Add a new package instead.
                 categoryDisabled:
                   value:
                     error: This service category is disabled. Choose another.
@@ -2287,7 +2291,8 @@ paths:
       operationId: getEventBookingById
       summary: Get event booking by id
       description: |
-        Returns a single event booking by id, including linked `serviceProviderIds` and backing `services`.
+        Returns a single event booking by id, including linked `serviceProviderIds`, backing `services` and its
+        `serviceConfiguration`.
 
         `serviceProviderIds` are sorted ascending by id. `services` are sorted ascending by `serviceProviderId`.
       security:
@@ -2329,6 +2334,11 @@ paths:
         only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
         it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the
         request is saved.
+
+        The event keeps its `serviceConfiguration`. A change to a status of the type `CONFIRMED` needs complete
+        services, with the providers of this request: at least one service category and a service mode, and for
+        `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider. An event that already
+        has such a status and complete services can't lose them. One without complete services can still be changed.
       security:
         - bearerAuth: []
       parameters:
@@ -2356,9 +2366,9 @@ paths:
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           description: |
-            The event can't move to that event status, the status or the event type is disabled, or providers with
-            payments are missing from `serviceProviderIds`. The message names all of those providers, in alphabetical
-            order.
+            The event can't move to that event status, the status or the event type is disabled, the event's services
+            are incomplete (with the code `SERVICES_INCOMPLETE`), or providers with payments are missing from
+            `serviceProviderIds`. The message names all of those providers, in alphabetical order.
           content:
             application/json:
               schema:
@@ -2376,6 +2386,10 @@ paths:
                 eventTypeDisabled:
                   value:
                     error: This event type is disabled. Choose another.
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
                 providersHavePayments:
                   value:
                     error: Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.
@@ -2415,6 +2429,9 @@ paths:
 
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one.
         Sending the status that the event already has isn't a change, and is always accepted.
+
+        A change to a status of the type `CONFIRMED` needs complete services: at least one service category and a
+        service mode, and for `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider.
       security:
         - bearerAuth: []
       parameters:
@@ -2441,7 +2458,9 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The event can't move to that event status, or the status is disabled
+          description: |
+            The event can't move to that event status, the status is disabled, or the event's services are incomplete
+            (with the code `SERVICES_INCOMPLETE`)
           content:
             application/json:
               schema:
@@ -2456,6 +2475,10 @@ paths:
                 statusDisabled:
                   value:
                     error: This event status is disabled. Choose another.
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2995,6 +3018,10 @@ components:
       properties:
         error:
           type: string
+        code:
+          type: string
+          enum: [SERVICES_INCOMPLETE]
+          description: Only there for a refusal that has a code.
       example:
         error: Human-readable message
 
@@ -3026,6 +3053,10 @@ components:
       type: string
       description: The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
       enum: [PHONE_IN, WALK_IN, PHONE_OUT]
+
+    EventServiceMode:
+      type: string
+      enum: [ALA_CARTE, PACKAGE_DRIVEN]
 
     EventStatusType:
       type: string
@@ -4746,7 +4777,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/EventBooking'
         - type: object
-          required: [serviceProviderIds, services]
+          required: [serviceProviderIds, services, serviceConfiguration]
           properties:
             serviceProviderIds:
               type: array
@@ -4758,6 +4789,55 @@ components:
               description: Backing service rows sorted ascending by `serviceProviderId`.
               items:
                 $ref: '#/components/schemas/EventBookingService'
+            serviceConfiguration:
+              $ref: '#/components/schemas/EventServiceConfiguration'
+
+    EventServiceConfiguration:
+      type: object
+      description: The service categories that apply to the event, by name, and how they are offered.
+      required: [mode, categories]
+      properties:
+        mode:
+          nullable: true
+          description: Is `null` until a mode is chosen.
+          allOf:
+            - $ref: '#/components/schemas/EventServiceMode'
+        categories:
+          type: array
+          items:
+            type: object
+            required: [serviceCategory, servicePackage]
+            properties:
+              serviceCategory:
+                type: object
+                required: [id, name, enabled]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  enabled:
+                    type: boolean
+              servicePackage:
+                type: object
+                nullable: true
+                description: Is `null` when none is chosen, and always in the mode `ALA_CARTE`.
+                required: [id, name, enabled, serviceGrade]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  enabled:
+                    type: boolean
+                  serviceGrade:
+                    type: object
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
 
     EventBookingEnvelope:
       type: object

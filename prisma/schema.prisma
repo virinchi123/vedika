@@ -14,6 +14,11 @@ enum EventBookingMode {
   PHONE_OUT
 }
 
+enum EventServiceMode {
+  ALA_CARTE
+  PACKAGE_DRIVEN
+}
+
 enum CustomerInteractionType {
   WALK_IN
   PHONE_IN
@@ -93,6 +98,7 @@ model ServiceCategory {
   updatedAt         DateTime               @updatedAt
   vendorAssignments VendorAssignment[]
   grades            ServiceCategoryGrade[]
+  events            EventServiceCategory[]
 }
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.
@@ -133,8 +139,10 @@ model ServicePackage {
   updatedAt            DateTime             @updatedAt
   serviceCategoryGrade ServiceCategoryGrade @relation(fields: [serviceCategoryId, serviceGradeId], references: [serviceCategoryId, serviceGradeId], onDelete: Restrict, onUpdate: Restrict)
   files                File[]
+  events               EventServiceCategory[]
 
   @@unique([serviceCategoryId, serviceGradeId])
+  @@unique([id, serviceCategoryId])
 }
 
 model VendorAssignment {
@@ -291,6 +299,7 @@ model EventBooking {
   phoneNumber2         String?
   phoneNumber3         String?
   referredBy           String?
+  serviceMode          EventServiceMode?
   eventStatus          EventStatus           @relation(fields: [eventStatusId], references: [id], onDelete: Restrict)
   eventType            EventType             @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
   serviceProviders     ServiceProvider[]
@@ -298,6 +307,25 @@ model EventBooking {
   files                File[]
   followups            Followup[]
   services             Service[]
+  serviceCategories    EventServiceCategory[]
+}
+
+/// A service category that applies to an event. The prices are the package's on the day it was chosen. The migration also checks that they are set exactly when a package is, which Prisma can't express here.
+model EventServiceCategory {
+  eventBookingId       String
+  serviceCategoryId    String
+  servicePackageId     String?
+  packageVendorPrice   Decimal?        @db.Decimal(10, 2)
+  packageCustomerPrice Decimal?        @db.Decimal(10, 2)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  eventBooking         EventBooking    @relation(fields: [eventBookingId], references: [id], onDelete: Cascade)
+  serviceCategory      ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+  servicePackage       ServicePackage? @relation(fields: [servicePackageId, serviceCategoryId], references: [id, serviceCategoryId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([eventBookingId, serviceCategoryId])
+  @@index([serviceCategoryId])
+  @@index([servicePackageId])
 }
 
 model Service {

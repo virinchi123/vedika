@@ -55,6 +55,23 @@ export const assertCombinationAllowed = async (
   }
 };
 
+// An event keeps the category and grade of its package. Events lock a package before they choose it, so none can start
+// using this one after the caller has locked it.
+export const assertCanMove = async (
+  transactionClient: Prisma.TransactionClient,
+  servicePackageId: string,
+  { serviceCategoryId, serviceGradeId }: PackageCombination,
+  current: PackageCombination,
+): Promise<void> => {
+  if (serviceCategoryId === current.serviceCategoryId && serviceGradeId === current.serviceGradeId) {
+    return;
+  }
+
+  if ((await transactionClient.eventServiceCategory.count({ where: { servicePackageId } })) > 0) {
+    throw new HttpError(409, "This package is used by an event. Add a new package instead.");
+  }
+};
+
 // The unique indexes refuse these too, but which of them answers first isn't fixed.
 export const assertNotTaken = async (
   transactionClient: Prisma.TransactionClient,

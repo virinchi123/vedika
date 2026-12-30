@@ -35,6 +35,7 @@ import { createRecording, MemorySource, MemoryStore } from "./fake-recordings.js
 import {
   api,
   authenticateAs,
+  bookable,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
 } from "./integration-test-utils.js";
@@ -86,6 +87,7 @@ const createRecords = async () => {
     phoneNumber1: "9876543210",
   } as const;
   const eventBooking = await prisma.eventBooking.create({ data: bookingData });
+  await bookable(eventBooking.id);
   const service = await prisma.service.create({
     data: { serviceProviderId: serviceProvider.id, eventBookingId: eventBooking.id, customerPaidAmount: "100.00" },
   });

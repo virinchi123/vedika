@@ -6,6 +6,7 @@ import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { packageFileConflictMessages, savePackageFiles, type PackageFileChanges } from "./package-files.js";
 import {
+  assertCanMove,
   assertCombinationAllowed,
   assertNotTaken,
   packageConflictMessages,
@@ -159,6 +160,7 @@ export const updateServicePackage = (
       throw servicePackageNotFound();
     }
 
+    await assertCanMove(transactionClient, id, data, current);
     await assertCombinationAllowed(transactionClient, data, current);
     await assertNotTaken(transactionClient, data, id);
     await transactionClient.servicePackage.update({ where: { id }, data, select: { id: true } });

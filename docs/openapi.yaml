@@ -4444,6 +4444,17 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        paymentProofFile:
+          type: object
+          nullable: true
+          description: Where the proof file is stored and its name, or `null` when the payment has no proof.
+          required: [gcsPath, originalName]
+          properties:
+            gcsPath:
+              type: string
+            originalName:
+              type: string
+              nullable: true
         kind:
           $ref: '#/components/schemas/PaymentKind'
 

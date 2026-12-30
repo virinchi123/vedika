@@ -1990,6 +1990,7 @@ Lists payments using cursor pagination. Removed payments are left out.
   - `cursor?: string`
   - `serviceId?: string`
 - `kind` says whether the customer paid (`CUSTOMER`) or a commission was paid (`COMMISSION`). It is `UNSORTED` for an older payment that nobody has marked as either yet.
+- `paymentProofFile` is the path and name of the proof file, or `null` when the payment has no proof. `originalName` is `null` when the file was stored without a name. Every answer that contains a payment has this field.
 - Success `200`:
 
 ```json
@@ -2004,6 +2005,10 @@ Lists payments using cursor pagination. Removed payments are left out.
       "date": "2026-04-12",
       "serviceId": "uuid",
       "paymentProofFileId": "uuid",
+      "paymentProofFile": {
+        "gcsPath": "documents/uuid/payment-proofs/receipt.jpg",
+        "originalName": "receipt.jpg"
+      },
       "kind": "CUSTOMER"
     }
   ],
@@ -2055,6 +2060,10 @@ Creates a payment linked to a service, and adds its amount to one of that servic
     "date": "2026-04-12",
     "serviceId": "uuid",
     "paymentProofFileId": "uuid",
+    "paymentProofFile": {
+      "gcsPath": "documents/uuid/payment-proofs/receipt.jpg",
+      "originalName": "receipt.jpg"
+    },
     "kind": "CUSTOMER"
   }
 }

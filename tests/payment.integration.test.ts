@@ -7,6 +7,7 @@ import { Prisma, type PaymentKind } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
+  authenticateAs,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
   waitForBlockedStatement,
@@ -25,12 +26,12 @@ const paymentTableExists = await (async () => {
   return result[0]?.exists ?? false;
 })();
 
-const createFileRecord = async () => {
+const createFileRecord = async (originalName: string | null = "payment-proof.png") => {
   return prisma.file.create({
     data: {
       gcsPath: `payments/${crypto.randomUUID()}.png`,
       extension: "png",
-      originalName: "payment-proof.png",
+      originalName,
     },
   });
 };
@@ -771,6 +772,96 @@ describe("recording a payment", { skip: !paymentTableExists }, () => {
     const largest = await recordPayment(accessToken, { serviceId: service.id, amount: largestAmount });
     assert.equal(largest.status, 201, largest.text);
     assert.deepEqual(await readTotals(service.id), { customer: largestAmount, commission: "0.01" });
+  });
+});
+
+// Whole objects are compared, so any other field of the file fails.
+describe("the proof file sent with a payment", { skip: !paymentTableExists }, () => {
+  it("comes with a new payment, also when the request is repeated", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const file = await createFileRecord();
+    const body = {
+      serviceId: service.id,
+      amount: "900.00",
+      paymentProofFileId: file.id,
+      requestId: crypto.randomUUID(),
+    };
+
+    for (const response of [await recordPayment(accessToken, body), await recordPayment(accessToken, body)]) {
+      assert.equal(response.status, 201, response.text);
+      assert.deepEqual(response.body.payment.paymentProofFile, {
+        gcsPath: file.gcsPath,
+        originalName: "payment-proof.png",
+      });
+    }
+  });
+
+  it("is the new file after a change, and null once it is taken off", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const oldFile = await createFileRecord("old.png");
+    const newFile = await createFileRecord("new.png");
+    const payment = await createPaymentRecord({ serviceId: service.id, paymentProofFileId: oldFile.id });
+
+    const changed = await changePayment(accessToken, payment.id, {
+      serviceId: service.id,
+      paymentProofFileId: newFile.id,
+    });
+    const cleared = await changePayment(accessToken, payment.id, {
+      serviceId: service.id,
+      paymentProofFileId: null,
+    });
+
+    assert.equal(changed.status, 200, changed.text);
+    assert.deepEqual(changed.body.payment.paymentProofFile, { gcsPath: newFile.gcsPath, originalName: "new.png" });
+    assert.equal(cleared.status, 200, cleared.text);
+    assert.equal(cleared.body.payment.paymentProofFile, null);
+  });
+
+  it("comes with one payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const file = await createFileRecord();
+    const payment = await createPaymentRecord({ serviceId: service.id, paymentProofFileId: file.id });
+
+    const response = await api.get(`/payments/${payment.id}`).set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(response.body.payment.paymentProofFile, {
+      gcsPath: file.gcsPath,
+      originalName: "payment-proof.png",
+    });
+  });
+
+  it("comes with each payment in a Viewer's list, and is null without a proof", async () => {
+    const accessToken = await authenticateAs("VIEWER");
+    const { service } = await createServiceRecord();
+    const namedFile = await createFileRecord();
+    const unnamedFile = await createFileRecord(null);
+
+    for (const [createdAt, paymentProofFileId] of [
+      ["2026-04-12T10:00:00.000Z", namedFile.id],
+      ["2026-04-11T10:00:00.000Z", unnamedFile.id],
+      ["2026-04-10T10:00:00.000Z", null],
+    ] as const) {
+      await createPaymentRecord({ serviceId: service.id, createdAt, paymentProofFileId });
+    }
+
+    const response = await api
+      .get("/payments")
+      .query({ serviceId: service.id })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(
+      response.body.payments.map((payment: { paymentProofFile: unknown }) => payment.paymentProofFile),
+      [
+        { gcsPath: namedFile.gcsPath, originalName: "payment-proof.png" },
+        { gcsPath: unnamedFile.gcsPath, originalName: null },
+        null,
+      ],
+    );
   });
 });
 

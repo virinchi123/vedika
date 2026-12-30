@@ -27,6 +27,7 @@ const paymentSelect = {
   date: true,
   serviceId: true,
   paymentProofFileId: true,
+  paymentProofFile: { select: { gcsPath: true, originalName: true } },
   kind: true,
 } satisfies PaymentSelect;
 

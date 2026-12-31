@@ -381,6 +381,7 @@ model Payment {
   @@index([paymentProofFileId])
 }
 
+/// The migration also adds a unique index that allows one event booking per interaction, which Prisma can't express here. It is missing while old interactions have several.
 model CustomerInteraction {
   id              String                  @id @default(uuid())
   createdAt       DateTime                @default(now())

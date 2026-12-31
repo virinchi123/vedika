@@ -2708,7 +2708,7 @@ paths:
       operationId: createCustomerInteraction
       summary: Create customer interaction
       description: |
-        Creates a customer interaction.
+        Creates a customer interaction, with at most one event booking.
 
         Omitted `eventBookingIds` becomes an empty array, and duplicate ids are deduplicated.
         `voiceNote` is optional and allowed only when `interactionType` is `WALK_IN`.
@@ -2735,6 +2735,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2773,6 +2775,8 @@ paths:
         Replaces a customer interaction.
 
         This route replaces the full `eventBookingIds` set instead of appending to it. Omitting it keeps the set.
+        An interaction belongs to one event booking at most. One from before this rule can keep the several that it
+        has, but gets no new one. Whether it is a missed call counts as this request leaves it.
         `voiceNote` is allowed only when `interactionType` is `WALK_IN`.
         Omitting `voiceNote` preserves the existing voice note, `voiceNote: null` also preserves it,
         and `clearVoiceNote: true` removes the existing voice note.
@@ -2801,6 +2805,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2835,6 +2841,8 @@ paths:
         Replaces the event bookings associated with an existing customer interaction.
 
         Send an empty array to remove every event-booking link. Repeated ids are deduplicated.
+        An interaction belongs to one event booking at most. One from before this rule can keep the several that it
+        has, but gets no new one. An interaction with an event booking isn't ignored any more.
       security:
         - bearerAuth: []
       parameters:
@@ -2860,19 +2868,57 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
   /customer-interactions/{id}/event-bookings/{eventBookingId}:
+    put:
+      tags: [Customer Interactions]
+      operationId: linkCustomerInteractionEventBooking
+      summary: Link one event booking
+      description: |
+        Links a customer interaction to one event booking, and clears `ignoredOn`. The event booking's `updatedAt`
+        stays the same.
+
+        The answer is also 200 when they are linked already.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+        - name: eventBookingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The customer interaction, as `GET /customer-interactions/{id}` returns it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerInteractionEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
     delete:
       tags: [Customer Interactions]
       operationId: removeCustomerInteractionEventBooking
       summary: Remove one event-booking link
       description: |
-        Removes the link between a customer interaction and one event booking, and nothing else. An interaction that has
-        no other link is listed with `unlinkedOnly` again. The event booking's `updatedAt` stays the same.
+        Removes the link between a customer interaction and one event booking. An interaction that has no other link
+        isn't ignored either after that, and is listed with `unlinkedOnly` again. The event booking's `updatedAt` stays
+        the same.
 
         The answer is also 204 when there is no such link.
       security:
@@ -2901,7 +2947,7 @@ paths:
       tags: [Customer Interactions]
       operationId: updateCustomerInteractionIgnored
       summary: Update ignored state
-      description: Updates only the ignored state. Setting `ignored` to true records the current server timestamp in Asia/Kolkata; setting it to false clears `ignoredOn`.
+      description: Updates only the ignored state. Setting `ignored` to true records the current server timestamp in Asia/Kolkata; setting it to false clears `ignoredOn`. An interaction with an event booking can't be ignored.
       security:
         - bearerAuth: []
       parameters:
@@ -2927,6 +2973,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -3272,6 +3320,32 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: Fetching from Plivo isn't set up.
+    CallCannotBeTaggedResponse:
+      description: |
+        A new event booking for an interaction that has one already (with the code `CALL_ALREADY_TAGGED`), or for a
+        missed call (with the code `CALL_MISSED`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            alreadyTagged:
+              value:
+                error: This call is already tagged to an event. Untag it first.
+                code: CALL_ALREADY_TAGGED
+            missedCall:
+              value:
+                error: A missed call can't be tagged.
+                code: CALL_MISSED
+    CallTaggedResponse:
+      description: The interaction has an event booking, so it can't be ignored
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: This call is tagged to an event. Untag it before you ignore it.
+            code: CALL_TAGGED
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -3300,6 +3374,9 @@ components:
             - DOCUMENT_NOT_UPLOADED
             - PAYMENT_PROOF
             - PACKAGE_NOT_IN_CATEGORY
+            - CALL_ALREADY_TAGGED
+            - CALL_MISSED
+            - CALL_TAGGED
           description: Only there for a refusal that has a code.
       example:
         error: Human-readable message

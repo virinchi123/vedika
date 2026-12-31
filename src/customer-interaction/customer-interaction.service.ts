@@ -5,6 +5,7 @@ import type {
 import { Prisma } from "../generated/prisma/client.js";
 import type { CustomerInteractionType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
+import { eventBookingNotFoundError } from "../event-booking/event-booking-lock.js";
 import {
   buildOccurredAtDescCursorOrderBy,
   buildOccurredAtDescCursorWhere,
@@ -16,6 +17,15 @@ import {
 } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import {
+  assertCanBeIgnored,
+  customerInteractionNotFoundError,
+  holdEventBookings,
+  linkEvent,
+  lockInteraction,
+  replaceEvents,
+  unlinkEvents,
+} from "./event-link.js";
 
 const customerInteractionSelect = {
   id: true,
@@ -132,9 +142,6 @@ const fileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",
 } as const;
 
-const eventBookingNotFoundError = () => new HttpError(404, "Event booking not found.");
-const customerInteractionNotFoundError = () =>
-  new HttpError(404, "Customer interaction not found.");
 const clearVoiceNoteRequiredError = () =>
   new HttpError(
     400,
@@ -149,10 +156,6 @@ const getCurrentIndiaTimestamp = (): Date => new Date(Date.now() + indiaUtcOffse
 
 const formatIndiaTimestamp = (value: Date): string =>
   `${value.toISOString().slice(0, -1)}+05:30`;
-
-const isForeignKeyError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
-};
 
 const isMissingRecordError = (error: unknown): boolean => {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
@@ -187,26 +190,8 @@ const serializeCustomerInteraction = (
   };
 };
 
-const assertEventBookingsExist = async (
-  db: PrismaClientLike,
-  eventBookingIds: string[],
-): Promise<void> => {
-  if (eventBookingIds.length === 0) {
-    return;
-  }
-
-  const eventBookings = await db.eventBooking.findMany({
-    where: {
-      id: {
-        in: eventBookingIds,
-      },
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (eventBookings.length !== eventBookingIds.length) {
+const assertEventBookingExists = async (id: string): Promise<void> => {
+  if ((await prisma.eventBooking.findUnique({ where: { id }, select: { id: true } })) === null) {
     throw eventBookingNotFoundError();
   }
 };
@@ -317,34 +302,26 @@ const deleteVoiceNoteAndMaybeFile = async (
 export const createCustomerInteraction = async (
   data: CreateCustomerInteractionInput,
 ): Promise<CustomerInteractionResponse> => {
-  await assertEventBookingsExist(prisma, data.eventBookingIds);
   const { eventBookingIds, voiceNote, ...customerInteractionData } = data;
 
   try {
     return await prisma.$transaction(async (tx) => {
-      const customerInteraction = await tx.customerInteraction.create({
-        data: {
-          ...customerInteractionData,
-          eventBookings: {
-            connect: eventBookingIds.map((id) => ({ id })),
-          },
-        },
+      const { id } = await tx.customerInteraction.create({
+        data: customerInteractionData,
         select: {
           id: true,
         },
       });
 
+      await replaceEvents(tx, await lockInteraction(tx, id), eventBookingIds);
+
       if (voiceNote !== undefined) {
-        await createVoiceNote(tx, customerInteraction.id, voiceNote);
+        await createVoiceNote(tx, id, voiceNote);
       }
 
-      return getCustomerInteractionResponse(tx, customerInteraction.id);
+      return getCustomerInteractionResponse(tx, id);
     });
   } catch (error) {
-    if (isForeignKeyError(error)) {
-      throw eventBookingNotFoundError();
-    }
-
     return throwFileConflictError(error);
   }
 };
@@ -365,7 +342,7 @@ export const listCustomerInteractions = async ({
   unlinkedOnly,
 }: ListCustomerInteractionsInput): Promise<ListCustomerInteractionsResponse> => {
   if (eventBookingId !== null) {
-    await assertEventBookingsExist(prisma, [eventBookingId]);
+    await assertEventBookingExists(eventBookingId);
   }
 
   const whereConditions: Prisma.CustomerInteractionWhereInput[] = [];
@@ -440,72 +417,61 @@ export const updateCustomerInteraction = async (
   id: string,
   data: UpdateCustomerInteractionInput,
 ): Promise<CustomerInteractionResponse> => {
-
-  const existingCustomerInteraction = await getCustomerInteractionForMutation(prisma, id);
-
-  if (existingCustomerInteraction === null) {
-    throw customerInteractionNotFoundError();
-  }
-
-  if (
-    existingCustomerInteraction.voiceNote !== null &&
-    data.interactionType !== "WALK_IN" &&
-    !data.clearVoiceNote
-  ) {
-    throw clearVoiceNoteRequiredError();
-  }
-
-  await assertEventBookingsExist(prisma, data.eventBookingIds ?? []);
   const { eventBookingIds, voiceNote, clearVoiceNote, ...customerInteractionData } = data;
 
   try {
     return await prisma.$transaction(async (tx) => {
+      const call = await lockInteraction(tx, id);
+      const existingVoiceNote = (await getCustomerInteractionForMutation(tx, id))?.voiceNote ?? null;
+
+      if (existingVoiceNote !== null && data.interactionType !== "WALK_IN" && !clearVoiceNote) {
+        throw clearVoiceNoteRequiredError();
+      }
+
       await tx.customerInteraction.update({
         where: {
           id,
         },
-        data: {
-          ...customerInteractionData,
-          eventBookings: {
-            set: eventBookingIds?.map((eventBookingId) => ({ id: eventBookingId })),
-          },
-        },
+        data: customerInteractionData,
         select: {
           id: true,
         },
       });
 
-      if (clearVoiceNote && existingCustomerInteraction.voiceNote !== null) {
-        await deleteVoiceNoteAndMaybeFile(tx, existingCustomerInteraction.voiceNote);
+      if (eventBookingIds !== undefined) {
+        // Whether it is a missed call counts as this request leaves it.
+        await replaceEvents(tx, { ...call, interactionType: data.interactionType }, eventBookingIds);
+      }
+
+      if (clearVoiceNote && existingVoiceNote !== null) {
+        await deleteVoiceNoteAndMaybeFile(tx, existingVoiceNote);
       } else if (voiceNote !== undefined && voiceNote !== null) {
-        if (existingCustomerInteraction.voiceNote === null) {
+        if (existingVoiceNote === null) {
           await createVoiceNote(tx, id, voiceNote);
         } else {
-          await updateVoiceNote(tx, existingCustomerInteraction.voiceNote, voiceNote);
+          await updateVoiceNote(tx, existingVoiceNote, voiceNote);
         }
       }
 
       return getCustomerInteractionResponse(tx, id);
     });
   } catch (error) {
-    if (isMissingRecordError(error)) {
-      throw customerInteractionNotFoundError();
-    }
-
-    if (isForeignKeyError(error)) {
-      throw eventBookingNotFoundError();
-    }
-
     return throwFileConflictError(error);
   }
 };
 
-export const updateCustomerInteractionIgnored = async (
+export const updateCustomerInteractionIgnored = (
   id: string,
   data: CustomerInteractionIgnoreInput,
-): Promise<CustomerInteractionResponse> => {
-  try {
-    const customerInteraction = await prisma.customerInteraction.update({
+): Promise<CustomerInteractionResponse> =>
+  prisma.$transaction(async (tx) => {
+    const call = await lockInteraction(tx, id);
+
+    if (data.ignored) {
+      assertCanBeIgnored(call);
+    }
+
+    const customerInteraction = await tx.customerInteraction.update({
       where: {
         id,
       },
@@ -516,78 +482,30 @@ export const updateCustomerInteractionIgnored = async (
     });
 
     return serializeCustomerInteraction(customerInteraction);
-  } catch (error) {
-    if (isMissingRecordError(error)) {
-      throw customerInteractionNotFoundError();
-    }
-
-    throw error;
-  }
-};
-
-export const replaceCustomerInteractionEventBookings = async (
-  id: string,
-  data: CustomerInteractionEventBookingReplacementInput,
-): Promise<CustomerInteractionResponse> => {
-  const existingCustomerInteraction = await prisma.customerInteraction.findUnique({
-    where: {
-      id,
-    },
-    select: {
-      id: true,
-    },
   });
 
-  if (existingCustomerInteraction === null) {
-    throw customerInteractionNotFoundError();
-  }
+export const replaceCustomerInteractionEventBookings = (
+  id: string,
+  data: CustomerInteractionEventBookingReplacementInput,
+): Promise<CustomerInteractionResponse> =>
+  prisma.$transaction(async (tx) => {
+    await replaceEvents(tx, await lockInteraction(tx, id), data.eventBookingIds);
 
-  await assertEventBookingsExist(prisma, data.eventBookingIds);
+    return getCustomerInteractionResponse(tx, id);
+  });
 
-  try {
-    const customerInteraction = await prisma.customerInteraction.update({
-      where: {
-        id,
-      },
-      data: {
-        eventBookings: {
-          set: data.eventBookingIds.map((eventBookingId) => ({ id: eventBookingId })),
-        },
-      },
-      select: customerInteractionSelect,
-    });
+export const tagCustomerInteraction = (id: string, eventBookingId: string): Promise<CustomerInteractionResponse> =>
+  prisma.$transaction(async (tx) => {
+    const call = await lockInteraction(tx, id);
 
-    return serializeCustomerInteraction(customerInteraction);
-  } catch (error) {
-    if (isMissingRecordError(error)) {
-      throw customerInteractionNotFoundError();
-    }
+    await holdEventBookings(tx, [eventBookingId]);
+    await linkEvent(tx, call, eventBookingId);
 
-    if (isForeignKeyError(error)) {
-      throw eventBookingNotFoundError();
-    }
+    return getCustomerInteractionResponse(tx, id);
+  });
 
-    throw error;
-  }
-};
-
-// Leaves the event's updatedAt alone, so that a page that was loaded before can still be saved. Doesn't lock the event
-// either, because nothing of it changes.
-export const untagCustomerInteraction = async (id: string, eventBookingId: string): Promise<void> => {
-  try {
-    await prisma.customerInteraction.update({
-      where: { id },
-      data: { eventBookings: { disconnect: { id: eventBookingId } } },
-      select: { id: true },
-    });
-  } catch (error) {
-    if (isMissingRecordError(error)) {
-      throw customerInteractionNotFoundError();
-    }
-
-    throw error;
-  }
-};
+export const untagCustomerInteraction = (id: string, eventBookingId: string): Promise<void> =>
+  prisma.$transaction(async (tx) => unlinkEvents(tx, await lockInteraction(tx, id), [eventBookingId]));
 
 export const deleteCustomerInteraction = async (id: string): Promise<void> => {
   const existingCustomerInteraction = await getCustomerInteractionForMutation(prisma, id);

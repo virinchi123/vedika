@@ -227,11 +227,15 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /customer-interactions/:id": { id: records.customerInteraction.id },
     "POST /customer-interactions": { body: customerInteraction },
     "PUT /customer-interactions/:id": { id: records.customerInteraction.id, body: customerInteraction },
+    "PUT /customer-interactions/:id/event-bookings/:eventBookingId": {
+      id: records.customerInteraction.id,
+      eventBookingId: records.eventBooking.id,
+    },
     "PATCH /customer-interactions/:id/event-bookings": {
       id: records.customerInteraction.id,
       body: { eventBookingIds: [records.eventBooking.id] },
     },
-    // After the one that tags it to this event.
+    // After those that tag it to this event.
     "DELETE /customer-interactions/:id/event-bookings/:eventBookingId": {
       id: records.customerInteraction.id,
       eventBookingId: records.eventBooking.id,
@@ -541,8 +545,10 @@ describe("business routes", () => {
       }
     }
 
-    const untagRoute = "DELETE /customer-interactions/:id/event-bookings/:eventBookingId";
-    await assertRejected(untagRoute, { ...requests[untagRoute], eventBookingId: "%00" }, "eventBookingId");
+    for (const method of ["PUT", "DELETE"]) {
+      const route = `${method} /customer-interactions/:id/event-bookings/:eventBookingId`;
+      await assertRejected(route, { ...requests[route], eventBookingId: "%00" }, "eventBookingId");
+    }
 
     const badId = "a\0b";
     const serviceFollowup = { type: "SERVICE", eventBookingId: null };

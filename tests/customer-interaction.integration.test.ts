@@ -11,6 +11,7 @@ import {
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
 } from "./integration-test-utils.js";
+import { withOldLinks } from "./old-call-links.js";
 
 const customerInteractionTableExists = await (async () => {
   const result = await prisma.$queryRaw<Array<{ exists: boolean }>>`
@@ -205,14 +206,11 @@ setupIntegrationTestLifecycle();
 describe("customer interaction routes", { skip: !customerInteractionTableExists }, () => {
   it("gets a customer interaction by id", async () => {
     const accessToken = await registerAndAuthenticate();
-    const firstReferences = await createEventBookingReferences();
-    const secondReferences = await createEventBookingReferences();
-    const firstEventBooking = await createEventBookingRecord(firstReferences);
-    const secondEventBooking = await createEventBookingRecord(secondReferences);
+    const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
     const customerInteraction = await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.MISSED_CALL,
       occurredAt: "2026-04-22T08:00:00.000Z",
-      eventBookingIds: [secondEventBooking.id, firstEventBooking.id],
+      eventBookingIds: [eventBooking.id],
     });
     const { voiceNote } = await createVoiceNoteRecord(customerInteraction.id);
 
@@ -233,10 +231,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.customerInteraction.ignoredOn, null);
     assert.equal(response.body.customerInteraction.gcsPath, null);
     assert.equal(response.body.customerInteraction.voiceNoteId, voiceNote.id);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      firstEventBooking.id,
-      secondEventBooking.id,
-    ].sort());
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
   });
 
   it("answers a voice note's path in voiceNoteGcsPath and a call recording's in gcsPath", async () => {
@@ -555,53 +550,54 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(reversedRange.body.error, "fromDate must be less than or equal to toDate.");
   });
 
-  it("lists customer interactions filtered by event booking id", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const targetReferences = await createEventBookingReferences();
-    const otherReferences = await createEventBookingReferences();
-    const thirdReferences = await createEventBookingReferences();
-    const targetEventBooking = await createEventBookingRecord(targetReferences);
-    const otherEventBooking = await createEventBookingRecord(otherReferences);
-    const thirdEventBooking = await createEventBookingRecord(thirdReferences);
-    await createCustomerInteractionRecord({
-      interactionType: CustomerInteractionType.WALK_IN,
-      createdAt: "2026-04-10T10:00:00.000Z",
-      eventBookingIds: [otherEventBooking.id],
-    });
-    await createCustomerInteractionRecord({
-      interactionType: CustomerInteractionType.PHONE_IN,
-      createdAt: "2026-04-11T10:00:00.000Z",
-      eventBookingIds: [targetEventBooking.id],
-    });
-    await createCustomerInteractionRecord({
-      interactionType: CustomerInteractionType.MISSED_CALL,
-      createdAt: "2026-04-12T10:00:00.000Z",
-      eventBookingIds: [thirdEventBooking.id, targetEventBooking.id],
-    });
+  it("lists customer interactions filtered by event booking id", () =>
+    withOldLinks(async () => {
+      const accessToken = await registerAndAuthenticate();
+      const targetReferences = await createEventBookingReferences();
+      const otherReferences = await createEventBookingReferences();
+      const thirdReferences = await createEventBookingReferences();
+      const targetEventBooking = await createEventBookingRecord(targetReferences);
+      const otherEventBooking = await createEventBookingRecord(otherReferences);
+      const thirdEventBooking = await createEventBookingRecord(thirdReferences);
+      await createCustomerInteractionRecord({
+        interactionType: CustomerInteractionType.WALK_IN,
+        createdAt: "2026-04-10T10:00:00.000Z",
+        eventBookingIds: [otherEventBooking.id],
+      });
+      await createCustomerInteractionRecord({
+        interactionType: CustomerInteractionType.PHONE_IN,
+        createdAt: "2026-04-11T10:00:00.000Z",
+        eventBookingIds: [targetEventBooking.id],
+      });
+      await createCustomerInteractionRecord({
+        interactionType: CustomerInteractionType.MISSED_CALL,
+        createdAt: "2026-04-12T10:00:00.000Z",
+        eventBookingIds: [thirdEventBooking.id, targetEventBooking.id],
+      });
 
-    const response = await api
-      .get("/customer-interactions")
-      .query({
-        eventBookingId: targetEventBooking.id,
-      })
-      .set("Authorization", `Bearer ${accessToken}`);
+      const response = await api
+        .get("/customer-interactions")
+        .query({
+          eventBookingId: targetEventBooking.id,
+        })
+        .set("Authorization", `Bearer ${accessToken}`);
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(
-      response.body.customerInteractions.map(
-        (customerInteraction: { interactionType: CustomerInteractionType }) =>
-          customerInteraction.interactionType,
-      ),
-      [CustomerInteractionType.MISSED_CALL, CustomerInteractionType.PHONE_IN],
-    );
-    assert.deepEqual(response.body.customerInteractions[0].eventBookingIds, [
-      targetEventBooking.id,
-      thirdEventBooking.id,
-    ].sort());
-    assert.deepEqual(response.body.customerInteractions[1].eventBookingIds, [
-      targetEventBooking.id,
-    ]);
-  });
+      assert.equal(response.status, 200);
+      assert.deepEqual(
+        response.body.customerInteractions.map(
+          (customerInteraction: { interactionType: CustomerInteractionType }) =>
+            customerInteraction.interactionType,
+        ),
+        [CustomerInteractionType.MISSED_CALL, CustomerInteractionType.PHONE_IN],
+      );
+      assert.deepEqual(response.body.customerInteractions[0].eventBookingIds, [
+        targetEventBooking.id,
+        thirdEventBooking.id,
+      ].sort());
+      assert.deepEqual(response.body.customerInteractions[1].eventBookingIds, [
+        targetEventBooking.id,
+      ]);
+    }));
 
   it("lists only unlinked customer interactions when unlinkedOnly is true", async () => {
     const accessToken = await registerAndAuthenticate();
@@ -918,12 +914,9 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     });
   });
 
-  it("creates a customer interaction with valid event booking ids", async () => {
+  it("creates a customer interaction with a valid event booking id", async () => {
     const accessToken = await registerAndAuthenticate();
-    const firstReferences = await createEventBookingReferences();
-    const secondReferences = await createEventBookingReferences();
-    const firstEventBooking = await createEventBookingRecord(firstReferences);
-    const secondEventBooking = await createEventBookingRecord(secondReferences);
+    const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
 
     const response = await api
       .post("/customer-interactions")
@@ -931,7 +924,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       .send(
         buildCustomerInteractionPayload({
           interactionType: CustomerInteractionType.WALK_IN,
-          eventBookingIds: [secondEventBooking.id, firstEventBooking.id],
+          eventBookingIds: [eventBooking.id],
         }),
       );
 
@@ -941,10 +934,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       CustomerInteractionType.WALK_IN,
     );
     assert.equal(response.body.customerInteraction.ignoredOn, null);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      firstEventBooking.id,
-      secondEventBooking.id,
-    ].sort());
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
   });
 
   it("creates a customer interaction with no event bookings when eventBookingIds is omitted", async () => {
@@ -1111,19 +1101,13 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.status, 401);
   });
 
-  it("updates a customer interaction and changes the event booking links", async () => {
+  it("updates a customer interaction and links an event booking", async () => {
     const accessToken = await registerAndAuthenticate();
-    const firstReferences = await createEventBookingReferences();
-    const secondReferences = await createEventBookingReferences();
-    const originalEventBooking = await createEventBookingRecord(firstReferences);
-    const replacementEventBooking = await createEventBookingRecord(secondReferences);
+    const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
     const existingCustomerInteraction = await prisma.customerInteraction.create({
       data: {
         interactionType: CustomerInteractionType.PHONE_IN,
         occurredAt: new Date("2026-04-19T11:15:00.000Z"),
-        eventBookings: {
-          connect: [{ id: originalEventBooking.id }],
-        },
       },
     });
 
@@ -1132,24 +1116,22 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       .set("Authorization", `Bearer ${accessToken}`)
       .send(
         buildCustomerInteractionPayload({
-          interactionType: CustomerInteractionType.MISSED_CALL,
+          interactionType: CustomerInteractionType.PHONE_OUT,
           occurredAt: "2026-04-21T09:00:00.000Z",
-          eventBookingIds: [replacementEventBooking.id],
+          eventBookingIds: [eventBooking.id],
         }),
       );
 
     assert.equal(response.status, 200);
     assert.equal(
       response.body.customerInteraction.interactionType,
-      CustomerInteractionType.MISSED_CALL,
+      CustomerInteractionType.PHONE_OUT,
     );
     assert.equal(
       response.body.customerInteraction.occurredAt,
       "2026-04-21T09:00:00.000Z",
     );
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      replacementEventBooking.id,
-    ]);
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
     assert.equal(response.body.customerInteraction.ignoredOn, null);
   });
 
@@ -1483,45 +1465,6 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.customerInteraction.ignoredOn, null);
   });
 
-  it("replaces event bookings with multiple bookings", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const firstReferences = await createEventBookingReferences();
-    const secondReferences = await createEventBookingReferences();
-    const firstEventBooking = await createEventBookingRecord(firstReferences);
-    const secondEventBooking = await createEventBookingRecord(secondReferences);
-    const existingCustomerInteraction = await createCustomerInteractionRecord();
-
-    const response = await api
-      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildReplaceEventBookingsPayload([secondEventBooking.id, firstEventBooking.id]));
-
-    assert.equal(response.status, 200);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      firstEventBooking.id,
-      secondEventBooking.id,
-    ].sort());
-  });
-
-  it("replaces existing event booking links", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const originalReferences = await createEventBookingReferences();
-    const additionalReferences = await createEventBookingReferences();
-    const originalEventBooking = await createEventBookingRecord(originalReferences);
-    const additionalEventBooking = await createEventBookingRecord(additionalReferences);
-    const existingCustomerInteraction = await createCustomerInteractionRecord({
-      eventBookingIds: [originalEventBooking.id],
-    });
-
-    const response = await api
-      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildReplaceEventBookingsPayload([additionalEventBooking.id]));
-
-    assert.equal(response.status, 200);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [additionalEventBooking.id]);
-  });
-
   it("removes all event booking links when replacing with an empty array", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createEventBookingReferences();
@@ -1550,56 +1493,24 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(storedEventBooking, { id: eventBooking.id });
   });
 
-  it("deduplicates event booking ids when replacing bookings", async () => {
+  it("deduplicates event booking ids, and accepts the current one again", async () => {
     const accessToken = await registerAndAuthenticate();
-    const firstReferences = await createEventBookingReferences();
-    const secondReferences = await createEventBookingReferences();
-    const firstEventBooking = await createEventBookingRecord(firstReferences);
-    const secondEventBooking = await createEventBookingRecord(secondReferences);
+    const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
     const existingCustomerInteraction = await createCustomerInteractionRecord();
 
-    const response = await api
-      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send(
-        buildReplaceEventBookingsPayload([
-          firstEventBooking.id,
-          firstEventBooking.id,
-          secondEventBooking.id,
-        ]),
-      );
+    for (const eventBookingIds of [[eventBooking.id, eventBooking.id], [eventBooking.id]]) {
+      const response = await api
+        .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildReplaceEventBookingsPayload(eventBookingIds));
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      firstEventBooking.id,
-      secondEventBooking.id,
-    ].sort());
-  });
-
-  it("is idempotent when replacing with the current event bookings", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const firstReferences = await createEventBookingReferences();
-    const secondReferences = await createEventBookingReferences();
-    const firstEventBooking = await createEventBookingRecord(firstReferences);
-    const secondEventBooking = await createEventBookingRecord(secondReferences);
-    const existingCustomerInteraction = await createCustomerInteractionRecord({
-      eventBookingIds: [firstEventBooking.id, secondEventBooking.id],
-    });
-
-    const response = await api
-      .patch(`/customer-interactions/${existingCustomerInteraction.id}/event-bookings`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send(buildReplaceEventBookingsPayload([firstEventBooking.id, secondEventBooking.id]));
-
-    assert.equal(response.status, 200);
-    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [
-      firstEventBooking.id,
-      secondEventBooking.id,
-    ].sort());
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
+    }
   });
 
   describe("untagging a call from one event booking", () => {
-    // A call with a recording that is tagged to two events.
+    // A call from before, with a recording, that is tagged to two events. Only for use in withOldLinks.
     const createTaggedCall = async () => {
       const references = await createEventBookingReferences();
       const eventBooking = await createEventBookingRecord(references);
@@ -1634,73 +1545,78 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       return call;
     };
 
-    it("removes that link only, and keeps the call, its recording and its other event", async () => {
-      const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
-      const before = await readCall(accessToken, call.id);
+    it("removes that link only, and keeps the call, its recording and its other event", () =>
+      withOldLinks(async () => {
+        const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
+        const before = await readCall(accessToken, call.id);
 
-      const response = await untag(accessToken, call.id, eventBooking.id);
+        const response = await untag(accessToken, call.id, eventBooking.id);
 
-      assert.equal(response.status, 204);
-      assert.deepEqual(await readCall(accessToken, call.id), { ...before, eventBookingIds: [otherEventBooking.id] });
-      assert.equal(before.gcsPath, "call-recordings/untag.mp3");
-    });
+        assert.equal(response.status, 204);
+        assert.deepEqual(await readCall(accessToken, call.id), { ...before, eventBookingIds: [otherEventBooking.id] });
+        assert.equal(before.gcsPath, "call-recordings/untag.mp3");
+      }));
 
-    it("answers the same when the link is already gone", async () => {
-      const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
+    it("answers the same when the link is already gone", () =>
+      withOldLinks(async () => {
+        const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
 
-      for (const eventBookingId of [eventBooking.id, eventBooking.id, crypto.randomUUID()]) {
-        assert.equal((await untag(accessToken, call.id, eventBookingId)).status, 204);
-      }
+        for (const eventBookingId of [eventBooking.id, eventBooking.id, crypto.randomUUID()]) {
+          assert.equal((await untag(accessToken, call.id, eventBookingId)).status, 204);
+        }
 
-      assert.deepEqual((await readCall(accessToken, call.id)).eventBookingIds, [otherEventBooking.id]);
-    });
+        assert.deepEqual((await readCall(accessToken, call.id)).eventBookingIds, [otherEventBooking.id]);
+      }));
 
-    it("lists a call without any event as untagged again, and lets it be tagged again", async () => {
-      const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
-      const listUntagged = async () => {
+    it("lists a call without any event as untagged again, and lets it be tagged again", () =>
+      withOldLinks(async () => {
+        const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
+        const listUntagged = async () => {
+          const response = await api
+            .get("/customer-interactions")
+            .query({ unlinkedOnly: "true", ignored: "false" })
+            .set("Authorization", `Bearer ${accessToken}`);
+
+          return response.body.customerInteractions.map(({ id }: { id: string }) => id);
+        };
+
+        await untag(accessToken, call.id, eventBooking.id);
+        assert.deepEqual(await listUntagged(), []);
+
+        await untag(accessToken, call.id, otherEventBooking.id);
+        assert.deepEqual(await listUntagged(), [call.id]);
+
         const response = await api
-          .get("/customer-interactions")
-          .query({ unlinkedOnly: "true", ignored: "false" })
-          .set("Authorization", `Bearer ${accessToken}`);
+          .patch(`/customer-interactions/${call.id}/event-bookings`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send(buildReplaceEventBookingsPayload([eventBooking.id]));
 
-        return response.body.customerInteractions.map(({ id }: { id: string }) => id);
-      };
+        assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
+        assert.deepEqual(await listUntagged(), []);
+      }));
 
-      await untag(accessToken, call.id, eventBooking.id);
-      assert.deepEqual(await listUntagged(), []);
+    it("doesn't refuse the changes of an event page that was loaded before", () =>
+      withOldLinks(async () => {
+        const { accessToken, call, eventBooking } = await createTaggedCall();
 
-      await untag(accessToken, call.id, otherEventBooking.id);
-      assert.deepEqual(await listUntagged(), [call.id]);
+        await untag(accessToken, call.id, eventBooking.id);
 
-      const response = await api
-        .patch(`/customer-interactions/${call.id}/event-bookings`)
-        .set("Authorization", `Bearer ${accessToken}`)
-        .send(buildReplaceEventBookingsPayload([eventBooking.id]));
+        const response = await api
+          .patch(`/event-bookings/${eventBooking.id}`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send({ baseUpdatedAt: eventBooking.updatedAt, details: { customerName: "Ananya Rao" } });
 
-      assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
-      assert.deepEqual(await listUntagged(), []);
-    });
+        assert.equal(response.status, 200, response.text);
+      }));
 
-    it("doesn't refuse the changes of an event page that was loaded before", async () => {
-      const { accessToken, call, eventBooking } = await createTaggedCall();
+    it("returns not found for an unknown customer interaction", () =>
+      withOldLinks(async () => {
+        const { accessToken, eventBooking } = await createTaggedCall();
+        const response = await untag(accessToken, crypto.randomUUID(), eventBooking.id);
 
-      await untag(accessToken, call.id, eventBooking.id);
-
-      const response = await api
-        .patch(`/event-bookings/${eventBooking.id}`)
-        .set("Authorization", `Bearer ${accessToken}`)
-        .send({ baseUpdatedAt: eventBooking.updatedAt, details: { customerName: "Ananya Rao" } });
-
-      assert.equal(response.status, 200, response.text);
-    });
-
-    it("returns not found for an unknown customer interaction", async () => {
-      const { accessToken, eventBooking } = await createTaggedCall();
-      const response = await untag(accessToken, crypto.randomUUID(), eventBooking.id);
-
-      assert.equal(response.status, 404);
-      assert.equal(response.body.error, "Customer interaction not found.");
-    });
+        assert.equal(response.status, 404);
+        assert.equal(response.body.error, "Customer interaction not found.");
+      }));
   });
 
   it("sets an IST ignored-on timestamp when ignoring a customer interaction", async () => {

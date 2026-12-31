@@ -14,6 +14,7 @@
     "test": "yarn prisma:generate && yarn prisma:migrate:test && yarn test:unit && yarn test:integration",
     "test:unit": "NODE_ENV=test node --import tsx --test tests/auth.validation.test.ts tests/env.test.ts tests/error-code.test.ts tests/event-status-transitions.test.ts tests/google-identity.test.ts tests/next-followup.test.ts tests/plivo-source.test.ts tests/rate-limit.test.ts tests/recording-object.test.ts tests/recording-store.test.ts tests/remove-download-tokens.test.ts tests/stored-file.labels.test.ts tests/stored-file.paths.test.ts tests/stored-file.storage.test.ts tests/voice-note-binding.test.ts",
     "test:integration": "NODE_ENV=test TEST_DATABASE_NAME=vedika_test node --import tsx --test --test-concurrency=1 tests/*.integration.test.ts",
+    "calls:review-links": "tsx src/commands/review-call-links.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:migrate:test": "NODE_ENV=test TEST_DATABASE_NAME=vedika_test prisma migrate deploy",

@@ -646,6 +646,57 @@ phones that still have an older version of the app:
   done, and changing the status leaves it in the list, also for a lost or cancelled
   event. Clear its date.
 
+## One event per call
+
+The release that introduces `PUT /customer-interactions/{id}/event-bookings/{eventBookingId}`
+lets a call belong to one event only. Its migration also makes a unique index for
+this, unless some calls have several events from before. Then it goes on without
+the index, and the server alone refuses a second event. No link is removed.
+
+After the promotion, one command shows whether the index is there, and which calls
+have several events. It prints ids, never names or phone numbers. Set the values as
+in the [release procedure](#normal-release-procedure):
+
+```bash
+PROJECT_ID="<project-id>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud run jobs deploy vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --command=node \
+  --args=dist/commands/review-call-links.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+If it says that the index is there, nothing is left to do. Otherwise staff untag the
+listed calls in the app until each has one event. Then make the index:
+
+```bash
+gcloud run jobs execute vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/review-call-links.js,--confirm \
+  --wait
+```
+
+While a call still has several events, this changes nothing and the job fails with
+their number. It can be run again at any time. In a checkout, the command is
+`yarn calls:review-links`.
+
 ## Promote and verify
 
 If this release introduces roles, first finish steps 1 to 3 under
@@ -717,6 +768,9 @@ gcloud run services update-traffic vedika \
 
 If this release introduces payment kinds, now continue with step 6 under
 [Payment kinds](#payment-kinds).
+
+If this release introduces [one event per call](#one-event-per-call), run its command
+now.
 
 ## Review existing payments
 

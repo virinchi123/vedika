@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `78` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `50` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `79` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `51` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -14,7 +14,7 @@ Vedika exposes `78` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF` or `PACKAGE_NOT_IN_CATEGORY`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED` or `CALL_TAGGED`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -2634,6 +2634,13 @@ Deletes an event booking by id. Linked `Service` rows and followups are deleted 
 
 ## Customer Interactions
 
+A customer interaction belongs to one event booking at most:
+
+- Some from before this rule have several. They keep them until they are taken off, and a request can send all or some of them back. None can be added.
+- A new event booking is refused with `409` and the code `CALL_ALREADY_TAGGED` when the interaction has one already, and with the code `CALL_MISSED` when it is a missed call. A missed call keeps an event booking that it has already.
+- An interaction with an event booking can't be ignored: `409` with the code `CALL_TAGGED`. Linking an ignored one clears `ignoredOn`, and so does taking off its last event booking.
+- Linking and taking off leave the event booking's `updatedAt` as it is, so changes of a page that was loaded before are still accepted.
+
 ### GET /customer-interactions
 
 Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none. `callerNumber` and `receiverNumber` are the numbers of the linked call record, or `null` when there is none.
@@ -2719,7 +2726,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
 
 ### POST /customer-interactions
 
-Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array, duplicate ids are deduplicated, and `voiceNote` is optional for `WALK_IN` interactions only.
+Creates a customer interaction, with at most one event booking. Omitted `eventBookingIds` becomes an empty array, duplicate ids are deduplicated, and `voiceNote` is optional for `WALK_IN` interactions only.
 
 - Auth: bearer access token required
 - Request body:
@@ -2759,13 +2766,15 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
 
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, or non-array `eventBookingIds`
+  - `400` with `A call can belong to one event only.` when more than one event booking is new
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
+  - `409` with the code `CALL_MISSED` and `A missed call can't be tagged.`
 
 ### PUT /customer-interactions/{id}
 
-Replaces a customer interaction. This route replaces the full `eventBookingIds` set instead of appending to it, and omitting `eventBookingIds` keeps the set. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
+Replaces a customer interaction. This route replaces the full `eventBookingIds` set instead of appending to it, and omitting `eventBookingIds` keeps the set. Whether the interaction is a missed call counts as this request leaves it. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
 
 - Auth: bearer access token required
 - Path params:
@@ -2774,7 +2783,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
 
 ```json
 {
-  "interactionType": "MISSED_CALL",
+  "interactionType": "PHONE_IN",
   "occurredAt": "2026-04-21T09:00:00.000Z",
   "eventBookingIds": [
     "uuid"
@@ -2790,7 +2799,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "id": "uuid",
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:05:00.000Z",
-    "interactionType": "MISSED_CALL",
+    "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-21T09:00:00.000Z",
     "ignoredOn": null,
     "callerNumber": "9000000001",
@@ -2807,10 +2816,13 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
 
 - Common errors:
   - `400` invalid `interactionType`, invalid `occurredAt`, invalid `voiceNote`, invalid `clearVoiceNote`, or non-array `eventBookingIds`
+  - `400` with `A call can belong to one event only.` when more than one event booking is new
   - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
+  - `409` with the code `CALL_ALREADY_TAGGED` and `This call is already tagged to an event. Untag it first.`
+  - `409` with the code `CALL_MISSED` and `A missed call can't be tagged.`
 
 ### DELETE /customer-interactions/{id}
 
@@ -2868,14 +2880,35 @@ Replaces the event bookings associated with an existing interaction. The supplie
 
 - Common errors:
   - `400` missing, invalid, or non-array `eventBookingIds`
+  - `400` with `A call can belong to one event only.` when more than one event booking is new
   - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
+  - `409` with the code `CALL_ALREADY_TAGGED` and `This call is already tagged to an event. Untag it first.`
+  - `409` with the code `CALL_MISSED` and `A missed call can't be tagged.`
+
+### PUT /customer-interactions/{id}/event-bookings/{eventBookingId}
+
+Links an interaction to one event booking. The same event booking again is a success too.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+  - `eventBookingId: string`
+- Request body: none
+- Success `200`: the customer interaction, in the same shape as the `GET /customer-interactions/{id}` response
+- Common errors:
+  - `400` with `customerInteractionId must not contain control characters.` or `eventBookingId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Customer interaction not found.` or `Event booking not found.`
+  - `409` with the code `CALL_ALREADY_TAGGED` and `This call is already tagged to an event. Untag it first.`
+  - `409` with the code `CALL_MISSED` and `A missed call can't be tagged.`
 
 ### DELETE /customer-interactions/{id}/event-bookings/{eventBookingId}
 
-Removes the link between an interaction and one event booking, and nothing else. An interaction that has no other link is listed with `unlinkedOnly=true` again. The event booking's `updatedAt` stays the same, so changes of a page that was loaded before are still accepted.
+Removes the link between an interaction and one event booking. An interaction that has no other link isn't ignored either after that, and is listed with `unlinkedOnly=true` again.
 
 - Auth: bearer access token required
 - Path params:
@@ -2931,6 +2964,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found
+  - `409` with the code `CALL_TAGGED` and `This call is tagged to an event. Untag it before you ignore it.`, when `ignored` is `true`
 
 ## Followups
 

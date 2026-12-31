@@ -7,6 +7,7 @@ import {
   deleteCustomerInteraction,
   getCustomerInteractionById,
   listCustomerInteractions,
+  tagCustomerInteraction,
   untagCustomerInteraction,
   updateCustomerInteractionIgnored,
   updateCustomerInteraction,
@@ -54,6 +55,20 @@ customerInteractionRouter.patch(
     const customerInteraction = await replaceCustomerInteractionEventBookings(
       parseCustomerInteractionId(request.params.id),
       parseReplaceCustomerInteractionEventBookingsInput(request.body),
+    );
+
+    response.status(200).json({
+      customerInteraction,
+    });
+  }),
+);
+
+customerInteractionRouter.put(
+  "/:id/event-bookings/:eventBookingId",
+  asyncHandler(async (request, response) => {
+    const customerInteraction = await tagCustomerInteraction(
+      parseCustomerInteractionId(request.params.id),
+      parseEventBookingId(request.params.eventBookingId),
     );
 
     response.status(200).json({

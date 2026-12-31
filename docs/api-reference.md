@@ -14,7 +14,7 @@ Vedika exposes `78` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE` or `EVENT_CHANGED`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF` or `PACKAGE_NOT_IN_CATEGORY`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -2572,9 +2572,10 @@ Saves all changes of an event at once: either all of them or none. What is left 
   - `400` invalid values, dates or payload shape
   - `400` with `The booking end must be after the start.`
   - `400` with `Each service category can be changed only once.` or `Packages can only be chosen in Package Driven mode.`
-  - `400` with `This service package isn't in this service category.`
-  - `400` with a message such as `Menu.pdf hasn't been uploaded. Add it again.`
-  - `400` with `This file isn't a document of this event.`, `Vendor invoices and voice notes can't be changed here.` or `This file is the proof of a payment, so it can't be changed here.`
+  - `400` with the code `PACKAGE_NOT_IN_CATEGORY` and `This service package isn't in this service category.`
+  - `400` with the code `DOCUMENT_NOT_UPLOADED` and a message such as `Menu.pdf hasn't been uploaded. Add it again.`, when a document to add isn't stored
+  - `400` with `This file isn't a document of this event.` or `Vendor invoices and voice notes can't be changed here.`
+  - `400` with the code `PAYMENT_PROOF` and `This file is the proof of a payment, so it can't be changed here.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action, or with `Only an Admin can change the booking start and end.`
   - `404` event booking not found, or referenced related records not found
@@ -2582,7 +2583,7 @@ Saves all changes of an event at once: either all of them or none. What is left 
   - `409` with the messages of `PUT /event-bookings/{id}` for the status, the event type, the services and providers with payments
   - `409` with a message such as `The service category Lighting is disabled. Choose another.`
   - `409` with a message such as `The package Gold for Lighting is disabled. Choose another.` or `The grade of the package Gold for Lighting is disabled. Choose another package.`
-  - `409` with a message such as `Menu.pdf was removed from this event. Add it again.`, which needs a new upload with another path
+  - `409` with the code `DOCUMENT_REMOVED` and a message such as `Menu.pdf was removed from this event. Add it again.`, which needs a new upload with another path
   - `502` with `File storage could not be reached.`
 
 ### PATCH /event-bookings/{id}/status

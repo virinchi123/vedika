@@ -125,7 +125,7 @@ export const saveServiceConfiguration = async (
     }
 
     if (servicePackage.serviceCategoryId !== category.id) {
-      throw new HttpError(400, "This service package isn't in this service category.");
+      throw new HttpError(400, "This service package isn't in this service category.", "PACKAGE_NOT_IN_CATEGORY");
     }
 
     if (!servicePackage.enabled) {

@@ -322,6 +322,12 @@ describe("PATCH /event-bookings/:id", () => {
         "Packages can only be chosen in Package Driven mode.",
       ],
       [
+        withServices({ mode: "PACKAGE_DRIVEN", categories: [{ ...lighting, servicePackageId: "basic" }] }),
+        400,
+        "This service package isn't in this service category.",
+        "PACKAGE_NOT_IN_CATEGORY",
+      ],
+      [
         withServices({ mode: "ALA_CARTE", categories: [{ serviceCategoryId: "tent" }] }),
         409,
         "The service category Tent is disabled. Choose another.",
@@ -338,12 +344,12 @@ describe("PATCH /event-bookings/:id", () => {
         incomplete("at least one vendor"),
         "SERVICES_INCOMPLETE",
       ],
-      [add(documentPath(id, "missing.pdf")), 400, "Menu.pdf hasn't been uploaded. Add it again."],
+      [add(documentPath(id, "missing.pdf")), 400, "Menu.pdf hasn't been uploaded. Add it again.", "DOCUMENT_NOT_UPLOADED"],
       [add(documentPath(id), " "), 400, "originalName is required."],
       [add(documentPath(id, "menu.txt")), 400, types],
       [add(documentPath(otherId)), 400, notOfEvent.error],
       [add(documentPath(id, "bill.pdf", "service-invoices")), 400, elsewhere],
-      [add(proofPath), 400, isProof],
+      [add(proofPath), 400, isProof, "PAYMENT_PROOF"],
       [remove(documentPath(otherId)), 400, notOfEvent.error],
       [remove("documents/service-packages/gold.pdf"), 400, notOfEvent.error],
       [remove(`walk-ins/${id}/note.m4a`), 400, notOfEvent.error],
@@ -351,7 +357,7 @@ describe("PATCH /event-bookings/:id", () => {
       [remove("call-recordings/incoming/a.mp3"), 400, "This file can't be changed."],
       [remove(documentPath(id, "bill.pdf", "service-invoices")), 400, elsewhere],
       [remove(documentPath(id, "note.m4a", "voice-notes")), 400, elsewhere],
-      [remove(proofPath), 400, isProof],
+      [remove(proofPath), 400, isProof, "PAYMENT_PROOF"],
     ] as [object, number, string, string?][]) {
       const response = await patch(token, id, { ...changes, ...fault });
 
@@ -660,6 +666,7 @@ describe("the documents of an event", () => {
 
     assertAnswer(await patch(token, id, { documents: { add: [{ gcsPath, originalName: "Menu.pdf" }] } }), 409, {
       error: "Menu.pdf was removed from this event. Add it again.",
+      code: "DOCUMENT_REMOVED",
     });
     assert.deepEqual(await listDocuments(id), []);
   });
@@ -771,7 +778,10 @@ describe("the documents of an event", () => {
       await waitForBlockedStatement('SELECT "id" FROM "File"');
     });
 
-    assertAnswer(await pending!, 400, { error: "This file is the proof of a payment, so it can't be changed here." });
+    assertAnswer(await pending!, 400, {
+      error: "This file is the proof of a payment, so it can't be changed here.",
+      code: "PAYMENT_PROOF",
+    });
     assert.deepEqual(await listDocuments(id), [gcsPath]);
   });
 });

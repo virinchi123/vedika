@@ -64,7 +64,7 @@ export const saveEventDocuments = async (
   }
 
   if (files.some(({ payments }) => payments.length > 0)) {
-    throw new HttpError(400, "This file is the proof of a payment, so it can't be changed here.");
+    throw new HttpError(400, "This file is the proof of a payment, so it can't be changed here.", "PAYMENT_PROOF");
   }
 
   // Its object may be gone, or is about to be.
@@ -72,7 +72,11 @@ export const saveEventDocuments = async (
   const removedBefore = add.find(({ gcsPath }) => removedPaths.has(gcsPath));
 
   if (removedBefore !== undefined) {
-    throw new HttpError(409, `${removedBefore.originalName} was removed from this event. Add it again.`);
+    throw new HttpError(
+      409,
+      `${removedBefore.originalName} was removed from this event. Add it again.`,
+      "DOCUMENT_REMOVED",
+    );
   }
 
   await tx.file.updateMany({

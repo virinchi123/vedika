@@ -37,7 +37,11 @@ export const changeEventBooking = async (
     }
 
     if (missingDocument !== undefined) {
-      throw new HttpError(400, `${missingDocument.originalName} hasn't been uploaded. Add it again.`);
+      throw new HttpError(
+        400,
+        `${missingDocument.originalName} hasn't been uploaded. Add it again.`,
+        "DOCUMENT_NOT_UPLOADED",
+      );
     }
 
     assertTimesAllowed(current, update.details, mayChangeTimes);

@@ -2481,7 +2481,27 @@ paths:
               schema:
                 $ref: '#/components/schemas/EventBookingDetailEnvelope'
         '400':
-          $ref: '#/components/responses/BadRequestResponse'
+          description: |
+            Invalid request, a document to add that isn't stored (with the code `DOCUMENT_NOT_UPLOADED`), the proof of
+            a payment among the documents (with the code `PAYMENT_PROOF`), or a package of another service category
+            (with the code `PACKAGE_NOT_IN_CATEGORY`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                documentNotUploaded:
+                  value:
+                    error: Menu.pdf hasn't been uploaded. Add it again.
+                    code: DOCUMENT_NOT_UPLOADED
+                paymentProof:
+                  value:
+                    error: This file is the proof of a payment, so it can't be changed here.
+                    code: PAYMENT_PROOF
+                packageNotInCategory:
+                  value:
+                    error: This service package isn't in this service category.
+                    code: PACKAGE_NOT_IN_CATEGORY
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -2505,7 +2525,7 @@ paths:
           description: |
             The event has changed since `baseUpdatedAt` (with the code `EVENT_CHANGED`), one of the refusals of
             `PUT /event-bookings/{id}`, a service category, package or grade that is disabled, or a document that was
-            removed before
+            removed before (with the code `DOCUMENT_REMOVED`)
           content:
             application/json:
               schema:
@@ -2525,6 +2545,7 @@ paths:
                 documentRemoved:
                   value:
                     error: Menu.pdf was removed from this event. Add it again.
+                    code: DOCUMENT_REMOVED
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -3268,7 +3289,13 @@ components:
           type: string
         code:
           type: string
-          enum: [SERVICES_INCOMPLETE, EVENT_CHANGED]
+          enum:
+            - SERVICES_INCOMPLETE
+            - EVENT_CHANGED
+            - DOCUMENT_REMOVED
+            - DOCUMENT_NOT_UPLOADED
+            - PAYMENT_PROOF
+            - PACKAGE_NOT_IN_CATEGORY
           description: Only there for a refusal that has a code.
       example:
         error: Human-readable message

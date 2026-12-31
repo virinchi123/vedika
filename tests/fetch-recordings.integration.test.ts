@@ -28,8 +28,8 @@ const range = { from: new Date("2026-12-22T12:00:00Z"), before: new Date("2026-1
 const pathOf = (number: number): string =>
   `call-recordings/incoming/2026/12/29/recording-${number}__${customer}__${own}.mp3`;
 
-const importStorageEvent = (path: string, recordedAt: Date) =>
-  importFinalizedCallRecord({ path, timeCreated: new Date(), recordedAt: recordedAt.toISOString() });
+const importStorageEvent = (path: string, recordedAt: Date, durationMs: number | null) =>
+  importFinalizedCallRecord({ path, timeCreated: new Date(), recordedAt: recordedAt.toISOString(), durationMs });
 
 const run = (source: RecordingSource, store: RecordingStore, signal = new AbortController().signal) =>
   fetchRecordings({ source, store, range, signal });
@@ -67,6 +67,18 @@ const waitForEnd = async (signal: AbortSignal): Promise<never> => {
   throw signal.reason;
 };
 
+/** Ends when `open` is called. */
+const createGate = (): { opened: Promise<void>; open: () => void } => {
+  let open = (): void => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { opened, open };
+};
+
+const readLengths = async (): Promise<Record<string, number | null>> =>
+  Object.fromEntries(
+    (await prisma.callRecord.findMany({ orderBy: { id: "asc" } })).map(({ id, durationMs }) => [id, durationMs]),
+  );
+
 const listCalls = () =>
   prisma.callRecord.findMany({
     orderBy: { occurredAt: "desc" },
@@ -75,16 +87,17 @@ const listCalls = () =>
       callerNumber: true,
       receiverNumber: true,
       occurredAt: true,
+      durationMs: true,
       file: { select: { gcsPath: true } },
       customerInteraction: { select: { interactionType: true, occurredAt: true } },
     },
   });
 
-/** Exactly one call for each number, each with one file, one interaction and its start time. */
+/** Exactly one call for each number, each with one file, one interaction, its start time and its length. */
 const assertCalls = async (numbers: number[]): Promise<void> => {
   assert.deepEqual(
-    (await listCalls()).map(({ id, occurredAt, file }) => [id, occurredAt, file?.gcsPath]),
-    numbers.map((number) => [`recording-${number}`, createRecording(number).startedAt, pathOf(number)]),
+    (await listCalls()).map(({ id, occurredAt, durationMs, file }) => [id, occurredAt, durationMs, file?.gcsPath]),
+    numbers.map((number) => [`recording-${number}`, createRecording(number).startedAt, 60_000, pathOf(number)]),
   );
   assert.equal(await prisma.file.count(), numbers.length);
   assert.equal(await prisma.customerInteraction.count(), numbers.length);
@@ -107,6 +120,7 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 0,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: true,
     });
 
@@ -135,6 +149,7 @@ describe("one run of the recording fetch", () => {
         callerNumber: numbers[0],
         receiverNumber: numbers[1],
         occurredAt: recordings[index]!.startedAt,
+        durationMs: 60_000,
         file: { gcsPath: path },
         customerInteraction: { interactionType, occurredAt: recordings[index]!.startedAt },
       })),
@@ -148,6 +163,7 @@ describe("one run of the recording fetch", () => {
             audio: `audio of ${recordings[index]!.id}`,
             contentType: "audio/mpeg",
             recordedAt: recordings[index]!.startedAt,
+            durationMs: 60_000,
           },
         ]),
       ),
@@ -159,6 +175,7 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 3,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: true,
     });
     assert.deepEqual(sameSource.opened, []);
@@ -178,7 +195,7 @@ describe("one run of the recording fetch", () => {
     assert.deepEqual(asked, [range]);
   });
 
-  it("looks up known calls in one query per 100 recordings", async (t) => {
+  it("looks up known calls in one query per 100 recordings, and fills in lengths with one more", async (t) => {
     const recordings = Array.from({ length: 250 }, (_, index) => createRecording(index));
     await prisma.callRecord.createMany({
       data: recordings.map(({ id, startedAt }) => ({
@@ -198,7 +215,7 @@ describe("one run of the recording fetch", () => {
     const result = await run(new MemorySource(recordings), new MemoryStore());
 
     assert.equal(result.alreadyImported, 250);
-    assert.equal(statements.length, 3, statements.join("\n"));
+    assert.equal(statements.length, 4, statements.join("\n"));
 
     const ids = recordings.map(({ id }) => id);
     assert.deepEqual(await findImportedCallIds([...ids, "unknown"]), new Set(ids));
@@ -214,14 +231,92 @@ describe("one run of the recording fetch", () => {
     assert.ok(source.opened[0]!.stream.destroyed, "The audio stayed open.");
   });
 
+  it("makes a call without a length when the provider gives none that can be used", async () => {
+    const recordings = [null, 0].map((durationMs, index) => createRecording(index, { durationMs }));
+
+    assert.equal((await run(new MemorySource(recordings), new MemoryStore())).created, 2);
+    assert.deepEqual(await readLengths(), { "recording-0": null, "recording-1": null });
+  });
+
+  it("fills in the length of a call that is there without one, and changes no other", async () => {
+    const saveCall = (number: number, durationMs: number | null, path = pathOf(number)) =>
+      prisma.callRecord.create({
+        data: {
+          id: `recording-${number}`,
+          occurredAt: createRecording(number).startedAt!,
+          callerNumber: customer,
+          receiverNumber: own,
+          durationMs,
+          file: { create: { gcsPath: path, extension: "mp3" } },
+        },
+      });
+    await saveCall(1, null);
+    const { updatedAt } = await saveCall(2, 45_000);
+    await saveCall(3, null, "call-recordings/incoming/2026/12/29/another-file.mp3");
+    await saveCall(4, null);
+    await saveCall(5, null);
+    const source = new MemorySource([
+      createRecording(1, { durationMs: 75_250 }),
+      createRecording(2),
+      createRecording(3),
+      createRecording(4, { durationMs: null }),
+    ]);
+
+    assert.deepEqual(await run(source, new MemoryStore()), {
+      created: 0,
+      alreadyImported: 4,
+      skipped: 0,
+      failed: 0,
+      isListRead: true,
+      isComplete: true,
+    });
+    assert.deepEqual(await readLengths(), {
+      "recording-1": 75_250,
+      "recording-2": 45_000,
+      "recording-3": null,
+      "recording-4": null,
+      "recording-5": null,
+    });
+    assert.deepEqual(
+      (await prisma.callRecord.findUniqueOrThrow({ where: { id: "recording-2" } })).updatedAt,
+      updatedAt,
+    );
+    assert.deepEqual(source.opened, []);
+  });
+
+  it("asks for the numbers and the list at the same time", { timeout: 5_000 }, async () => {
+    const source = new MemorySource([createRecording(1)]);
+    const { listOwnNumbers, listRecordings } = source;
+    const numbers = createGate();
+    const list = createGate();
+    const asked: string[] = [];
+    source.listOwnNumbers = async () => {
+      asked.push("numbers");
+      await numbers.opened;
+      return listOwnNumbers.call(source);
+    };
+    source.listRecordings = async () => {
+      asked.push("list");
+      await list.opened;
+      return listRecordings.call(source);
+    };
+
+    const running = run(source, new MemoryStore());
+    await waitUntil(() => asked.length === 2);
+    list.open();
+    numbers.open();
+
+    assert.equal((await running).created, 1);
+  });
+
   describe("when the storage reports the new file itself", () => {
-    const expected = { created: 1, alreadyImported: 0, skipped: 0, failed: 0, isComplete: true };
+    const expected = { created: 1, alreadyImported: 0, skipped: 0, failed: 0, isListRead: true, isComplete: true };
 
     it("counts the call as created when that comes first", async (t) => {
       const log = captureLog(t);
       const store = new MemoryStore();
-      store.afterSaving = async (path, recordedAt) => {
-        assert.equal((await importStorageEvent(path, recordedAt)).result.created, 1);
+      store.afterSaving = async (path, recordedAt, durationMs) => {
+        assert.equal((await importStorageEvent(path, recordedAt, durationMs)).result.created, 1);
       };
 
       assert.deepEqual(await run(new MemorySource([createRecording(1)]), store), expected);
@@ -233,8 +328,8 @@ describe("one run of the recording fetch", () => {
       const log = captureLog(t);
       const store = new MemoryStore();
       let event: ReturnType<typeof importStorageEvent> | undefined;
-      store.afterSaving = async (path, recordedAt) => {
-        event = importStorageEvent(path, recordedAt);
+      store.afterSaving = async (path, recordedAt, durationMs) => {
+        event = importStorageEvent(path, recordedAt, durationMs);
       };
 
       assert.deepEqual(await run(new MemorySource([createRecording(1)]), store), expected);
@@ -259,6 +354,7 @@ describe("one run of the recording fetch", () => {
               occurredAt,
               callerNumber: customer,
               receiverNumber: own,
+              durationMs: 60_000,
               file: { connect: { id: file.id } },
               customerInteraction: { create: { interactionType: "PHONE_IN", occurredAt } },
             },
@@ -280,7 +376,7 @@ describe("one run of the recording fetch", () => {
       t.mock.method(pg.Pool.prototype, "query", async function (this: pg.Pool, ...args: unknown[]) {
         if (isPending && (args[0] as { text?: string }).text?.includes('FROM "public"."File"')) {
           isPending = false;
-          await importStorageEvent(pathOf(1), createRecording(1).startedAt!);
+          await importStorageEvent(pathOf(1), createRecording(1).startedAt!, 60_000);
         }
 
         return Reflect.apply(query, this, args) as unknown;
@@ -302,7 +398,7 @@ describe("one run of the recording fetch", () => {
 
     const results = await Promise.all([run(source, store), run(source, store)]);
 
-    const expected = { created: 3, alreadyImported: 0, skipped: 0, failed: 0, isComplete: true };
+    const expected = { created: 3, alreadyImported: 0, skipped: 0, failed: 0, isListRead: true, isComplete: true };
     assert.deepEqual(results, [expected, expected]);
     assert.equal(store.files.size, 3);
     await assertCalls([1, 2, 3]);
@@ -350,6 +446,7 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 0,
       skipped: 0,
       failed: 3,
+      isListRead: true,
       isComplete: true,
     });
     assert.deepEqual([...store.files.keys()], [pathOf(3), pathOf(4)]);
@@ -372,6 +469,7 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 1,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: true,
     });
     await assertCalls([1, 2, 3, 4]);
@@ -395,7 +493,7 @@ describe("one run of the recording fetch", () => {
       createRecording(4, { to: "sip:made-up@phone.plivo.com" }),
     ]);
 
-    const expected = { created: 1, alreadyImported: 0, skipped: 3, failed: 0, isComplete: true };
+    const expected = { created: 1, alreadyImported: 0, skipped: 3, failed: 0, isListRead: true, isComplete: true };
     assert.deepEqual(await run(source, new MemoryStore()), expected);
     assert.deepEqual(log.sort(), [
       finished(expected),
@@ -411,7 +509,7 @@ describe("one run of the recording fetch", () => {
 
     const result = await run(new MemorySource([createRecording(1)]), new MemoryStore());
 
-    assert.deepEqual(result, { created: 0, alreadyImported: 0, skipped: 1, failed: 0, isComplete: true });
+    assert.deepEqual(result, { created: 0, alreadyImported: 0, skipped: 1, failed: 0, isListRead: true, isComplete: true });
     assert.equal(log.length, 2);
     assert.match(log[0]!, /"reasonCode":"orphaned_file"/);
     assert.equal(log[1], finished(result));
@@ -461,7 +559,7 @@ describe("one run of the recording fetch", () => {
     await waitUntil(() => source.opened.length === 3);
     stop.abort();
 
-    const expected = { created: 1, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
+    const expected = { created: 1, alreadyImported: 0, skipped: 0, failed: 0, isListRead: true, isComplete: false };
     assert.deepEqual(await running, expected);
     assert.equal(source.opened.length, 3);
     assert.ok(source.opened.every(({ stream }) => stream.destroyed));
@@ -473,6 +571,7 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 1,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: true,
     });
   });
@@ -493,7 +592,7 @@ describe("one run of the recording fetch", () => {
     await waitUntil(() => requests === 2);
     stop.abort();
 
-    const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
+    const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isListRead: true, isComplete: false };
     assert.deepEqual(await running, expected);
     assert.equal(store.files.size, 0);
     await assertCalls([]);
@@ -514,14 +613,34 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 0,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: false,
     });
     assert.equal(source.opened.length, 2);
   });
 
-  for (const { step, method } of [
-    { step: "numbers", method: "listOwnNumbers" },
-    { step: "list", method: "listRecordings" },
+  it("logs both steps when its time is up while neither is read", async (t) => {
+    const log = captureLog(t);
+    const source = new MemorySource([]);
+    const stop = new AbortController();
+    source.listOwnNumbers = (signal?: AbortSignal) => waitForEnd(signal!);
+    source.listRecordings = (_range?: unknown, signal?: AbortSignal) => waitForEnd(signal!);
+
+    const running = run(source, new MemoryStore(), stop.signal);
+    stop.abort();
+
+    const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isListRead: false, isComplete: false };
+    assert.deepEqual(await running, expected);
+    assert.deepEqual(log.sort(), [
+      finished(expected),
+      '[recording-fetch] time was up while reading {"step":"list"}',
+      '[recording-fetch] time was up while reading {"step":"numbers"}',
+    ]);
+  });
+
+  for (const { step, method, otherMethod, isListRead } of [
+    { step: "numbers", method: "listOwnNumbers", otherMethod: "listRecordings", isListRead: true },
+    { step: "list", method: "listRecordings", otherMethod: "listOwnNumbers", isListRead: false },
   ] as const) {
     it(`answers with zeros and logs the step when its time is up while reading the ${step}`, async (t) => {
       const log = captureLog(t);
@@ -533,12 +652,30 @@ describe("one run of the recording fetch", () => {
       };
       Object.assign(source, { [method]: (...args: unknown[]) => wait(args.at(-1) as AbortSignal) });
 
-      const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isComplete: false };
+      const expected = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isListRead, isComplete: false };
       assert.deepEqual(await run(source, new MemoryStore(), stop.signal), expected);
       assert.deepEqual(log, [
         `[recording-fetch] time was up while reading ${JSON.stringify({ step })}`,
         finished(expected),
       ]);
+    });
+
+    it(`ends the other request when the ${step} can't be read`, { timeout: 5_000 }, async (t) => {
+      const log = captureLog(t);
+      const source = new MemorySource([createRecording(1)]);
+      let isOtherEnded = false;
+      Object.assign(source, {
+        [method]: () => Promise.reject(new RecordingSourceError(500)),
+        [otherMethod]: async (...args: unknown[]) => {
+          await once(args.at(-1) as AbortSignal, "abort");
+          isOtherEnded = true;
+          throw new RecordingSourceError(null);
+        },
+      });
+
+      await assert.rejects(run(source, new MemoryStore()), new HttpError(502, "Plivo could not be reached."));
+      await waitUntil(() => isOtherEnded);
+      assert.deepEqual(log, [`[recording-fetch] provider request failed {"step":"${step}","status":500}`]);
     });
 
     for (const { error, status } of [
@@ -597,6 +734,7 @@ describe("one run of the recording fetch", () => {
       alreadyImported: 0,
       skipped: 2,
       failed: 3,
+      isListRead: true,
       isComplete: true,
     });
     // One for the reason, three for the failures, two of the import, and one at the end.

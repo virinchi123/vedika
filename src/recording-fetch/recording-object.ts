@@ -3,6 +3,7 @@ import {
   formatCalendarDate,
   getCalendarDateInTimeZone,
 } from "../call-record/call-record-sync.js";
+import { toDurationMs } from "../call-record/call-record-storage.js";
 import type { SourceRecording } from "./recording-source.js";
 
 export type SkipReason =
@@ -13,7 +14,7 @@ export type SkipReason =
   | "no_own_number"
   | "only_own_numbers";
 
-export type RecordingObject = { callId: string; path: string; recordedAt: Date };
+export type RecordingObject = { callId: string; path: string; recordedAt: Date; durationMs: number | null };
 
 const idPattern = /^[A-Za-z0-9-]{1,64}$/;
 const formats = new Set(["mp3", "wav"]);
@@ -27,7 +28,7 @@ export const toIndianNumber = (value: string | null): string | null =>
 
 /** ownIndianNumbers: ten digits each, made with toIndianNumber. */
 export const toRecordingObject = (
-  { id, from, to, format, startedAt }: SourceRecording,
+  { id, from, to, format, startedAt, durationMs }: SourceRecording,
   ownIndianNumbers: ReadonlySet<string>,
 ): RecordingObject | { skipped: SkipReason } => {
   if (!idPattern.test(id)) {
@@ -62,5 +63,6 @@ export const toRecordingObject = (
     callId: id,
     path: `call-recordings/${direction}/${day}/${id}__${caller}__${receiver}.${format}`,
     recordedAt: startedAt,
+    durationMs: toDurationMs(durationMs),
   };
 };

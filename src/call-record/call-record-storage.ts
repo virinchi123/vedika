@@ -5,6 +5,12 @@ import { fileBucketName } from "../config/storage.js";
 /** The label with the time of the call, written on the file by whoever stores it later than the call. */
 export const recordedAtLabel = "recordedAt";
 
+/** The label with the length of the recording, in milliseconds. */
+export const durationMsLabel = "durationMs";
+
+// The largest number that the database holds in this column: almost 25 days.
+const longestDurationMs = 2 ** 31 - 1;
+
 /**
  * A deliberately narrow metadata-only view of Firebase Storage. Audio bytes
  * must never cross this boundary.
@@ -14,6 +20,8 @@ export type CallRecordingObject = {
   timeCreated: Date | null;
   /** The label as it is on the file. */
   recordedAt: string | null;
+  /** Null when it isn't known: a call is never skipped because of its length. */
+  durationMs: number | null;
 };
 
 // With a time zone, because a time without one would be read in the server's own.
@@ -35,11 +43,25 @@ const parseIsoTime = (value: string): Date | null => {
 export const getOccurredAt = ({ recordedAt, timeCreated }: CallRecordingObject): Date | null =>
   recordedAt === null ? timeCreated : parseIsoTime(recordedAt);
 
+const readLabel = (metadata: unknown, name: string): unknown =>
+  (metadata as Record<string, unknown> | null | undefined)?.[name] ?? null;
+
 /** Takes the custom metadata of a file. A label that isn't text stays unreadable rather than counting as missing. */
 export const getRecordedAtLabel = (metadata: unknown): string | null => {
-  const label = (metadata as Record<string, unknown> | null | undefined)?.[recordedAtLabel] ?? null;
+  const label = readLabel(metadata, recordedAtLabel);
   return label === null ? null : String(label);
 };
+
+/** The length of a recording, as a label or a provider gives it. Null unless it is a whole number above zero. */
+export const toDurationMs = (value: unknown): number | null => {
+  const text = String(value);
+  const durationMs = /^\d+$/.test(text) ? Number(text) : 0;
+  return durationMs > 0 && durationMs <= longestDurationMs ? durationMs : null;
+};
+
+/** Takes the custom metadata of a file. */
+export const getDurationMsLabel = (metadata: unknown): number | null =>
+  toDurationMs(readLabel(metadata, durationMsLabel));
 
 export interface CallRecordStorage {
   listObjects(prefix: string): AsyncIterable<CallRecordingObject>;
@@ -72,6 +94,7 @@ export class GoogleCloudCallRecordStorage implements CallRecordStorage {
               ? null
               : parsedTimeCreated,
           recordedAt: getRecordedAtLabel(file.metadata.metadata),
+          durationMs: getDurationMsLabel(file.metadata.metadata),
         };
       }
 

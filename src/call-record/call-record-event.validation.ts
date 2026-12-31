@@ -1,7 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
 import { fileBucketName } from "../config/storage.js";
 import { ensureObject } from "../lib/crud-validation.js";
-import { getRecordedAtLabel, type CallRecordingObject } from "./call-record-storage.js";
+import { getDurationMsLabel, getRecordedAtLabel, type CallRecordingObject } from "./call-record-storage.js";
 
 const acceptedEventType = "google.cloud.storage.object.v1.finalized";
 const callRecordingPathPrefix = /^call-recordings\/(incoming|outgoing)\//;
@@ -41,5 +41,10 @@ export const parseStorageFinalizedEvent = (
     throw new HttpError(400, "timeCreated must be a valid timestamp.");
   }
 
-  return { path, timeCreated, recordedAt: getRecordedAtLabel(payload.metadata) };
+  return {
+    path,
+    timeCreated,
+    recordedAt: getRecordedAtLabel(payload.metadata),
+    durationMs: getDurationMsLabel(payload.metadata),
+  };
 };

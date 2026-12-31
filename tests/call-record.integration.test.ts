@@ -68,6 +68,7 @@ const createImportedObject = ({
     ).getTime() + 60_000,
   ),
   recordedAt = null,
+  durationMs = null,
 }: {
   date: CalendarDate;
   callId: string;
@@ -77,10 +78,12 @@ const createImportedObject = ({
   extension?: string;
   timeCreated?: Date | null;
   recordedAt?: string | null;
+  durationMs?: number | null;
 }): CallRecordingObject & { path: string } => ({
   path: `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
   timeCreated,
   recordedAt,
+  durationMs,
 });
 
 const prefixFor = (date: CalendarDate, direction: "incoming" | "outgoing" = "incoming") =>
@@ -132,10 +135,17 @@ const configureEventarcTestIdentity = async () => {
       .sign(privateKey);
 };
 
+/** The labels on the file, which are always text. */
+const labelsOf = ({ recordedAt, durationMs }: CallRecordingObject): Record<string, string> => ({
+  ...(recordedAt === null ? {} : { recordedAt }),
+  ...(durationMs === null ? {} : { durationMs: String(durationMs) }),
+});
+
 const sendStorageFinalizedEvent = (
   token: string,
   object: CallRecordingObject,
   eventType = "google.cloud.storage.object.v1.finalized",
+  labels = labelsOf(object),
 ) =>
   api
     .post("/call-records/events/storage-finalized")
@@ -146,7 +156,7 @@ const sendStorageFinalizedEvent = (
       bucket: fileBucketName,
       name: object.path,
       timeCreated: object.timeCreated?.toISOString(),
-      ...(object.recordedAt === null ? {} : { metadata: { recordedAt: object.recordedAt } }),
+      ...(Object.keys(labels).length === 0 ? {} : { metadata: labels }),
     });
 
 const serializeCapturedLogs = (logs: unknown[][]): string =>
@@ -320,7 +330,7 @@ describe("call record routes", () => {
           to: `91${to}`,
           format: "mp3",
           startedAt,
-          durationMs: null,
+          durationMs: 75_250,
           audioUrl: "https://media.plivo.com/recording.mp3",
         },
         new Set(["9876500002"]),
@@ -331,6 +341,7 @@ describe("call record routes", () => {
         path: object.path,
         timeCreated: new Date("2026-12-30T08:00:00+05:30"),
         recordedAt: object.recordedAt.toISOString(),
+        durationMs: object.durationMs,
       });
 
       assert.deepEqual(result, { scanned: 1, created: 1, alreadyImported: 0, skipped: 0 });
@@ -341,6 +352,7 @@ describe("call record routes", () => {
       assert.equal(record.callerNumber, from);
       assert.equal(record.receiverNumber, to);
       assert.deepEqual(record.occurredAt, startedAt);
+      assert.equal(record.durationMs, 75_250);
       assert.equal(record.file?.gcsPath, object.path);
       assert.equal(record.customerInteraction?.interactionType, interactionType);
     });
@@ -515,6 +527,7 @@ describe("call record routes", () => {
       path: "somewhere-else/file.txt",
       timeCreated: new Date(),
       recordedAt: null,
+      durationMs: null,
     });
 
     assert.equal(response.status, 204);
@@ -732,6 +745,7 @@ describe("call record routes", () => {
         ).getTime() + 120_000,
       ),
       recordedAt: null,
+      durationMs: null,
     };
     setStorageObjects([valid, malformed, missingMetadata, missingName]);
 
@@ -978,7 +992,7 @@ describe("call record routes", () => {
   });
 });
 
-describe("the time of a call", () => {
+describe("the time and the length of a call", () => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let google: FakeGoogleStorage;
 
@@ -1000,17 +1014,21 @@ describe("the time of a call", () => {
   const atIndiaTime = (date: CalendarDate, time: string): Date =>
     new Date(`${formatCalendarDate(date)}T${time}:00+05:30`);
 
-  const importByEvent = async (object: CallRecordingObject & { path: string }) => {
+  const importByEvent = async (object: CallRecordingObject & { path: string }, labels = labelsOf(object)) => {
     const signIdentityToken = await configureEventarcTestIdentity();
-    const response = await sendStorageFinalizedEvent(await signIdentityToken(), object);
+    const response = await sendStorageFinalizedEvent(await signIdentityToken(), object, undefined, labels);
 
     assert.equal(response.status, 204);
   };
 
-  const syncFrom = async (fromDate: CalendarDate, object: CallRecordingObject & { path: string }) => {
+  const syncFrom = async (
+    fromDate: CalendarDate,
+    object: CallRecordingObject & { path: string },
+    labels = labelsOf(object),
+  ) => {
     google.addObject(fileBucketName, object.path, {
       timeCreated: object.timeCreated!.toISOString(),
-      metadata: object.recordedAt === null ? {} : { recordedAt: object.recordedAt },
+      metadata: labels,
     });
     const accessToken = await registerAndAuthenticate();
     const response = await api
@@ -1034,8 +1052,8 @@ describe("the time of a call", () => {
       name: "/sync",
       // /sync lists only up to today and refuses a fromDate more than a year ago.
       getCallDate: getYesterday,
-      importRecording: async (object: CallRecordingObject & { path: string }) => {
-        const { scanned } = await syncFrom(getYesterday(), object);
+      importRecording: async (object: CallRecordingObject & { path: string }, labels?: Record<string, string>) => {
+        const { scanned } = await syncFrom(getYesterday(), object, labels);
         assert.equal(scanned, 1);
       },
     },
@@ -1067,6 +1085,38 @@ describe("the time of a call", () => {
           skipReasons: warnings.map(([, details]) => JSON.parse(String(details)).reasonCode),
         };
       };
+
+      for (const { label, length } of [
+        { label: "75250", length: 75_250 },
+        { label: undefined, length: null },
+        { label: "", length: null },
+        { label: "a minute", length: null },
+        { label: "75250.5", length: null },
+        { label: "0", length: null },
+        { label: "-75250", length: null },
+        { label: "99999999999", length: null },
+      ]) {
+        it(`has the length ${length} when the label for it is ${JSON.stringify(label)}`, async () => {
+          const callDate = getCallDate();
+          const object = createImportedObject({
+            date: callDate,
+            callId: "call-with-length",
+            timeCreated: atIndiaTime(callDate, "08:00"),
+          });
+          await importRecording(object, label === undefined ? {} : { durationMs: label });
+
+          const accessToken = await registerAndAuthenticate();
+          const { body } = await api.get("/customer-interactions").set("Authorization", `Bearer ${accessToken}`);
+
+          assert.deepEqual(
+            body.customerInteractions.map((interaction: Record<string, unknown>) => [
+              interaction.gcsPath,
+              interaction.recordingDurationMs,
+            ]),
+            [[object.path, length]],
+          );
+        });
+      }
 
       it("comes from the label of a recording that was stored the next morning", async () => {
         const callDate = getCallDate();

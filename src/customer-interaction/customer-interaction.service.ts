@@ -49,6 +49,7 @@ const customerInteractionSelect = {
     select: {
       callerNumber: true,
       receiverNumber: true,
+      durationMs: true,
       file: {
         select: {
           gcsPath: true,
@@ -131,6 +132,7 @@ export type CustomerInteractionResponse = Omit<
   eventBookingIds: string[];
   gcsPath: string | null;
   ignoredOn: string | null;
+  recordingDurationMs: number | null;
   voiceNoteGcsPath: string | null;
   voiceNoteId: string | null;
 };
@@ -196,6 +198,7 @@ const serializeCustomerInteraction = (
     receiverNumber: callRecord?.receiverNumber ?? null,
     gcsPath: callRecord?.file?.gcsPath ?? null,
     ignoredOn: ignoredOn === null ? null : formatIndiaTimestamp(ignoredOn),
+    recordingDurationMs: callRecord?.durationMs ?? null,
     // Not in gcsPath: older app versions read that as a call recording.
     voiceNoteGcsPath: voiceNote?.file.gcsPath ?? null,
     voiceNoteId: voiceNote?.id ?? null,

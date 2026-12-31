@@ -17,11 +17,12 @@ in the time zone `Asia/Kolkata`: every two hours from 8 am to 8 pm. The requests
 
 All three use the same code. A run:
 
-1. asks Plivo for the account's own phone numbers and for the recordings of the range, 20 to a page and, after the first
-   page, four pages at a time
+1. asks Plivo for the account's own phone numbers and, at the same time, for the recordings of the range, 20 to a page
+   and, after the first page, four pages at a time. If one of the two can't be read, the other is ended and the run fails
 2. skips the recordings that can't be a call in Vedika, and those that Vedika has already
-3. copies the others as a stream into the storage, newest first and two at a time
-4. hands each file to the [importer](./call-records-firebase-sync-spec.md), which makes the call
+3. fills in the length of calls that Vedika has without one. It never changes a length that is there
+4. copies the others as a stream into the storage, newest first and two at a time
+5. hands each file to the [importer](./call-records-firebase-sync-spec.md), which makes the call
 
 Every step can run twice, or at the same time as another run: each call is there once, under Plivo's recording id. One
 recording that fails doesn't end the run. The next run tries again what failed or wasn't done in time, as long as it is
@@ -34,6 +35,8 @@ first.
 
 - **Id:** Plivo's recording id.
 - **Time:** Plivo's start time. It is written on the file as the label `recordedAt`, so every import gives the same time.
+- **Length:** Plivo's length of the recording, in milliseconds. It is written on the file as the label `durationMs`. A
+  recording without a usable length becomes a call all the same, with an unknown one.
 - **Direction:** a call to one of the account's own numbers is incoming, and a call from one is outgoing.
 - **Numbers:** only `91` and ten digits, with or without `+`.
 
@@ -87,8 +90,9 @@ files.
 | `Between 59 and 61 seconds long` | recordings that may have been cut off after a minute |
 | `Audio of the newest can be read` | `yes`, `no` or `none to try`. It reads the newest recording that isn't skipped and throws the bytes away |
 
-**With `--confirm`** it fetches the whole range without a time limit. It can be stopped and started again at any time, and
-goes on with what is left. It ends with code 1 if a recording failed. The reason is in the log.
+**With `--confirm`** it fetches the whole range without a time limit, and fills in the missing lengths of its calls. It
+can be stopped and started again at any time, and goes on with what is left. It ends with code 1 if a recording failed.
+The reason is in the log.
 
 A recording that came into Vedika another way has another id there. The command doesn't recognise it and would add the
 call a second time, so choose only days whose recordings came from nowhere else.
@@ -97,8 +101,8 @@ call a second time, so choose only days whose recordings came from nowhere else.
 
 | Line | Meaning |
 |---|---|
-| `[recording-fetch] finished` | a run ended, with the five values that the requests answer. `isComplete` is `false` when the time was up first |
-| `[recording-fetch] time was up while reading` | the run ended while it read the `numbers` or the `list`, so nothing was copied and `finished` has only zeros |
+| `[recording-fetch] finished` | a run ended, with the six values that the requests answer. `isListRead` is `false` when the time was up before the list was read, and `isComplete` when it was up before the run was done |
+| `[recording-fetch] time was up while reading` | the run ended while it read the `numbers` or the `list`, so nothing was copied and `finished` has only zeros. There is a line for each that wasn't read |
 | `[recording-fetch] recordings skipped` | a reason and how many |
 | `[recording-fetch] recording failed` | the kind of error and its code, with a hash in place of the file. The code is a status, a system code such as `ECONNRESET` or a database code such as `P2028`, and otherwise `unclassified` |
 | `[call-records] recording skipped` | the import skipped one, with its reason and the same hash. It counts as `skipped` too |

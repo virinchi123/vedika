@@ -234,7 +234,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
   });
 
-  it("answers a voice note's path in voiceNoteGcsPath and a call recording's in gcsPath", async () => {
+  it("answers a voice note's path in voiceNoteGcsPath, and a call recording's in gcsPath with its length", async () => {
     const accessToken = await registerAndAuthenticate();
     const walkIn = await createCustomerInteractionRecord({
       interactionType: CustomerInteractionType.WALK_IN,
@@ -258,6 +258,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
         callerNumber: "9000000001",
         receiverNumber: "9111111111",
         occurredAt: new Date("2026-04-12T10:00:00.000Z"),
+        durationMs: 75_250,
         customerInteractionId: call.id,
         fileId: callRecording.id,
       },
@@ -276,18 +277,21 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       gcsPath,
       voiceNoteId,
       voiceNoteGcsPath,
-    }: Record<string, unknown>) => ({ id, gcsPath, voiceNoteId, voiceNoteGcsPath });
+      recordingDurationMs,
+    }: Record<string, unknown>) => ({ id, gcsPath, voiceNoteId, voiceNoteGcsPath, recordingDurationMs });
     const expectedWalkIn = {
       id: walkIn.id,
       gcsPath: null,
       voiceNoteId: voiceNote.id,
       voiceNoteGcsPath: voiceNoteFile.gcsPath,
+      recordingDurationMs: null,
     };
     const expectedCall = {
       id: call.id,
       gcsPath: callRecording.gcsPath,
       voiceNoteId: null,
       voiceNoteGcsPath: null,
+      recordingDurationMs: 75_250,
     };
 
     assert.deepEqual(readPaths(walkInResponse.body.customerInteraction), expectedWalkIn);

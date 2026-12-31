@@ -121,12 +121,17 @@ const authenticateVendor = async (): Promise<string> => {
 
 describe("fetching by hand", () => {
   for (const role of ["ADMIN", "MANAGER"] as const) {
-    it(`is open to the role ${role}`, async (t) => {
+    it(`is open to the role ${role} and brings the call with its length`, async (t) => {
       muteWarnings(t);
-      const response = await send(byHand, await authenticateAs(role));
+      const token = await authenticateAs(role);
+      const response = await send(byHand, token);
 
       assert.equal(response.status, 200, response.text);
-      assert.equal(await prisma.callRecord.count(), 1);
+      const { body } = await api.get("/customer-interactions").set("Authorization", `Bearer ${token}`);
+      assert.deepEqual(
+        body.customerInteractions.map((call: Record<string, unknown>) => call.recordingDurationMs),
+        [60_000],
+      );
     });
   }
 
@@ -232,7 +237,7 @@ for (const { path, timeLimit, authenticate } of callers) {
     it("answers with the counts of the run", async (t) => {
       muteWarnings(t);
       const token = await authenticate();
-      const counts = { created: 1, alreadyImported: 0, skipped: 1, failed: 0, isComplete: true };
+      const counts = { created: 1, alreadyImported: 0, skipped: 1, failed: 0, isListRead: true, isComplete: true };
 
       const first = await send(path, token);
       assert.equal(first.status, 200, first.text);
@@ -271,6 +276,7 @@ for (const { path, timeLimit, authenticate } of callers) {
 
       assert.deepEqual(limits, [timeLimit]);
       assert.equal(response.status, 200, response.text);
+      assert.equal(response.body.fetch.isListRead, true);
       assert.equal(response.body.fetch.isComplete, false);
       assert.equal(await prisma.callRecord.count(), 0);
     });

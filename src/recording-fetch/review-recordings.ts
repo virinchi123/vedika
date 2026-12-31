@@ -66,14 +66,13 @@ export const reviewRecordings = async ({
   range: { from: Date; before: Date };
   signal: AbortSignal;
 }): Promise<string[]> => {
-  const answer = await readFromProvider(source, range, signal);
+  const { ownNumbers, recordings } = await readFromProvider(source, range, signal);
 
-  if (answer === null) {
+  if (ownNumbers === null || recordings === null) {
     throw signal.reason;
   }
 
-  const { ownNumbers, recordings } = answer;
-  const { usable, skipReasons } = separateUsable(answer);
+  const { usable, skipReasons } = separateUsable({ ownNumbers, recordings });
   const incoming = usable.filter(({ object }) => object.path.startsWith("call-recordings/incoming/")).length;
   const importedIds = await findImportedCallIds(usable.map(({ object }) => object.callId));
   const recordingsPerCall = countEach(recordings.flatMap(({ callId }) => (callId ? [callId] : [])));

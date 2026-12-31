@@ -51,6 +51,7 @@ describe("Google recording store", () => {
     to.save({
       path,
       recordedAt,
+      durationMs: 75_250,
       contentType: "audio/mpeg",
       audio: Readable.from([Buffer.from("audio")]),
       signal: new AbortController().signal,
@@ -80,20 +81,26 @@ describe("Google recording store", () => {
     assert.ok(file.body.equals(audio));
     assert.equal(file.contentType, "audio/mpeg");
     assert.equal(file.cacheControl, "private, no-store");
-    assert.deepEqual(file.metadata, { recordedAt: "2026-12-29T08:15:15.852Z" });
+    assert.deepEqual(file.metadata, { recordedAt: "2026-12-29T08:15:15.852Z", durationMs: "75250" });
   });
 
-  it("writes the time of the call where the import reads it", async () => {
+  it("writes no length when it isn't known", async () => {
+    await save({ durationMs: null });
+
+    assert.deepEqual(google.getObject(fileBucketName, path)?.metadata, { recordedAt: "2026-12-29T08:15:15.852Z" });
+  });
+
+  it("writes the time and the length of the call where the import reads it", async () => {
     await save();
 
     const listing = new GoogleCloudCallRecordStorage(connectToFakeGoogleStorage(google, privateKey));
     const found = [];
 
     for await (const object of listing.listObjects("call-recordings/")) {
-      found.push([object.path, object.recordedAt]);
+      found.push([object.path, object.recordedAt, object.durationMs]);
     }
 
-    assert.deepEqual(found, [[path, "2026-12-29T08:15:15.852Z"]]);
+    assert.deepEqual(found, [[path, "2026-12-29T08:15:15.852Z", 75_250]]);
   });
 
   it("leaves a file alone that is there already", async () => {

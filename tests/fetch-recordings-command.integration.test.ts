@@ -313,6 +313,7 @@ describe("the command", () => {
       alreadyImported: 0,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: true,
     });
     assert.equal(first.status, 0);
@@ -327,8 +328,51 @@ describe("the command", () => {
       alreadyImported: 2,
       skipped: 0,
       failed: 0,
+      isListRead: true,
       isComplete: true,
     });
+  });
+
+  it("fills in the missing lengths of older calls of a whole month", async () => {
+    data.recordings = [
+      recordingAt("first", "2026-11-01T00:00:00+05:30"),
+      recordingAt("middle", "2026-11-15T12:00:00+05:30"),
+      recordingAt("last", "2026-11-30T23:59:59.999+05:30"),
+    ];
+    const saveOlderCall = (id: string, day: string, durationMs: number | null) =>
+      prisma.callRecord.create({
+        data: {
+          id,
+          occurredAt: new Date(`${day.replaceAll("/", "-")}T12:00:00+05:30`),
+          callerNumber: customer,
+          receiverNumber: own,
+          durationMs,
+          file: { create: { gcsPath: pathOf(id, day), extension: "mp3" } },
+        },
+      });
+    await saveOlderCall("first", "2026/11/01", null);
+    await saveOlderCall("middle", "2026/11/15", 45_000);
+    await saveOlderCall("last", "2026/11/30", null);
+
+    const { status, stdout, stderr } = await runCommand(["--from", "2026-11-01", "--to", "2026-11-30", "--confirm"]);
+
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(readFinished(stdout), {
+      created: 0,
+      alreadyImported: 3,
+      skipped: 0,
+      failed: 0,
+      isListRead: true,
+      isComplete: true,
+    });
+    assert.deepEqual(
+      await prisma.callRecord.findMany({ orderBy: { id: "asc" }, select: { id: true, durationMs: true } }),
+      [
+        { id: "first", durationMs: 30_000 },
+        { id: "last", durationMs: 30_000 },
+        { id: "middle", durationMs: 45_000 },
+      ],
+    );
   });
 
   it("ends the range now without --to", async () => {
@@ -363,6 +407,7 @@ describe("the command", () => {
       alreadyImported: 0,
       skipped: 0,
       failed: 1,
+      isListRead: true,
       isComplete: true,
     });
     assert.match(stderr, /^\[recording-fetch\] recording failed \{"objectId":"[0-9a-f]{16}",.*\}\n$/);
@@ -374,12 +419,15 @@ describe("the command", () => {
       plivo.reset();
       plivo.answerNext((response) => response.writeHead(401).end(`${authId} ${authToken} ${own}`));
 
-      assert.deepEqual(await runCommand(["--from", "2026-11-01", ...option]), {
-        status: 1,
-        stdout: "",
-        stderr:
-          '[recording-fetch] provider request failed {"step":"numbers","status":401}\nPlivo could not be reached.\n',
-      });
+      const { status, stdout, stderr } = await runCommand(["--from", "2026-11-01", ...option]);
+
+      assert.equal(status, 1);
+      assert.equal(stdout, "");
+      // Both requests are sent at once, so either can be the one that is refused.
+      assert.match(
+        stderr,
+        /^\[recording-fetch\] provider request failed \{"step":"(numbers|list)","status":401\}\nPlivo could not be reached\.\n$/,
+      );
     }
   });
 

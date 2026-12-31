@@ -2,7 +2,7 @@ import type { Readable } from "node:stream";
 
 export type SourceRecording = {
   id: string;
-  /** Only for the report on older recordings, like `durationMs`. */
+  /** Only for the report on older recordings. */
   callId: string | null;
   from: string | null;
   to: string | null;

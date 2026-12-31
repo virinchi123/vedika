@@ -45,12 +45,16 @@ export class MemorySource implements RecordingSource {
 }
 
 export class MemoryStore implements RecordingStore {
-  readonly files = new Map<string, { audio: string; contentType: string; recordedAt: Date }>();
-  afterSaving = async (_path: string, _recordedAt: Date): Promise<void> => {};
+  readonly files = new Map<
+    string,
+    { audio: string; contentType: string; recordedAt: Date; durationMs: number | null }
+  >();
+  afterSaving = async (_path: string, _recordedAt: Date, _durationMs: number | null): Promise<void> => {};
 
   async save({
     path,
     recordedAt,
+    durationMs,
     contentType,
     audio,
     signal,
@@ -68,8 +72,8 @@ export class MemoryStore implements RecordingStore {
       return "already there";
     }
 
-    this.files.set(path, { audio: Buffer.concat(chunks).toString(), contentType, recordedAt });
-    await this.afterSaving(path, recordedAt);
+    this.files.set(path, { audio: Buffer.concat(chunks).toString(), contentType, recordedAt, durationMs });
+    await this.afterSaving(path, recordedAt, durationMs);
     return "saved";
   }
 }

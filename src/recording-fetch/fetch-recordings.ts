@@ -1,5 +1,5 @@
 import { HttpError } from "../auth/http-error.js";
-import { importFinalizedCallRecord } from "../call-record/call-record.service.js";
+import { fillInMissingDurations, importFinalizedCallRecord } from "../call-record/call-record.service.js";
 import { getCallRecordingObjectLogId } from "../call-record/call-record-sync.js";
 import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
@@ -16,6 +16,8 @@ export type FetchResult = {
   skipped: number;
   /** Tried again by the next run. */
   failed: number;
+  /** Whether the provider's list of recordings was read before the time was up. */
+  isListRead: boolean;
   /** False when the time was up first. */
   isComplete: boolean;
 };
@@ -52,28 +54,39 @@ export const logProviderFailure = (step: "numbers" | "list" | "audio", error: un
     JSON.stringify({ step, status: error instanceof RecordingSourceError ? error.status : null }),
   );
 
-/** Null when `signal` ended it. */
+/** Asks for both at the same time. Null for the one that `signal` ended. A failure of one ends the other too. */
 export const readFromProvider = async (
   source: RecordingSource,
   range: { from: Date; before: Date },
   signal: AbortSignal,
-): Promise<{ ownNumbers: string[]; recordings: SourceRecording[] } | null> => {
-  let step: "numbers" | "list" = "numbers";
+): Promise<{ ownNumbers: string[] | null; recordings: SourceRecording[] | null }> => {
+  const failure = new AbortController();
+  const eitherSignal = AbortSignal.any([signal, failure.signal]);
 
-  try {
-    const ownNumbers = await source.listOwnNumbers(signal);
-    step = "list";
-    return { ownNumbers, recordings: await source.listRecordings(range, signal) };
-  } catch (error) {
-    if (signal.aborted) {
-      // Explains the zeros of the line at the end.
-      console.warn("[recording-fetch] time was up while reading", JSON.stringify({ step }));
-      return null;
+  const read = async <Answer>(step: "numbers" | "list", request: Promise<Answer>): Promise<Answer | null> => {
+    try {
+      return await request;
+    } catch (error) {
+      if (!failure.signal.aborted) {
+        if (signal.aborted) {
+          // Explains the zeros of the line at the end.
+          console.warn("[recording-fetch] time was up while reading", JSON.stringify({ step }));
+          return null;
+        }
+
+        logProviderFailure(step, error);
+        failure.abort(new HttpError(502, "Plivo could not be reached."));
+      }
+
+      throw failure.signal.reason;
     }
+  };
 
-    logProviderFailure(step, error);
-    throw new HttpError(502, "Plivo could not be reached.");
-  }
+  const [ownNumbers, recordings] = await Promise.all([
+    read("numbers", source.listOwnNumbers(eitherSignal)),
+    read("list", source.listRecordings(range, eitherSignal)),
+  ]);
+  return { ownNumbers, recordings };
 };
 
 export const separateUsable = ({
@@ -121,7 +134,7 @@ const logFailure = (path: string, error: unknown): void =>
   );
 
 const copyAndImport = async (
-  { recording, object: { path, recordedAt } }: UsableRecording,
+  { recording, object: { path, recordedAt, durationMs } }: UsableRecording,
   source: RecordingSource,
   store: RecordingStore,
   signal: AbortSignal,
@@ -129,7 +142,7 @@ const copyAndImport = async (
   const { stream, contentType } = await source.openAudio(recording, signal);
 
   try {
-    await store.save({ path, recordedAt, contentType, audio: stream, signal });
+    await store.save({ path, recordedAt, durationMs, contentType, audio: stream, signal });
   } finally {
     // The store may not have read to the end. An open stream keeps its connection to the provider.
     stream.destroy();
@@ -139,6 +152,7 @@ const copyAndImport = async (
     path,
     timeCreated: new Date(),
     recordedAt: recordedAt.toISOString(),
+    durationMs,
   });
 
   // The storage reports the new file too, so the call can be there before this import. It is new all the same.
@@ -151,7 +165,10 @@ const finish = (result: FetchResult): FetchResult => {
   return result;
 };
 
-/** Brings the recordings of the range that aren't in Vedika yet. One that fails doesn't end the run. */
+/**
+ * Brings the recordings of the range that aren't in Vedika yet, and the missing lengths of those that are. A recording
+ * that fails doesn't end the run.
+ */
 export const fetchRecordings = async ({
   source,
   store,
@@ -163,20 +180,30 @@ export const fetchRecordings = async ({
   range: { from: Date; before: Date };
   signal: AbortSignal;
 }): Promise<FetchResult> => {
-  const result: FetchResult = { created: 0, alreadyImported: 0, skipped: 0, failed: 0, isComplete: true };
-  const answer = await readFromProvider(source, range, signal);
+  const { ownNumbers, recordings } = await readFromProvider(source, range, signal);
+  const result: FetchResult = {
+    created: 0,
+    alreadyImported: 0,
+    skipped: 0,
+    failed: 0,
+    isListRead: recordings !== null,
+    isComplete: true,
+  };
 
-  if (answer === null) {
+  if (ownNumbers === null || recordings === null) {
     return finish({ ...result, isComplete: false });
   }
 
-  const { usable, skipReasons } = separateUsable(answer);
+  const { usable, skipReasons } = separateUsable({ ownNumbers, recordings });
   logSkipped(skipReasons);
   result.skipped = skipReasons.length;
 
   const importedIds = await findImportedCallIds(usable.map(({ object }) => object.callId));
+  const isImported = ({ object }: UsableRecording): boolean => importedIds.has(object.callId);
+  await fillInMissingDurations(usable.filter(isImported).map(({ object }) => object));
+
   const waiting = usable
-    .filter(({ object }) => !importedIds.has(object.callId))
+    .filter((recording) => !isImported(recording))
     .sort((first, second) => second.object.recordedAt.getTime() - first.object.recordedAt.getTime());
   result.alreadyImported = usable.length - waiting.length;
 

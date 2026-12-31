@@ -1561,8 +1561,8 @@ paths:
       summary: Fetch new call recordings from Plivo
       description: |
         Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo into the private file storage, and
-        makes their calls as `POST /call-records/sync` does. It never goes back further than the first day set on the
-        server.
+        makes their calls as `POST /call-records/sync` does. Calls of these days that are in Vedika without the length
+        of their recording get it. It never goes back further than the first day set on the server.
 
         It stops after 20 seconds. What isn't done by then, or failed, comes with the next run. Runs can overlap: each
         call is there once.
@@ -4892,7 +4892,7 @@ components:
 
     RecordingFetchResult:
       type: object
-      required: [created, alreadyImported, skipped, failed, isComplete]
+      required: [created, alreadyImported, skipped, failed, isListRead, isComplete]
       properties:
         created:
           type: integer
@@ -4910,6 +4910,9 @@ components:
           type: integer
           minimum: 0
           description: Recordings that the next run tries again
+        isListRead:
+          type: boolean
+          description: Whether Plivo's list of recordings was read before the time was up. When false, all counts are 0.
         isComplete:
           type: boolean
           description: False when the time was up first
@@ -5662,7 +5665,7 @@ components:
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, callerNumber, receiverNumber, gcsPath, voiceNoteGcsPath, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, callerNumber, receiverNumber, gcsPath, recordingDurationMs, voiceNoteGcsPath, voiceNoteId]
       properties:
         id:
           type: string
@@ -5698,6 +5701,11 @@ components:
           type: string
           nullable: true
           description: GCS path of the audio file attached to the linked call record, if present.
+        recordingDurationMs:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Length of the call's recording in milliseconds, if known.
         voiceNoteGcsPath:
           type: string
           nullable: true

@@ -379,6 +379,7 @@ const importObject = async (
               id: parsed.callId,
               callerNumber: parsed.callerNumber,
               receiverNumber: parsed.receiverNumber,
+              durationMs: object.durationMs,
               fileId: file.id,
               customerInteractionId: customerInteraction.id,
               occurredAt,

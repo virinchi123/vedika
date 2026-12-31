@@ -223,6 +223,7 @@ model CallRecord {
   occurredAt            DateTime
   callerNumber          String
   receiverNumber        String
+  durationMs            Int?
   fileId                String?
   customerInteractionId String?
   file                  File?                @relation(fields: [fileId], references: [id], onDelete: SetNull)

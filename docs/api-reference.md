@@ -1936,7 +1936,7 @@ Returns a call record by id. `customerInteractionId` and `gcsPath` are `null` wh
 
 ### POST /call-records/sync
 
-Synchronously imports Firebase call-recording metadata from the configured bucket's incoming and outgoing recording folders. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder with the same `occurredAt`, and the call record. `occurredAt` is the time in the recording's `recordedAt` label, or the time it was stored if it has no such label; a recording whose label can't be read is skipped. `fromDate` is compared with this time. It is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
+Synchronously imports Firebase call-recording metadata from the configured bucket's incoming and outgoing recording folders. The backend lists object metadata only; it does not download audio. For every newly imported recording, it atomically creates the file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder with the same `occurredAt`, and the call record. `occurredAt` is the time in the recording's `recordedAt` label, or the time it was stored if it has no such label; a recording whose label can't be read is skipped. The label `durationMs` gives the length of the recording; without a usable one the length isn't known. `fromDate` is compared with this time. It is inclusive at midnight in `Asia/Kolkata`, cannot be in the future, and cannot be more than one calendar year ago. The response contains aggregate counts only; per-object failures are logged and counted as skipped.
 
 - Auth: bearer access token required
 - Request body:
@@ -1967,7 +1967,7 @@ Synchronously imports Firebase call-recording metadata from the configured bucke
 
 ### POST /call-records/fetches
 
-Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo into the private file storage, and makes their calls as `POST /call-records/sync` does. It never goes back further than the first day set on the server. It stops after 20 seconds. What isn't done by then, or failed, comes with the next run. Runs can overlap: each call is there once.
+Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo into the private file storage, and makes their calls as `POST /call-records/sync` does. Calls of these days that are in Vedika without the length of their recording get it. It never goes back further than the first day set on the server. It stops after 20 seconds. What isn't done by then, or failed, comes with the next run. Runs can overlap: each call is there once.
 
 - Auth: bearer access token required
 - Request: no body
@@ -1980,6 +1980,7 @@ Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo in
     "alreadyImported": 40,
     "skipped": 2,
     "failed": 0,
+    "isListRead": true,
     "isComplete": true
   }
 }
@@ -1988,6 +1989,7 @@ Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo in
 - `created` counts the new calls in Vedika, and `alreadyImported` those that were there before.
 - `skipped` counts recordings that can't be a call in Vedika, such as calls with foreign numbers.
 - `failed` counts recordings that the next run tries again. They don't end the run.
+- `isListRead` tells whether Plivo's list of recordings was read before the time was up. When it is `false`, all counts are 0 and `isComplete` is `false`.
 - `isComplete` is `false` when the time was up first.
 - Common errors:
   - `401` missing or invalid bearer token
@@ -2737,7 +2739,7 @@ A customer interaction belongs to one event booking at most:
 
 ### GET /customer-interactions
 
-Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none. `callerNumber` and `receiverNumber` are the numbers of the linked call record, or `null` when there is none.
+Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. `recordingDurationMs` is the length of that recording in milliseconds, or `null` when it isn't known. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none. `callerNumber` and `receiverNumber` are the numbers of the linked call record, or `null` when there is none.
 
 - Auth: bearer access token required
 - Query params:
@@ -2764,6 +2766,7 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
       "callerNumber": "9000000001",
       "receiverNumber": "9000000002",
       "gcsPath": null,
+      "recordingDurationMs": null,
       "voiceNoteGcsPath": null,
       "voiceNoteId": null,
       "eventBookingIds": [
@@ -2839,7 +2842,7 @@ Counts the calls that [GET /customer-interactions](#get-customer-interactions) l
 
 ### GET /customer-interactions/{id}
 
-Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present. `voiceNoteGcsPath` is the GCS path of the voice note, or `null` when there is none.
+Returns one customer interaction by id. `gcsPath` is the GCS path of the audio file attached to the linked call record, or `null` when no such file is present. `recordingDurationMs` is the length of that recording in milliseconds, or `null` when it isn't known. `voiceNoteGcsPath` is the GCS path of the voice note, or `null` when there is none.
 
 - Auth: bearer access token required
 - Path params:
@@ -2858,6 +2861,7 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
     "callerNumber": "9000000001",
     "receiverNumber": "9000000002",
     "gcsPath": null,
+    "recordingDurationMs": null,
     "voiceNoteGcsPath": "walk-ins/uuid/operation-id.m4a",
     "voiceNoteId": "uuid",
     "eventBookingIds": [
@@ -2949,6 +2953,7 @@ Creates a customer interaction, with at most one event booking. Omitted `eventBo
     "callerNumber": null,
     "receiverNumber": null,
     "gcsPath": null,
+    "recordingDurationMs": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
@@ -2999,6 +3004,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "callerNumber": "9000000001",
     "receiverNumber": "9000000002",
     "gcsPath": null,
+    "recordingDurationMs": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
@@ -3063,6 +3069,7 @@ Replaces the event bookings associated with an existing interaction. The supplie
     "callerNumber": "9000000001",
     "receiverNumber": "9000000002",
     "gcsPath": null,
+    "recordingDurationMs": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": [
@@ -3145,6 +3152,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
     "callerNumber": "9000000001",
     "receiverNumber": "9000000002",
     "gcsPath": null,
+    "recordingDurationMs": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
     "eventBookingIds": []

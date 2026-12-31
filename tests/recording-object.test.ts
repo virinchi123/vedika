@@ -30,15 +30,25 @@ const getPath = (fields: Partial<SourceRecording>): string => {
 };
 
 describe("the file of a recording", () => {
-  it("is incoming for a call to an own number, and has the recording's id and start time", () => {
+  it("is incoming for a call to an own number, and has the recording's id, start time and length", () => {
     const startedAt = new Date("2026-12-29T14:30:15.250+05:30");
 
-    assert.deepEqual(convert({ startedAt }), {
+    assert.deepEqual(convert({ startedAt, durationMs: 75_250 }), {
       callId: "recording-1",
       path: `call-recordings/incoming/2026/12/29/recording-1__${customer}__${own}.mp3`,
       recordedAt: startedAt,
+      durationMs: 75_250,
     });
   });
+
+  for (const durationMs of [null, 0, 2 ** 31]) {
+    it(`has no length when the provider gives ${durationMs}`, () => {
+      const object = convert({ durationMs });
+
+      assert.ok("path" in object);
+      assert.equal(object.durationMs, null);
+    });
+  }
 
   it("is outgoing for a call from an own number", () => {
     assert.equal(

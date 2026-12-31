@@ -4,7 +4,7 @@ import { pipeline } from "node:stream/promises";
 
 import { ApiError, IdempotencyStrategy, Storage, type File } from "@google-cloud/storage";
 
-import { recordedAtLabel } from "../call-record/call-record-storage.js";
+import { durationMsLabel, recordedAtLabel } from "../call-record/call-record-storage.js";
 import { fileBucketName } from "../config/storage.js";
 
 export interface RecordingStore {
@@ -15,6 +15,7 @@ export interface RecordingStore {
   save(input: {
     path: string;
     recordedAt: Date;
+    durationMs: number | null;
     contentType: string;
     audio: Readable;
     signal: AbortSignal;
@@ -51,6 +52,7 @@ export class GoogleRecordingStore implements RecordingStore {
   async save({
     path,
     recordedAt,
+    durationMs,
     contentType,
     audio,
     signal,
@@ -62,7 +64,10 @@ export class GoogleRecordingStore implements RecordingStore {
       metadata: {
         contentType,
         cacheControl: "private, no-store",
-        metadata: { [recordedAtLabel]: recordedAt.toISOString() },
+        metadata: {
+          [recordedAtLabel]: recordedAt.toISOString(),
+          ...(durationMs === null ? {} : { [durationMsLabel]: String(durationMs) }),
+        },
       },
     });
 

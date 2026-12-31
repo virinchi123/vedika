@@ -1,4 +1,4 @@
-import type { StoredFileStorage, StoredObject } from "../src/stored-file/stored-file.storage.js";
+import type { ObjectVersion, StoredFileStorage, StoredObject } from "../src/stored-file/stored-file.storage.js";
 
 /** The stored files of a test, without a request to Google. */
 export class MemoryStorage implements StoredFileStorage {
@@ -7,6 +7,8 @@ export class MemoryStorage implements StoredFileStorage {
   readonly calls: (keyof StoredFileStorage)[] = [];
   /** Runs just before labels are saved, like a change by someone else. */
   beforeSetLabels: () => void = () => undefined;
+  /** Runs just before a file is deleted. */
+  beforeRemove: () => Promise<void> = async () => undefined;
 
   add(path: string, file: Partial<StoredObject> = {}): void {
     this.files.set(path, {
@@ -83,8 +85,19 @@ export class MemoryStorage implements StoredFileStorage {
     this.change(path, { hasDownloadToken: false });
   }
 
-  async remove(path: string): Promise<void> {
+  async remove(path: string, ifUnchangedSince?: ObjectVersion): Promise<void> {
     this.start("remove");
+    await this.beforeRemove();
+    const file = this.files.get(path);
+
+    if (
+      file !== undefined &&
+      ifUnchangedSince !== undefined &&
+      (file.generation !== ifUnchangedSince.generation || file.metageneration !== ifUnchangedSince.metageneration)
+    ) {
+      throw Object.assign(new Error("The file was changed."), { code: 412 });
+    }
+
     this.files.delete(path);
   }
 }

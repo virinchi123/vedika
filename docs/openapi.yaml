@@ -1559,6 +1559,11 @@ paths:
 
         The same request can be sent again: a path that is already registered for the same event answers 200 with the
         file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
+
+        A document that was removed from this event with `PATCH /event-bookings/{id}` comes back when its path is
+        registered again: it keeps its `id`, takes the new `originalName`, is listed again and can be the proof of a
+        payment. For that the file must be stored, so upload it again first. It gets the label `restoredAt`, and a
+        deletion that still belongs to the removal then leaves it alone.
       security:
         - bearerAuth: []
       requestBody:
@@ -1569,7 +1574,9 @@ paths:
               $ref: '#/components/schemas/FileRequest'
       responses:
         '200':
-          description: The path was already registered for this event. The existing file, unchanged.
+          description: |
+            The path was already registered for this event. The existing file, unchanged, or the removed document that is
+            back.
           content:
             application/json:
               schema:
@@ -1587,7 +1594,18 @@ paths:
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
-          $ref: '#/components/responses/NotFoundResponse'
+          description: The event booking doesn't exist, or the document was removed and its file isn't stored any more
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                eventBookingNotFound:
+                  value:
+                    error: Event booking not found.
+                fileNotStored:
+                  value:
+                    error: This file isn't stored any more. Upload it again.
         '409':
           description: |
             The path belongs to another event, a service package or no event, or is the file of a call recording or a
@@ -1602,6 +1620,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
 
   /stored-files:
     get:
@@ -2359,7 +2379,7 @@ paths:
         has such a status and complete services can't lose them. One without complete services can still be changed.
 
         Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change events can send the times that
-        the event already has.
+        the event already has. A changed start or end must leave the end after the start.
       security:
         - bearerAuth: []
       parameters:
@@ -2439,8 +2459,7 @@ paths:
         Saves all changes of an event at once: either all of them or none. What is left out stays as it is.
 
         The rules for the event status, the event type, the booking start and end, the providers and complete services
-        are those of `PUT /event-bookings/{id}`, and count for the event as this request leaves it. A changed booking
-        start or end must also leave the end after the start.
+        are those of `PUT /event-bookings/{id}`, and count for the event as this request leaves it.
 
         When no followup is open and `nextFollowupDate` is left out, an event whose status has the type `PURSUIT` or
         `CONFIRMED` gets the followup that `GET` suggests.
@@ -2485,8 +2504,8 @@ paths:
         '409':
           description: |
             The event has changed since `baseUpdatedAt` (with the code `EVENT_CHANGED`), one of the refusals of
-            `PUT /event-bookings/{id}`, a service category or package that is disabled or doesn't fit, or a document that
-            was removed before
+            `PUT /event-bookings/{id}`, a service category, package or grade that is disabled, or a document that was
+            removed before
           content:
             application/json:
               schema:
@@ -5012,7 +5031,9 @@ components:
             removePaths:
               type: array
               maxItems: 100
-              description: These documents aren't listed any more, and their files are deleted.
+              description: |
+                These documents aren't listed any more, and their files are deleted, unless they were uploaded or
+                registered again in the meantime.
               items:
                 type: string
 

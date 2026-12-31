@@ -1,12 +1,12 @@
 import { HttpError } from "../auth/http-error.js";
 import { saveEventDocuments, type EventDocumentChanges } from "../file/event-documents.js";
 import { ensureNextFollowup, setNextFollowup } from "../followup/next-followup.js";
-import { deleteStoredFile, getStoredFile } from "../stored-file/stored-file.service.js";
+import { getStoredFile, prepareDeletion } from "../stored-file/stored-file.service.js";
 import { lockEventBookingForSave } from "./event-booking-lock.js";
 import { updateLockedEventBooking, type EventBookingUpdate } from "./event-booking-update.js";
 import { getEventBookingById, type EventBookingDetailResponse } from "./event-booking.service.js";
 import { saveWithServiceProviders } from "./event-service-providers.js";
-import { assertEndAfterStart, assertTimesChangeAllowed } from "./event-time-rules.js";
+import { assertTimesAllowed } from "./event-time-rules.js";
 
 export type EventBookingChanges = EventBookingUpdate & {
   // The event's updatedAt when these changes were begun.
@@ -23,7 +23,10 @@ export const changeEventBooking = async (
   { mayChangeTimes }: { mayChangeTimes: boolean },
 ): Promise<EventBookingDetailResponse> => {
   // Before the transaction, which has a time limit and holds locks.
-  const uploads = await Promise.all(documents.add.map(({ gcsPath }) => getStoredFile(gcsPath)));
+  const [uploads, deletions] = await Promise.all([
+    Promise.all(documents.add.map(({ gcsPath }) => getStoredFile(gcsPath))),
+    Promise.all(documents.removePaths.map(prepareDeletion)),
+  ]);
   const missingDocument = documents.add.find((_document, index) => uploads[index] === null);
 
   const eventBooking = await saveWithServiceProviders(update.serviceProviderIds ?? [], async (tx) => {
@@ -37,8 +40,7 @@ export const changeEventBooking = async (
       throw new HttpError(400, `${missingDocument.originalName} hasn't been uploaded. Add it again.`);
     }
 
-    assertTimesChangeAllowed(current, update.details, mayChangeTimes);
-    assertEndAfterStart(current, update.details);
+    assertTimesAllowed(current, update.details, mayChangeTimes);
     await updateLockedEventBooking(tx, id, current, update);
 
     if (nextFollowupDate === undefined) {
@@ -53,7 +55,7 @@ export const changeEventBooking = async (
   });
 
   // The event is saved, so a failure, which is logged there, doesn't matter: a removed document isn't listed any more.
-  await Promise.allSettled(documents.removePaths.map(deleteStoredFile));
+  await Promise.allSettled(deletions.map((deleteFile) => deleteFile()));
 
   return eventBooking;
 };

@@ -1545,6 +1545,8 @@ Creates a file directly linked to an event booking. This is the only file-create
 
 The same request can be sent again: a path that is already registered for the same event answers `200` with the file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
 
+A document that was removed from this event with [PATCH /event-bookings/{id}](#patch-event-bookingsid) comes back when its path is registered again: it keeps its `id`, takes the new `originalName`, is listed again and can be the proof of a payment. For that the file must be stored, so upload it again first. It gets the label `restoredAt`, and a deletion that still belongs to the removal then leaves it alone.
+
 - Auth: bearer access token required
 - Request body:
 
@@ -1573,13 +1575,15 @@ The same request can be sent again: a path that is already registered for the sa
 }
 ```
 
-- Success `200`: the path was already registered for this event. `file` is the existing one, in the same shape.
+- Success `200`: the path was already registered for this event, or its document was removed and is back. `file` is the existing one, in the same shape.
 - Common errors:
   - `400` invalid or missing `gcsPath`, `extension`, or `eventBookingId`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced event booking not found
+  - `404` with `This file isn't stored any more. Upload it again.` when the document was removed and its file is gone
   - `409` with `A file with that gcsPath already exists.` when the path belongs to another event, a service package or no event, or is the file of a call recording or a voice note
+  - `502` with `File storage could not be reached.`, only for a document that was removed
 
 ## Stored Files
 
@@ -2143,7 +2147,7 @@ Replaces a payment's details. A new amount changes the matching total on its ser
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` payment, service, or file not found, the file belongs to a service package, or the payment was removed
+  - `404` payment, service, or file not found, the file belongs to a service package or was removed, or the payment was removed
   - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
   - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 
@@ -2444,7 +2448,7 @@ An event can change only to an enabled event status whose type is in the `nextTy
 
 The event keeps its `serviceConfiguration`. A change to a status of the type `CONFIRMED` needs complete services, with the providers of this request: at least one service category and a service mode, and for `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider. An event that already has such a status and complete services can't lose them. One without complete services can still be changed.
 
-Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change events can send the times that the event already has.
+Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change events can send the times that the event already has. A changed start or end must leave the end after the start.
 
 - Auth: bearer access token required
 - Path params:
@@ -2498,6 +2502,7 @@ Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change 
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, missing required fields, or missing `serviceProviderIds`
   - `400` with `eventBookingId must not contain control characters.`
+  - `400` with `The booking end must be after the start.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action, or with `Only an Admin can change the booking start and end.`
   - `404` event booking not found, or referenced related records not found
@@ -2557,16 +2562,17 @@ Saves all changes of an event at once: either all of them or none. What is left 
 ```
 
 - `baseUpdatedAt` is the event's `updatedAt` when the changes were begun. When the event has changed since, nothing is saved. Every save changes `updatedAt`, so the same request can't be saved twice.
-- `details` can have any of these fields. `muhurat`, `phoneNumber2`, `phoneNumber3` and `referredBy` are cleared with `null`. The rules for the event status, the event type, the booking start and end, and complete services are those of [PUT /event-bookings/{id}](#put-event-bookingsid), and count for the event as this request leaves it. A changed booking start or end must also leave the end after the start.
+- `details` can have any of these fields. `muhurat`, `phoneNumber2`, `phoneNumber3` and `referredBy` are cleared with `null`. The rules for the event status, the event type, the booking start and end, and complete services are those of [PUT /event-bookings/{id}](#put-event-bookingsid), and count for the event as this request leaves it.
 - `nextFollowupDate` is the day of the next followup, as `YYYY-MM-DD`. Without it, an event whose status has the type `PURSUIT` or `CONFIRMED` gets the followup that `GET` suggests, unless one is open.
 - `serviceProviderIds` replaces all linked providers, with the rules of `PUT /event-bookings/{id}`.
 - `serviceConfiguration` replaces the service mode, which can be `null`, and all categories. A package can only be chosen in the mode `PACKAGE_DRIVEN`. Disabled categories and packages can only be kept.
-- `documents` adds files that were uploaded with `POST /stored-files/uploads`, and removes others. Every path must be under `documents/{id}/`, at most `100` in each list. A removed document isn't listed any more, and its file is deleted. Documents to add must be PDF, JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+- `documents` adds files that were uploaded with `POST /stored-files/uploads`, and removes others. Every path must be under `documents/{id}/`, at most `100` in each list. A removed document isn't listed any more, and its file is deleted, unless it was uploaded or registered again in the meantime. Documents to add must be PDF, JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
 - Success `200`: the event booking, in the same shape as the `GET /event-bookings/{id}` response
 - Common errors:
   - `400` invalid values, dates or payload shape
   - `400` with `The booking end must be after the start.`
   - `400` with `Each service category can be changed only once.` or `Packages can only be chosen in Package Driven mode.`
+  - `400` with `This service package isn't in this service category.`
   - `400` with a message such as `Menu.pdf hasn't been uploaded. Add it again.`
   - `400` with `This file isn't a document of this event.`, `Vendor invoices and voice notes can't be changed here.` or `This file is the proof of a payment, so it can't be changed here.`
   - `401` missing or invalid bearer token
@@ -2575,6 +2581,7 @@ Saves all changes of an event at once: either all of them or none. What is left 
   - `409` with the code `EVENT_CHANGED` and `Someone else has changed this event. Check it and save again.`
   - `409` with the messages of `PUT /event-bookings/{id}` for the status, the event type, the services and providers with payments
   - `409` with a message such as `The service category Lighting is disabled. Choose another.`
+  - `409` with a message such as `The package Gold for Lighting is disabled. Choose another.` or `The grade of the package Gold for Lighting is disabled. Choose another package.`
   - `409` with a message such as `Menu.pdf was removed from this event. Add it again.`, which needs a new upload with another path
   - `502` with `File storage could not be reached.`
 

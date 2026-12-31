@@ -8,6 +8,15 @@ import {
   setStoredFileStorageForTesting,
 } from "../src/stored-file/stored-file.service.js";
 import {
+  assertAnswer,
+  createEventBooking,
+  createFollowup,
+  createStatus,
+  createType,
+  dayAfter,
+  readFollowups,
+} from "./event-test-utils.js";
+import {
   api,
   authenticateAs,
   bookable,
@@ -42,44 +51,16 @@ const send = async (method: "get" | "post" | "put" | "patch" | "delete", url: st
 
 type Response = Awaited<ReturnType<typeof send>>;
 
-const assertAnswer = ({ status, body, text }: Response, expectedStatus: number, expectedBody?: object) => {
-  assert.equal(status, expectedStatus, text);
-
-  if (expectedBody !== undefined) {
-    assert.deepEqual(body, expectedBody);
-  }
-};
-
-// The day in India, this many days after a time.
-const dayAfter = (time: number, days: number): string =>
-  new Date(time + (5.5 + days * 24) * 60 * 60 * 1000).toISOString().slice(0, 10);
-
-const createStatus = async (type: EventStatusType, enabled = true): Promise<string> =>
-  (await prisma.eventStatus.create({ data: { name: `${type} ${crypto.randomUUID()}`, type, enabled } })).id;
-
-const createType = async (enabled = true): Promise<string> =>
-  (await prisma.eventType.create({ data: { name: `Type ${crypto.randomUUID()}`, enabled } })).id;
-
-const createEvent = async (statusType: EventStatusType = "PURSUIT", { vendorIds = [] as string[] } = {}) =>
-  (
-    await prisma.eventBooking.create({
-      data: {
-        createdAt: new Date("2026-04-12T10:00:00.000Z"),
-        mode: "PHONE_IN",
-        eventStatusId: await createStatus(statusType),
-        eventTypeId: await createType(),
-        bookingStart: new Date(start),
-        bookingEnd: new Date(end),
-        muhurat: new Date("2027-04-20T09:30:00.000Z"),
-        customerName: "Priya Sharma",
-        phoneNumber1: "9876543210",
-        phoneNumber2: "9123456780",
-        referredBy: "Cousin",
-        serviceProviders: { connect: vendorIds.map((id) => ({ id })) },
-        services: { create: vendorIds.map((serviceProviderId) => ({ serviceProviderId })) },
-      },
-    })
-  ).id;
+const createEvent = (statusType: EventStatusType = "PURSUIT", options: { vendorIds?: string[] } = {}) =>
+  createEventBooking(statusType, {
+    createdAt: new Date("2026-04-12T10:00:00.000Z"),
+    bookingStart: start,
+    bookingEnd: end,
+    muhurat: "2027-04-20T09:30:00.000Z",
+    phoneNumber2: "9123456780",
+    referredBy: "Cousin",
+    ...options,
+  });
 
 // Lighting has the package Gold and Sound has Basic. The vendors are Lamps and Speakers. Ids are the names in small
 // letters.
@@ -111,9 +92,6 @@ const createCatalogue = async () => {
   });
 };
 
-const createFollowup = async (eventBookingId: string, day: string, completedAt: Date | null = null): Promise<string> =>
-  (await prisma.followup.create({ data: { type: "BOOKING", eventBookingId, dueDate: new Date(day), completedAt } })).id;
-
 // Everything that a Save can change, also in the storage.
 const readAll = async (id: string) => ({
   event: await prisma.eventBooking.findUniqueOrThrow({
@@ -128,12 +106,6 @@ const readAll = async (id: string) => ({
   files: await prisma.file.findMany({ orderBy: { gcsPath: "asc" } }),
   stored: [...storage.files.keys()].sort(),
 });
-
-const readFollowups = async (id: string) =>
-  (await readAll(id)).event.followups.map(
-    ({ number, dueDate, completedAt }) =>
-      `${number} ${dueDate.toISOString().slice(0, 10)}${completedAt === null ? "" : " done"}`,
-  );
 
 const loadedAt = async (id: string): Promise<string> => (await readAll(id)).event.updatedAt.toISOString();
 
@@ -178,6 +150,19 @@ const addPaymentWithProof = async (eventId: string, gcsPath: string, removedAt: 
       removedAt,
     },
   });
+};
+
+// An event with the vendor Lamps, a stored file, and the request that registers it as older apps do.
+const prepareRegistered = async (name?: string, folder?: string) => {
+  await createCatalogue();
+  const id = await createEvent("PURSUIT", { vendorIds: ["lamps"] });
+  const gcsPath = documentPath(id, name, folder);
+  storage.add(gcsPath);
+  const token = await authenticateAs("MANAGER");
+  const register = (originalName: string) =>
+    send("post", "/files", token, { gcsPath, extension: gcsPath.split(".").at(-1), originalName, eventBookingId: id });
+
+  return { id, gcsPath, register };
 };
 
 const lightingWithGold = {
@@ -517,19 +502,27 @@ describe("the booking start and end", () => {
         assert.equal((await readAll(id)).event.bookingStart.toISOString(), "2027-04-19T10:00:00.000Z");
       });
     }
+
+    it(`must be in order with ${method} only when one of them changes`, async () => {
+      const token = await authenticateAs("ADMIN");
+      const id = await createEvent();
+      await prisma.eventBooking.update({ where: { id }, data: { bookingEnd: new Date(start) } });
+
+      assertAnswer(await request(token, id, { bookingStart: start, bookingEnd: start }), 200);
+      const before = await readAll(id);
+
+      // Compared with the stored start or end when only one is sent.
+      for (const times of [{ bookingEnd: "2027-04-20T09:00:00.000Z" }, { bookingStart: end }]) {
+        assertAnswer(await request(token, id, times), 400, endBeforeStart);
+        assert.deepEqual(await readAll(id), before);
+      }
+
+      // Who may change them comes first.
+      assertAnswer(await request(await authenticateAs("MANAGER"), id, { bookingStart: end }), 403, onlyAdmin);
+      assertAnswer(await request(token, id, { bookingEnd: end }), 200);
+    });
   }
 
-  it("must be in order only when one of them changes", async () => {
-    const token = await authenticateAs("ADMIN");
-    const id = await createEvent();
-    await prisma.eventBooking.update({ where: { id }, data: { bookingEnd: new Date(start) } });
-
-    assertAnswer(await patch(token, id, { details: { bookingStart: start, bookingEnd: start, muhurat: null } }), 200);
-    // Compared with the stored start or end when only one is sent.
-    assertAnswer(await patch(token, id, { details: { bookingEnd: "2027-04-20T09:00:00.000Z" } }), 400, endBeforeStart);
-    assertAnswer(await patch(token, id, { details: { bookingStart: end } }), 400, endBeforeStart);
-    assertAnswer(await patch(token, id, { details: { bookingEnd: end } }), 200);
-  });
 });
 
 describe("the services of an event", () => {
@@ -600,7 +593,7 @@ describe("the next follow-up", () => {
   it("gets the date that was chosen, stored or not, and counts from the done ones", async () => {
     const token = await authenticateAs("MANAGER");
     const id = await createEvent();
-    await createFollowup(id, "2030-01-02", new Date());
+    await createFollowup(id, "2030-01-02", { completedAt: new Date() });
 
     for (const nextFollowupDate of ["2030-01-12", "2030-01-10"]) {
       assertAnswer(await patch(token, id, { nextFollowupDate }), 200);
@@ -669,6 +662,76 @@ describe("the documents of an event", () => {
       error: "Menu.pdf was removed from this event. Add it again.",
     });
     assert.deepEqual(await listDocuments(id), []);
+  });
+
+  it("come back when they are uploaded and registered again, and can then be the proof of a payment", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered("proof.jpg", "payment-proofs");
+    const { body: first } = await register("Receipt.jpg");
+    assertAnswer(await patch(token, id, { documents: { removePaths: [gcsPath] } }), 200);
+    storage.add(gcsPath);
+    // Someone else opens the file at the same moment.
+    storage.beforeSetLabels = () => {
+      storage.beforeSetLabels = () => undefined;
+      storage.change(gcsPath, {});
+    };
+
+    const again = await register("Receipt 2.jpg");
+
+    assertAnswer(again, 200, {
+      file: { ...first.file, originalName: "Receipt 2.jpg", updatedAt: again.body.file.updatedAt },
+    });
+    assert.deepEqual(await listDocuments(id), [gcsPath]);
+    const { id: serviceId } = await prisma.service.findFirstOrThrow();
+    assertAnswer(
+      await send("post", "/payments", token, {
+        mode: "UPI",
+        amount: "100",
+        date: "2026-04-12",
+        kind: "CUSTOMER",
+        requestId: crypto.randomUUID(),
+        serviceId,
+        paymentProofFileId: first.file.id,
+      }),
+      201,
+    );
+  });
+
+  for (const [change, storeAgain] of [
+    ["uploaded and registered", (gcsPath: string) => storage.add(gcsPath, { generation: "2" })],
+    ["registered", () => undefined],
+  ] as const) {
+    it(`stay when they are ${change} again before the old file is deleted`, async (context) => {
+      context.mock.method(console, "error", () => undefined);
+      const token = await authenticateAs("MANAGER");
+      const { id, gcsPath, register } = await prepareRegistered();
+      await register("Menu.pdf");
+      let again: Response | undefined;
+      storage.beforeRemove = async () => {
+        storeAgain(gcsPath);
+        again = await register("Menu.pdf");
+      };
+
+      assertAnswer(await patch(token, id, { documents: { removePaths: [gcsPath] } }), 200);
+
+      assertAnswer(again!, 200);
+      assert.deepEqual(await listDocuments(id), [gcsPath]);
+    });
+  }
+
+  it("stay away when they are registered again without their file", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered();
+    await register("Menu.pdf");
+    assertAnswer(await patch(token, id, { documents: { removePaths: [gcsPath] } }), 200);
+    const before = await readAll(id);
+
+    assertAnswer(await register("Menu.pdf"), 404, { error: "This file isn't stored any more. Upload it again." });
+    assert.deepEqual(await readAll(id), before);
+
+    storage.add(gcsPath);
+    assertAnswer(await register("Menu.pdf"), 200);
+    assert.deepEqual(await listDocuments(id), [gcsPath]);
   });
 
   it("include a proof, which can go once no payment uses it", async () => {

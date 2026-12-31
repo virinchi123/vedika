@@ -220,13 +220,16 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     };
   };
 
-  const updateObject = (object: FakeStorageObject, url: URL, body: string): void => {
-    const expected = url.searchParams.get("ifMetagenerationMatch");
+  const assertUnchanged = ({ generation, metageneration }: FakeStorageObject, url: URL): void => {
+    const expectedGeneration = url.searchParams.get("ifGenerationMatch") ?? generation;
+    const expectedMetageneration = url.searchParams.get("ifMetagenerationMatch") ?? metageneration;
 
-    if (expected !== null && expected !== object.metageneration) {
+    if (expectedGeneration !== generation || expectedMetageneration !== metageneration) {
       throw new RequestError(412, "The object was changed.");
     }
+  };
 
+  const updateObject = (object: FakeStorageObject, url: URL, body: string): void => {
     const { metadata = {} } = JSON.parse(body) as { metadata?: Record<string, string | null> };
 
     for (const [name, value] of Object.entries(metadata)) {
@@ -294,6 +297,8 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     }
 
     const object = requireObject(bucket, name ?? "");
+
+    assertUnchanged(object, url);
 
     if (method === "DELETE") {
       buckets.get(bucket)?.delete(name ?? "");

@@ -5,6 +5,14 @@ import { setNextFollowup } from "../src/followup/next-followup.js";
 import type { EventStatusType } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
+  assertAnswer,
+  createEventBooking,
+  createFollowup,
+  createStatus,
+  dayAfter,
+  readFollowups,
+} from "./event-test-utils.js";
+import {
   api,
   authenticateAs,
   bookable,
@@ -18,65 +26,13 @@ const lockEvent = 'SELECT "eventStatusId", "eventTypeId" FROM "EventBooking"';
 const alreadyDone = { error: "Someone else has already followed up on this event." };
 const dayInMs = 24 * 60 * 60 * 1000;
 
-// The day in India, this many days after a time.
-const dayAfter = (time: Date | number, days: number): string =>
-  new Date(Number(time) + 5.5 * 60 * 60 * 1000 + days * dayInMs).toISOString().slice(0, 10);
-
 const send = async (method: "get" | "post" | "patch" | "delete", url: string, accessToken: string, body?: object) =>
   api[method](url).set("Authorization", `Bearer ${accessToken}`).send(body);
 
 type Response = Awaited<ReturnType<typeof send>>;
 
-const assertAnswer = ({ status, body, text }: Response, expectedStatus: number, expectedBody?: object) => {
-  assert.equal(status, expectedStatus, text);
-
-  if (expectedBody !== undefined) {
-    assert.deepEqual(body, expectedBody);
-  }
-};
-
-const createStatus = async (type: EventStatusType, enabled = true): Promise<string> =>
-  (await prisma.eventStatus.create({ data: { name: `${type} ${crypto.randomUUID()}`, type, enabled } })).id;
-
-const createEvent = async (statusType: EventStatusType = "PURSUIT", createdAt = new Date()): Promise<string> => {
-  const eventType = await prisma.eventType.create({ data: { name: `Type ${crypto.randomUUID()}` } });
-  const { id } = await prisma.eventBooking.create({
-    data: {
-      createdAt,
-      updatedAt: createdAt,
-      mode: "PHONE_IN",
-      eventStatusId: await createStatus(statusType),
-      eventTypeId: eventType.id,
-      bookingStart: new Date("2027-04-20T10:00:00.000Z"),
-      bookingEnd: new Date("2027-04-20T12:00:00.000Z"),
-      customerName: "Priya Sharma",
-      phoneNumber1: "9876543210",
-    },
-  });
-
-  return id;
-};
-
-const createFollowup = async (
-  eventBookingId: string,
-  day: string,
-  {
-    number = null,
-    completedAt = null,
-    createdAt = new Date(),
-  }: { number?: number | null; completedAt?: Date | null; createdAt?: Date } = {},
-): Promise<string> =>
-  (
-    await prisma.followup.create({
-      data: { type: "BOOKING", eventBookingId, dueDate: new Date(day), number, completedAt, createdAt },
-    })
-  ).id;
-
-const readFollowups = async (eventBookingId: string) =>
-  (await prisma.followup.findMany({ where: { eventBookingId }, orderBy: [{ dueDate: "asc" }, { id: "asc" }] })).map(
-    ({ number, dueDate, completedAt }) =>
-      `${number} ${dueDate.toISOString().replace("T00:00:00.000Z", "")}${completedAt === null ? "" : " done"}`,
-  );
+const createEvent = (statusType: EventStatusType = "PURSUIT", createdAt = new Date()) =>
+  createEventBooking(statusType, { createdAt });
 
 const readEvent = (id: string) => prisma.eventBooking.findUniqueOrThrow({ where: { id }, include: { followups: true } });
 
@@ -301,7 +257,7 @@ describe("marking a follow-up done", () => {
         { error: "Choose at least one service category before booking this event.", code: "SERVICES_INCOMPLETE" },
       ],
       [await createStatus("CLOSED"), 409, { error: "An event can't move from Pursuit to Closed." }],
-      [await createStatus("CLOSED_LOST", false), 409, { error: "This event status is disabled. Choose another." }],
+      [await createStatus("CLOSED_LOST", { enabled: false }), 409, { error: "This event status is disabled. Choose another." }],
       ["unknown", 404, { error: "Event status not found." }],
     ] as const) {
       assertAnswer(await markDone(accessToken, id, eventStatusId), status, body);

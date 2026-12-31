@@ -286,6 +286,22 @@ describe("Google stored file storage", () => {
       await storage.remove(gcsPath);
     });
 
+    it("keeps a file that was replaced or got other labels since", async () => {
+      google.addObject(fileBucketName, gcsPath);
+      const replaced = await storage.find(gcsPath);
+      google.addObject(fileBucketName, gcsPath);
+      const relabelled = await storage.find(gcsPath);
+      await storage.setLabels(gcsPath, { state: "draft" }, relabelled!.metageneration);
+
+      for (const version of [replaced!, relabelled!]) {
+        await assert.rejects(storage.remove(gcsPath, version), { code: 412 });
+      }
+
+      await storage.remove(gcsPath, (await storage.find(gcsPath))!);
+      assert.equal(google.getObject(fileBucketName, gcsPath), undefined);
+      await storage.remove(gcsPath, relabelled!);
+    });
+
     it("fails when Google refuses", async () => {
       google.addObject(fileBucketName, gcsPath);
       google.failNextApiRequest(403);

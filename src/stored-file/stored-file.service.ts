@@ -208,3 +208,37 @@ export const bindVoiceNote = async ({ gcsPath, ...binding }: VoiceNoteBindingInp
 /** Also succeeds if the file is already gone. */
 export const deleteStoredFile = (gcsPath: string): Promise<void> =>
   callStorage("remove", () => storage.remove(gcsPath));
+
+/**
+ * Gives a function that deletes the file as it is now. However late it runs, it leaves a file that was uploaded again
+ * or kept with `keepStoredFile` in the meantime.
+ */
+export const prepareDeletion = async (gcsPath: string): Promise<() => Promise<void>> => {
+  const file = await callStorage("find", () => storage.find(gcsPath));
+
+  return async () => {
+    if (file !== null) {
+      await callStorage("remove", () => storage.remove(gcsPath, file));
+    }
+  };
+};
+
+/** Saves the file from every deletion that was prepared before. False if the file isn't there, or keeps changing. */
+export const keepStoredFile = async (gcsPath: string): Promise<boolean> => {
+  for (let repeatedReads = 0; repeatedReads <= maxRepeatedReads; repeatedReads += 1) {
+    const file = await callStorage("find", () => storage.find(gcsPath));
+
+    if (file === null) {
+      return false;
+    }
+
+    // Any new label would do: it makes this another version of the file.
+    const labels = { restoredAt: new Date().toISOString() };
+
+    if ((await callStorage("setLabels", () => storage.setLabels(gcsPath, labels, file.metageneration))) === "saved") {
+      return true;
+    }
+  }
+
+  return false;
+};

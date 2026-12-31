@@ -631,6 +631,21 @@ The release that introduces payment kinds needs this order:
 7. Once the corrections are applied, tell staff that they can change and remove
    older payments again.
 
+## Edit Event
+
+The release that introduces `PATCH /event-bookings/{id}` changes three things for
+phones that still have an older version of the app:
+
+- "Followed Up" on the Follow-ups page can't book an Ala-Carte event, even when its
+  services are complete, because it sends no vendors. Book it in the new app, or on
+  the older app's Edit Details page.
+- After an Admin has changed the booking start or end, a Manager who opened the
+  event before that can't save it: "Only an Admin can change the booking start and
+  end." Open the page again and repeat the change.
+- Every new event gets a follow-up for the next day. Older versions can't mark it as
+  done, and changing the status leaves it in the list, also for a lost or cancelled
+  event. Clear its date.
+
 ## Promote and verify
 
 If this release introduces roles, first finish steps 1 to 3 under
@@ -957,6 +972,14 @@ event, or a list that contains it. If a rollback can't be avoided, nobody create
 event from an outgoing call until the new version is back, and before traffic moves,
 the mode of the `PHONE_OUT` events is set to `PHONE_IN` with a reviewed statement.
 The added enum value can stay.
+
+**Don't roll back past the release that introduced `Followup.completedAt` once a
+follow-up has been marked as done. Repair forward instead.** The previous version
+takes every done follow-up for an open one, and deleting it there removes it for
+good. If a rollback can't be avoided, nobody changes or deletes a follow-up date
+until the new version is back. Until then, done follow-ups show up again, and so do
+documents that were uploaded but never saved, and removed documents whose file
+couldn't be deleted.
 
 Traffic rollback is immediate and does not rebuild:
 

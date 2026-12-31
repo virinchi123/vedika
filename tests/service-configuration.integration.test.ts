@@ -7,6 +7,7 @@ import {
 } from "../src/event-booking/service-configuration.js";
 import type { EventStatusType } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
+import { createEventBooking, createStatus } from "./event-test-utils.js";
 import {
   api,
   authenticateAs,
@@ -76,27 +77,11 @@ const createCatalogue = async () => {
   });
 };
 
-const createStatus = async (type: EventStatusType, name = `${type} ${crypto.randomUUID()}`): Promise<string> =>
-  (await prisma.eventStatus.create({ data: { name, type } })).id;
-
 const createEvent = async (
   statusType: EventStatusType,
-  { configuration = none, vendorIds = [] }: { configuration?: ServiceConfigurationInput; vendorIds?: string[] } = {},
+  { configuration = none, vendorIds }: { configuration?: ServiceConfigurationInput; vendorIds?: string[] } = {},
 ): Promise<string> => {
-  const eventType = await prisma.eventType.create({ data: { name: `Type ${crypto.randomUUID()}` } });
-  const { id } = await prisma.eventBooking.create({
-    data: {
-      mode: "PHONE_IN",
-      eventStatusId: await createStatus(statusType),
-      eventTypeId: eventType.id,
-      bookingStart: new Date("2027-04-20T10:00:00.000Z"),
-      bookingEnd: new Date("2027-04-20T12:00:00.000Z"),
-      customerName: "Priya Sharma",
-      phoneNumber1: "9876543210",
-      serviceProviders: { connect: vendorIds.map((vendorId) => ({ id: vendorId })) },
-      services: { create: vendorIds.map((serviceProviderId) => ({ serviceProviderId })) },
-    },
-  });
+  const id = await createEventBooking(statusType, { vendorIds });
   await configure(id, configuration);
 
   return id;
@@ -407,7 +392,7 @@ describe("booking an event", () => {
       it(`needs complete services when it moves from ${from} by ${title}`, async () => {
         const accessToken = await setUp();
         // One that a user added, not the default Booked.
-        const confirmedId = await createStatus("CONFIRMED", "Advance paid");
+        const confirmedId = await createStatus("CONFIRMED", { name: "Advance paid" });
 
         for (const [configuration, vendorIds, error] of [
           [none, ["lamps"], noCategory],

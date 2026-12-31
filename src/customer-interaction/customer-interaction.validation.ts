@@ -295,10 +295,6 @@ export const parseListCustomerInteractionsInput = (
   };
 };
 
-export const parseEventBookingId = (value: unknown): string => {
-  return parseId(value, "eventBookingId");
-};
-
 export const parseCustomerInteractionId = (value: unknown): string => {
   return parseId(value, "customerInteractionId");
 };

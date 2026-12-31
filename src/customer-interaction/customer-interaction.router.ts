@@ -1,5 +1,6 @@
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
+import { parseEventBookingId } from "../event-booking/event-booking.validation.js";
 import {
   replaceCustomerInteractionEventBookings,
   createCustomerInteraction,
@@ -14,7 +15,6 @@ import {
   parseReplaceCustomerInteractionEventBookingsInput,
   parseCreateCustomerInteractionInput,
   parseCustomerInteractionId,
-  parseEventBookingId,
   parseIgnoreCustomerInteractionInput,
   parseListCustomerInteractionsInput,
   parseUpdateCustomerInteractionInput,

@@ -24,7 +24,7 @@ import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } 
 import { updateLockedEventBooking } from "./event-booking-update.js";
 import { assertServiceProvidersExist, saveWithServiceProviders, syncServices } from "./event-service-providers.js";
 import { assertStatusForNewEvent } from "./event-status-rules.js";
-import { assertTimesChangeAllowed } from "./event-time-rules.js";
+import { assertTimesAllowed } from "./event-time-rules.js";
 import { assertTypeForNewEvent } from "./event-type-rules.js";
 import {
   serializeServiceConfiguration,
@@ -290,7 +290,7 @@ export const updateEventBooking = (
 ): Promise<EventBookingResponse> =>
   saveWithServiceProviders(serviceProviderIds, async (tx) => {
     const current = await lockEventBookingForSave(tx, id);
-    assertTimesChangeAllowed(current, details, mayChangeTimes);
+    assertTimesAllowed(current, details, mayChangeTimes);
     await updateLockedEventBooking(tx, id, current, { details, serviceProviderIds });
 
     return readEventBooking(tx, id);

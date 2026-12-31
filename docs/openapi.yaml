@@ -1838,7 +1838,11 @@ paths:
       tags: [Stored Files]
       operationId: deleteStoredFile
       summary: Delete a stored file
-      description: Deletes one file. Call recordings can't be deleted.
+      description: |
+        Deletes one file. Call recordings can't be deleted. With `onlyIfUnsaved`, a file whose path has a file record
+        is kept. A path that was deleted that way counts as removed, so a later request can't save it: upload the file
+        again with another path. When the storage fails, the path can already count as removed. The same request then
+        answers 204 and leaves the file, which isn't listed.
       security:
         - bearerAuth: []
       requestBody:
@@ -1846,10 +1850,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/StoredFilePathRequest'
+              $ref: '#/components/schemas/StoredFileDeletionRequest'
       responses:
         '204':
-          description: The file is deleted, or was already gone
+          description: The file is deleted, was already gone, or was kept because of `onlyIfUnsaved`
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -4437,6 +4441,18 @@ components:
           description: |
             Starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. At most
             1,024 bytes, no control characters, and no part that is empty, `.` or `..`.
+
+    StoredFileDeletionRequest:
+      allOf:
+        - $ref: '#/components/schemas/StoredFilePathRequest'
+        - type: object
+          properties:
+            onlyIfUnsaved:
+              type: boolean
+              default: false
+              description: |
+                For cleaning up uploads that were never saved: deletes the file only when its path has no file record.
+                The record of a document that was removed from its event counts too.
 
     StoredFileLinkEnvelope:
       type: object

@@ -760,6 +760,81 @@ describe("POST /stored-files/deletions", () => {
     assert.deepEqual([...storage.files.keys()], [recording]);
     assert.deepEqual(storage.calls, []);
   });
+
+  it("deletes a file with a record, in one storage request, unless it is asked to spare it", async () => {
+    await prisma.file.create({ data: { gcsPath, extension: "pdf" } });
+
+    for (const field of [{}, { onlyIfUnsaved: false }]) {
+      storage.add(gcsPath);
+      storage.calls.length = 0;
+
+      assert.equal((await remove({ gcsPath, ...field })).status, 204);
+      assert.equal(storage.files.size, 0);
+      assert.deepEqual(storage.calls, ["remove"]);
+    }
+  });
+
+  it("refuses onlyIfUnsaved when it isn't true or false", async () => {
+    storage.add(gcsPath);
+
+    for (const onlyIfUnsaved of ["true", 1, null, {}]) {
+      const response = await remove({ gcsPath, onlyIfUnsaved });
+
+      assert.equal(response.status, 400, response.text);
+      assert.deepEqual(response.body, { error: "onlyIfUnsaved must be a boolean." });
+    }
+
+    assert.deepEqual(storage.calls, []);
+  });
+
+  describe("with onlyIfUnsaved", () => {
+    const packagePath = "documents/service-packages/menu.pdf";
+
+    for (const path of [gcsPath, voiceNotePath, packagePath]) {
+      it(`deletes ${path} when nothing has it, also when it is already gone`, async () => {
+        storage.add(path);
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const response = await remove({ gcsPath: path, onlyIfUnsaved: true });
+
+          assert.equal(response.status, 204, response.text);
+          assert.equal(response.text, "");
+          assert.equal(storage.files.size, 0);
+        }
+      });
+    }
+
+    it("records nothing for a file that was never there", async () => {
+      assert.equal((await remove({ gcsPath, onlyIfUnsaved: true })).status, 204);
+      assert.equal(await prisma.file.count(), 0);
+    });
+
+    // Recordings, voice notes, package files and payment proofs are all kept through such a record.
+    for (const [name, removedAt] of [
+      ["a record", null],
+      ["the record of a removed document", new Date("2026-12-30T10:00:00.000Z")],
+    ] as const) {
+      it(`keeps a file with ${name}`, async () => {
+        storage.add(gcsPath);
+        const row = await prisma.file.create({ data: { gcsPath, extension: "pdf", removedAt } });
+
+        assert.equal((await remove({ gcsPath, onlyIfUnsaved: true })).status, 204);
+        assert.deepEqual([...storage.files.keys()], [gcsPath]);
+        assert.deepEqual(await prisma.file.findMany(), [row]);
+      });
+    }
+
+    it("answers 502 when the storage fails", async (context) => {
+      context.mock.method(console, "error", () => undefined);
+      storage.add(gcsPath);
+      storage.failures.set("remove", new Error("no"));
+
+      const response = await remove({ gcsPath, onlyIfUnsaved: true });
+
+      assert.equal(response.status, 502);
+      assert.deepEqual(response.body, { error: storageMessage });
+    });
+  });
 });
 
 it("refuses a path outside the areas and a body without one", async () => {

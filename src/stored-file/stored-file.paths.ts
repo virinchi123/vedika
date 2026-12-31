@@ -1,3 +1,5 @@
+import { extname } from "node:path/posix";
+
 import { HttpError } from "../auth/http-error.js";
 import { parsePackageFilePath } from "../service-package/package-files.js";
 
@@ -8,10 +10,17 @@ const id = "[A-Za-z0-9_-]{1,128}";
 const documentFolder = "(?:pdfs|images|files|service-invoices|payment-proofs|voice-notes)";
 const eventFilePattern = new RegExp(`^(?:documents/(${id})/${documentFolder}|walk-ins/(${id}))/${id}\\.([a-z0-9]{1,15})$`);
 const newDocumentExtensions = ["pdf", "jpg", "jpeg", "png", "webp", "heic", "heif", "doc", "docx", "xls", "xlsx"];
+const eventFolderPattern = new RegExp(`^(?:documents|walk-ins)/(${id})/`);
 const eventBookingIdPattern = new RegExp(`^${id}$`);
 
 export const isEventBookingId = (value: unknown): value is string =>
   typeof value === "string" && eventBookingIdPattern.test(value);
+
+/** Null for a path outside the folders of events. The folder may also be another one, such as that of the packages. */
+export const readEventFolder = (gcsPath: string): string | null => eventFolderPattern.exec(gcsPath)?.[1] ?? null;
+
+/** Also for older files, whose names follow no rule. Empty when there is none. */
+export const readExtension = (gcsPath: string): string => extname(gcsPath).slice(1).toLowerCase();
 
 export const parseReadablePath = (value: unknown): string => {
   if (

@@ -784,4 +784,69 @@ describe("the documents of an event", () => {
     });
     assert.deepEqual(await listDocuments(id), [gcsPath]);
   });
+
+  const deleteUnsaved = (token: string, gcsPath: string) =>
+    send("post", "/stored-files/deletions", token, { gcsPath, onlyIfUnsaved: true });
+
+  it("aren't saved when the clean-up of unsaved uploads deletes the file at the same moment", async () => {
+    const token = await authenticateAs("MANAGER");
+    const id = await createEvent();
+    const gcsPath = documentPath(id);
+    storage.add(gcsPath, { labels: { state: "draft" } });
+    let pending: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "EventBooking" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      // It has seen the file by the time it waits for the event.
+      pending = patch(token, id, { documents: { add: [{ gcsPath, originalName: "Menu.pdf" }] } });
+      await waitForBlockedStatement('SELECT "eventStatusId"');
+      assertAnswer(await deleteUnsaved(token, gcsPath), 204);
+    });
+
+    assertAnswer(await pending!, 409, {
+      error: "Menu.pdf was removed from this event. Add it again.",
+      code: "DOCUMENT_REMOVED",
+    });
+    assert.equal(storage.files.size, 0);
+    assert.equal(await prisma.file.count({ where: { removedAt: null } }), 0);
+  });
+
+  it("keep a file that the clean-up of unsaved uploads meets while it is being saved", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath: otherPath, register } = await prepareRegistered("old.pdf");
+    await register("Old.pdf");
+    const gcsPath = documentPath(id);
+    storage.add(gcsPath, { labels: { state: "draft" } });
+    let saving: Promise<Response> | undefined;
+    let deleting: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "File" WHERE "gcsPath" = ${otherPath} FOR UPDATE`;
+      saving = patch(token, id, {
+        documents: { add: [{ gcsPath, originalName: "Menu.pdf" }], removePaths: [otherPath] },
+      });
+      // The new document has its row by then, but nobody else can see it yet.
+      await waitForBlockedStatement('SELECT "id" FROM "File"');
+      deleting = deleteUnsaved(token, gcsPath);
+      await waitForBlockedStatement("INSERT");
+    });
+
+    assertAnswer(await saving!, 200);
+    assertAnswer(await deleting!, 204);
+    assert.deepEqual(await listDocuments(id), [gcsPath]);
+  });
+
+  it("keep a file that an older app registers just before the clean-up of unsaved uploads deletes it", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered();
+    let registered: Response | undefined;
+    storage.beforeRemove = async () => {
+      registered = await register("Menu.pdf");
+    };
+
+    assertAnswer(await deleteUnsaved(token, gcsPath), 204);
+
+    assertAnswer(registered!, 200);
+    assert.deepEqual(await listDocuments(id), [gcsPath]);
+  });
 });

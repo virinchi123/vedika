@@ -2,13 +2,19 @@ import { HttpError } from "../auth/http-error.js";
 import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
 import { draftState } from "./stored-file.labels.js";
+import { readEventFolder, readExtension } from "./stored-file.paths.js";
 import {
   GoogleStoredFileStorage,
   type StoredFile,
   type StoredFileStorage,
   type StoredObject,
 } from "./stored-file.storage.js";
-import type { StoredFileListInput, StoredFileUploadInput, VoiceNoteBindingInput } from "./stored-file.validation.js";
+import type {
+  StoredFileDeletionInput,
+  StoredFileListInput,
+  StoredFileUploadInput,
+  VoiceNoteBindingInput,
+} from "./stored-file.validation.js";
 import { decideBinding, isBound } from "./voice-note-binding.js";
 
 export type StoredFileLink = { url: string; expiresAt: string };
@@ -205,9 +211,47 @@ export const bindVoiceNote = async ({ gcsPath, ...binding }: VoiceNoteBindingInp
   throw boundElsewhere();
 };
 
-/** Also succeeds if the file is already gone. */
-export const deleteStoredFile = (gcsPath: string): Promise<void> =>
-  callStorage("remove", () => storage.remove(gcsPath));
+/**
+ * Records a path that has no record yet as removed, so that nothing can be saved with it afterwards. False if it has
+ * one. Waits for a request that is saving the path at the moment.
+ */
+const recordAsRemoved = async (gcsPath: string): Promise<boolean> => {
+  const folder = readEventFolder(gcsPath);
+  const eventBooking =
+    folder === null ? null : await prisma.eventBooking.findUnique({ where: { id: folder }, select: { id: true } });
+  const { count } = await prisma.file.createMany({
+    data: [
+      { gcsPath, extension: readExtension(gcsPath), eventBookingId: eventBooking?.id ?? null, removedAt: new Date() },
+    ],
+    skipDuplicates: true,
+  });
+
+  return count === 1;
+};
+
+const deleteUnsavedFile = async (gcsPath: string): Promise<void> => {
+  // Read before the record is made: whoever takes the path back after that changes the file's version.
+  const file = await callStorage("find", () => storage.find(gcsPath));
+
+  if (file === null || !(await recordAsRemoved(gcsPath))) {
+    return;
+  }
+
+  await callStorage("remove", async () => {
+    try {
+      await storage.remove(gcsPath, file);
+    } catch (error) {
+      // Registered or uploaded again in the meantime, so it stays.
+      if (getErrorCode(error) !== 412) {
+        throw error;
+      }
+    }
+  });
+};
+
+/** Also succeeds if the file is already gone, or stays because `onlyIfUnsaved` is set and the path has a record. */
+export const deleteStoredFile = ({ gcsPath, onlyIfUnsaved }: StoredFileDeletionInput): Promise<void> =>
+  onlyIfUnsaved ? deleteUnsavedFile(gcsPath) : callStorage("remove", () => storage.remove(gcsPath));
 
 /**
  * Gives a function that deletes the file as it is now. However late it runs, it leaves a file that was uploaded again

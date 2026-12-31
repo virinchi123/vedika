@@ -1,5 +1,5 @@
 import { HttpError } from "../auth/http-error.js";
-import { ensureObject, parseId } from "../lib/crud-validation.js";
+import { ensureBoolean, ensureObject, parseId } from "../lib/crud-validation.js";
 import { parsePackageFileSize, parseSizeInBytes } from "../service-package/package-files.js";
 import { draftState, packLabels } from "./stored-file.labels.js";
 import { isEventBookingId, parseDeletablePath, parseReadablePath, parseUploadPath } from "./stored-file.paths.js";
@@ -16,6 +16,8 @@ export type StoredFileUploadInput = {
   sizeInBytes: number;
   labels: Record<string, string>;
 };
+
+export type StoredFileDeletionInput = { gcsPath: string; onlyIfUnsaved: boolean };
 
 export type VoiceNoteBindingInput = VoiceNoteBinding & { gcsPath: string };
 
@@ -51,7 +53,14 @@ export const parseStoredFileListInput = (value: unknown): StoredFileListInput =>
 
 export const parseReadInput = (value: unknown): string => parseReadablePath(ensureObject(value, "body").gcsPath);
 
-export const parseDeleteInput = (value: unknown): string => parseDeletablePath(ensureObject(value, "body").gcsPath);
+export const parseDeleteInput = (value: unknown): StoredFileDeletionInput => {
+  const { gcsPath, onlyIfUnsaved } = ensureObject(value, "body");
+
+  return {
+    gcsPath: parseDeletablePath(gcsPath),
+    onlyIfUnsaved: onlyIfUnsaved === undefined ? false : ensureBoolean(onlyIfUnsaved, "onlyIfUnsaved"),
+  };
+};
 
 const parseFileSize = (value: unknown): number => {
   const sizeInBytes = parseSizeInBytes(value);

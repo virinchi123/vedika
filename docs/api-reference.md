@@ -1801,13 +1801,18 @@ Deletes one file.
 
 ```json
 {
-  "gcsPath": "documents/uuid/pdfs/menu.pdf"
+  "gcsPath": "documents/uuid/pdfs/menu.pdf",
+  "onlyIfUnsaved": true
 }
 ```
 
-- Success `204`: no response body, also when the file was already gone
+- `onlyIfUnsaved` is optional and is for cleaning up uploads that were never saved. With `true` the file is deleted only when its path has no file record. A path gets one when it is registered with `POST /files` or saved with an event, an interaction or a service package, and a document that was removed from its event keeps it. Older documents can be listed without a record, so send the field only for uploads of your own. Without the field, or with `false`, the file is always deleted.
+- A path that was deleted with `onlyIfUnsaved` counts as removed, so a later request can't save it: `PATCH /event-bookings/{id}` answers `409` with the code `DOCUMENT_REMOVED`. Upload the file again with another path.
+- When the storage fails with `onlyIfUnsaved`, the path can already count as removed. The same request then answers `204` and leaves the file, which isn't listed.
+- Success `204`: no response body, also when the file was already gone, or was kept because of `onlyIfUnsaved`
 - Common errors:
   - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
+  - `400` with `onlyIfUnsaved must be a boolean.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `502` with `File storage could not be reached.`

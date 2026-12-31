@@ -1,9 +1,7 @@
-import { extname } from "node:path/posix";
-
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import type { FileGetPayload, FileSelect } from "../generated/prisma/models/File.js";
-import { notADocumentOfEventError } from "../stored-file/stored-file.paths.js";
+import { notADocumentOfEventError, readExtension } from "../stored-file/stored-file.paths.js";
 
 export type EventDocumentChanges = {
   add: { gcsPath: string; extension: string; originalName: string }[];
@@ -41,7 +39,7 @@ export const saveEventDocuments = async (
   }
 
   // Every document in the storage is listed unless its row says that it was removed, so those that go need one too.
-  const removed = removePaths.map((gcsPath) => ({ gcsPath, extension: extname(gcsPath).slice(1).toLowerCase() }));
+  const removed = removePaths.map((gcsPath) => ({ gcsPath, extension: readExtension(gcsPath) }));
   await tx.file.createMany({
     data: [...add, ...removed].map((file) => ({ ...file, eventBookingId })),
     skipDuplicates: true,

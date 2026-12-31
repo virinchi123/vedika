@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `47` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `77` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `49` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -14,7 +14,7 @@ Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. The only one is `SERVICES_INCOMPLETE`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE` or `EVENT_CHANGED`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -24,6 +24,7 @@ Vedika exposes `75` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - On `/service-categories` and `/service-grades`, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin.
   - `GET /stored-files`, `POST /stored-files/details` and `POST /stored-files/links` need Admin, Manager or Viewer. The other `/stored-files` endpoints need Admin or Manager.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
+  - Only an Admin can change the booking start and end of a saved event. See [PUT /event-bookings/{id}](#put-event-bookingsid).
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
 - On every endpoint, a request body that can't be read is rejected before authentication and any other check:
   - `400` with `Request body must be valid JSON.`
@@ -1575,7 +1576,7 @@ A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `do
 
 ### GET /stored-files
 
-Lists the files of an event, sorted by `createdAt` descending and without pagination. An event without files has an empty list.
+Lists the files of an event, sorted by `createdAt` descending and without pagination. An event without files has an empty list. A file whose label `state` is `draft` is listed once its event was saved with it, and a document that was removed from its event isn't listed.
 
 - Auth: bearer access token required
 - Query params:
@@ -1694,7 +1695,7 @@ Creates a link that stores one file for 15 minutes. Send the whole file to `url`
   - `walk-ins/{id}/{key}.{ext}`
   - the path of a service package file, as in `POST /service-packages`
 - `sizeInBytes` is the exact size, from 1 byte to 100 MB. A service package file has at most 10 MB.
-- `labels` can have `eventBookingId`, `originalName`, `documentKind`, `serviceId`, `serviceProviderId`, `interactionType`, `operationId`, `ownerUserId` and `source`. Each is a text of at most 500 characters and is stored exactly as sent. As base64 of their JSON text they have at most 6,000 bytes together. `eventBookingId` must be the event in `gcsPath`, and is left out for a service package file.
+- `labels` can have `eventBookingId`, `originalName`, `documentKind`, `serviceId`, `serviceProviderId`, `interactionType`, `operationId`, `ownerUserId`, `source` and `state`. Each is a text of at most 500 characters and is stored exactly as sent. As base64 of their JSON text they have at most 6,000 bytes together. `eventBookingId` must be the event in `gcsPath`, and is left out for a service package file. `state` can only be `draft`, for a document that is uploaded before its event is saved with it.
 - The extension decides the content type. One that isn't known gets `application/octet-stream`.
 - Success `201`:
 
@@ -1719,7 +1720,7 @@ Creates a link that stores one file for 15 minutes. Send the whole file to `url`
   - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
   - `400` with `sizeInBytes must be a non-negative integer.`, `The file is empty.` or `The file is too large.`
   - `400` for a service package file, with `Attachments must be PDF, JPG, PNG, DOC or DOCX files.`, `An attachment is empty.` or `Each attachment must be 10 MB or smaller.`
-  - `400` with `labels must be an object.`, `labels has an unknown name.`, `labels are too long.` or `eventBookingId must be the event in gcsPath.`
+  - `400` with `labels must be an object.`, `labels has an unknown name.`, `labels are too long.`, `state must be draft.` or `eventBookingId must be the event in gcsPath.`
   - `400` with the name of the label and `must be a string.` or `must be 500 characters or fewer.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
@@ -2037,7 +2038,7 @@ Creates a payment linked to a service, and adds its amount to one of that servic
 - `kind` is `CUSTOMER` or `COMMISSION`.
 - `requestId` is an id that the caller chooses for this payment: 8 to 100 letters, digits or hyphens. Send the same one when trying again. If it has already been used, for any service, the answer is `201` with the payment that is stored, and nothing changes. If that payment was removed, the answer is `409`.
 - `amount` is at most `99999999.99`.
-- `paymentProofFileId` is optional. A file of a service package can't be a proof.
+- `paymentProofFileId` is optional. A file of a service package can't be a proof, and a document that was removed from its event can't either.
 - Request body:
 
 ```json
@@ -2082,7 +2083,7 @@ Creates a payment linked to a service, and adds its amount to one of that servic
   - `400` invalid mode, amount, date, or payload shape
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` referenced service or file not found, or the file belongs to a service package
+  - `404` referenced service or file not found, or the file belongs to a service package or was removed
   - `409` with `This payment was removed.` when `requestId` belongs to a removed payment
 
 ### GET /payments/{id}
@@ -2343,6 +2344,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
       "id": "uuid",
       "number": 2,
       "dueDate": "2026-04-24",
+      "ruleDate": "2026-04-23",
       "isSuggested": false
     }
   }
@@ -2350,7 +2352,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
 ```
 
 - `mode` is `null` until one is chosen. `servicePackage` is `null` when none is chosen, and always in the mode `ALA_CARTE`.
-- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
+- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `ruleDate` is the day that this rule gives for the followup, also when that is in the past or another day was chosen. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
 - Common errors:
   - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -2427,6 +2429,8 @@ An event can change only to an enabled event status whose type is in the `nextTy
 
 The event keeps its `serviceConfiguration`. A change to a status of the type `CONFIRMED` needs complete services, with the providers of this request: at least one service category and a service mode, and for `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider. An event that already has such a status and complete services can't lose them. One without complete services can still be changed.
 
+Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change events can send the times that the event already has.
+
 - Auth: bearer access token required
 - Path params:
   - `id: string`
@@ -2480,7 +2484,7 @@ The event keeps its `serviceConfiguration`. A change to a status of the type `CO
   - `400` invalid enum values, invalid datetime strings, missing required fields, or missing `serviceProviderIds`
   - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
+  - `403` the user's roles don't allow this action, or with `Only an Admin can change the booking start and end.`
   - `404` event booking not found, or referenced related records not found
   - `409` with a message such as `An event can't move from Pursuit to Closed.`
   - `409` with `This event is closed, so its status can't change.`
@@ -2488,6 +2492,76 @@ The event keeps its `serviceConfiguration`. A change to a status of the type `CO
   - `409` with `This event type is disabled. Choose another.`
   - `409` with the code `SERVICES_INCOMPLETE` when the services are incomplete, and the first of these that applies: `Choose at least one service category before booking this event.`, `Choose a service mode before booking this event.`, `Choose a package for Lighting before booking this event.` (the category's name) or `Choose at least one vendor before booking this event.`
   - `409` with a message such as `Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.` when providers with payments are missing from `serviceProviderIds`. It names all of them, in alphabetical order.
+
+### PATCH /event-bookings/{id}
+
+Saves all changes of an event at once: either all of them or none. What is left out stays as it is.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body, of which only `baseUpdatedAt` is required:
+
+```json
+{
+  "baseUpdatedAt": "2026-04-12T10:00:00.000Z",
+  "details": {
+    "mode": "PHONE_IN",
+    "eventStatusId": "uuid",
+    "eventTypeId": "uuid",
+    "bookingStart": "2026-04-20T10:00:00.000Z",
+    "bookingEnd": "2026-04-20T12:00:00.000Z",
+    "muhurat": null,
+    "customerName": "Priya Sharma",
+    "phoneNumber1": "9876543210",
+    "phoneNumber2": null,
+    "phoneNumber3": null,
+    "referredBy": "Cousin"
+  },
+  "nextFollowupDate": "2026-04-24",
+  "serviceProviderIds": ["uuid"],
+  "serviceConfiguration": {
+    "mode": "PACKAGE_DRIVEN",
+    "categories": [
+      {
+        "serviceCategoryId": "uuid",
+        "servicePackageId": "uuid"
+      }
+    ]
+  },
+  "documents": {
+    "add": [
+      {
+        "gcsPath": "documents/uuid/pdfs/menu.pdf",
+        "originalName": "Menu.pdf"
+      }
+    ],
+    "removePaths": ["documents/uuid/pdfs/old-menu.pdf"]
+  }
+}
+```
+
+- `baseUpdatedAt` is the event's `updatedAt` when the changes were begun. When the event has changed since, nothing is saved. Every save changes `updatedAt`, so the same request can't be saved twice.
+- `details` can have any of these fields. `muhurat`, `phoneNumber2`, `phoneNumber3` and `referredBy` are cleared with `null`. The rules for the event status, the event type, the booking start and end, and complete services are those of [PUT /event-bookings/{id}](#put-event-bookingsid), and count for the event as this request leaves it. A changed booking start or end must also leave the end after the start.
+- `nextFollowupDate` is the day of the next followup, as `YYYY-MM-DD`. Without it, an event whose status has the type `PURSUIT` or `CONFIRMED` gets the followup that `GET` suggests, unless one is open.
+- `serviceProviderIds` replaces all linked providers, with the rules of `PUT /event-bookings/{id}`.
+- `serviceConfiguration` replaces the service mode, which can be `null`, and all categories. A package can only be chosen in the mode `PACKAGE_DRIVEN`. Disabled categories and packages can only be kept.
+- `documents` adds files that were uploaded with `POST /stored-files/uploads`, and removes others. Every path must be under `documents/{id}/`, at most `100` in each list. A removed document isn't listed any more, and its file is deleted. Documents to add must be PDF, JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+- Success `200`: the event booking, in the same shape as the `GET /event-bookings/{id}` response
+- Common errors:
+  - `400` invalid values, dates or payload shape
+  - `400` with `The booking end must be after the start.`
+  - `400` with `Each service category can be changed only once.` or `Packages can only be chosen in Package Driven mode.`
+  - `400` with a message such as `Menu.pdf hasn't been uploaded. Add it again.`
+  - `400` with `This file isn't a document of this event.`, `Vendor invoices and voice notes can't be changed here.` or `This file is the proof of a payment, so it can't be changed here.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action, or with `Only an Admin can change the booking start and end.`
+  - `404` event booking not found, or referenced related records not found
+  - `409` with the code `EVENT_CHANGED` and `Someone else has changed this event. Check it and save again.`
+  - `409` with the messages of `PUT /event-bookings/{id}` for the status, the event type, the services and providers with payments
+  - `409` with a message such as `The service category Lighting is disabled. Choose another.`
+  - `409` with a message such as `Menu.pdf was removed from this event. Add it again.`, which needs a new upload with another path
+  - `502` with `File storage could not be reached.`
 
 ### PATCH /event-bookings/{id}/status
 
@@ -2972,7 +3046,7 @@ A followup that is already done isn't changed again. The answer is then the even
 
 ### DELETE /followups/{id}
 
-Deletes a followup by id. For a followup of an event, the event's `updatedAt` changes too.
+Deletes a followup by id, unless it is done. For a followup of an event, the event's `updatedAt` changes too.
 
 - Auth: bearer access token required
 - Path params:
@@ -2982,4 +3056,4 @@ Deletes a followup by id. For a followup of an event, the event's `updatedAt` ch
   - `400` with `followupId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `404` followup not found
+  - `404` followup not found, or it is done

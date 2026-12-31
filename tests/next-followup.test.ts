@@ -55,6 +55,7 @@ describe("getNextFollowup", () => {
       id: null,
       number: 1,
       dueDate: "2026-12-28",
+      ruleDate: "2026-12-28",
       isSuggested: true,
     });
   });
@@ -66,6 +67,7 @@ describe("getNextFollowup", () => {
       id: null,
       number: 3,
       dueDate: "2027-01-01",
+      ruleDate: "2027-01-01",
       isSuggested: true,
     });
   });
@@ -77,8 +79,24 @@ describe("getNextFollowup", () => {
       id: "old",
       number: 1,
       dueDate: "2026-12-01",
+      ruleDate: "2026-12-28",
       isSuggested: false,
     });
+  });
+
+  it("says which day the rule gives, also when that has passed or another one was chosen", () => {
+    const done = followup("done", "2026-12-28", 1, true);
+    const later = "2027-01-10";
+
+    for (const [followups, dueDate, ruleDate] of [
+      [[], later, "2026-12-28"],
+      [[done], later, "2026-12-31"],
+      [[done, followup("open", "2027-01-05", 2)], "2027-01-05", "2026-12-31"],
+    ] as const) {
+      const next = getNextFollowup({ createdAt, followups: [...followups] }, later);
+
+      assert.deepEqual([next.dueDate, next.ruleDate], [dueDate, ruleDate]);
+    }
   });
 
   it("comes after the done ones, whatever number the open one has", () => {

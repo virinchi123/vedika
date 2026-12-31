@@ -12,13 +12,10 @@ import {
   resetStoredFileStorageForTesting,
   setStoredFileStorageForTesting,
 } from "../src/stored-file/stored-file.service.js";
-import {
-  GoogleStoredFileStorage,
-  type StoredFileStorage,
-  type StoredObject,
-} from "../src/stored-file/stored-file.storage.js";
+import { GoogleStoredFileStorage, type StoredFileStorage } from "../src/stored-file/stored-file.storage.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 import { api, authenticateAs, setupIntegrationTestLifecycle } from "./integration-test-utils.js";
+import { MemoryStorage } from "./memory-storage.js";
 
 const gcsPath = "documents/event-1/pdfs/menu.pdf";
 const voiceNotePath = "walk-ins/event-1/note-1.m4a";
@@ -33,94 +30,6 @@ const binding = {
 const boundLabels = { ...voiceNoteLabels, interactionId: "interaction-1", voiceNoteId: "voice-note-1" };
 const storageMessage = "File storage could not be reached.";
 const boundElsewhereMessage = "The voice note belongs to another recording.";
-
-class MemoryStorage implements StoredFileStorage {
-  readonly files = new Map<string, StoredObject>();
-  readonly failures = new Map<keyof StoredFileStorage, unknown>();
-  readonly calls: (keyof StoredFileStorage)[] = [];
-  /** Runs just before labels are saved, like a change by someone else. */
-  beforeSetLabels: () => void = () => undefined;
-
-  add(path: string, file: Partial<StoredObject> = {}): void {
-    this.files.set(path, {
-      gcsPath: path,
-      sizeInBytes: 5,
-      contentType: "application/pdf",
-      createdAt: "2026-12-29T10:00:00.000Z",
-      labels: {},
-      generation: "1",
-      metageneration: "1",
-      hasDownloadToken: false,
-      ...file,
-    });
-  }
-
-  private start(operation: keyof StoredFileStorage): void {
-    this.calls.push(operation);
-
-    if (this.failures.has(operation)) {
-      throw this.failures.get(operation);
-    }
-  }
-
-  async list(prefix: string): Promise<StoredObject[]> {
-    this.start("list");
-    return [...this.files.values()].filter((file) => file.gcsPath.startsWith(prefix));
-  }
-
-  async find(path: string): Promise<StoredObject | null> {
-    this.start("find");
-    return this.files.get(path) ?? null;
-  }
-
-  // The link shows whether the file still had its download token when it was signed.
-  async signRead(path: string, expiresAt: Date): Promise<string> {
-    this.start("signRead");
-    const query = new URLSearchParams({
-      expiresAt: expiresAt.toISOString(),
-      hasDownloadToken: String(this.files.get(path)?.hasDownloadToken),
-    });
-    return `https://storage.example/${path}?${query}`;
-  }
-
-  // Only for the access and failure tests. The others sign with Google's library.
-  async signUpload(): Promise<{ url: string; headers: Record<string, string> }> {
-    this.start("signUpload");
-    return { url: "https://storage.example/upload", headers: {} };
-  }
-
-  async setLabels(
-    path: string,
-    labels: Record<string, string>,
-    ifMetageneration: string,
-  ): Promise<"saved" | "changed meanwhile"> {
-    this.start("setLabels");
-    this.beforeSetLabels();
-    const file = this.files.get(path);
-
-    if (file?.metageneration !== ifMetageneration) {
-      return "changed meanwhile";
-    }
-
-    this.change(path, { labels: { ...file.labels, ...labels } });
-    return "saved";
-  }
-
-  change(path: string, changes: Partial<StoredObject>): void {
-    const file = this.files.get(path)!;
-    this.files.set(path, { ...file, ...changes, metageneration: String(Number(file.metageneration) + 1) });
-  }
-
-  async removeDownloadToken(path: string): Promise<void> {
-    this.start("removeDownloadToken");
-    this.change(path, { hasDownloadToken: false });
-  }
-
-  async remove(path: string): Promise<void> {
-    this.start("remove");
-    this.files.delete(path);
-  }
-}
 
 let storage: MemoryStorage;
 
@@ -510,6 +419,8 @@ describe("POST /stored-files/uploads", () => {
     gif: "image/gif",
     doc: "application/msword",
     docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     m4a: "audio/mp4",
     mp4: "audio/mp4",
     aac: "audio/aac",
@@ -618,6 +529,7 @@ describe("POST /stored-files/uploads", () => {
       [{ ...labels, firebaseStorageDownloadTokens: "a" }, "labels has an unknown name."],
       [JSON.parse('{"eventBookingId":"event-1","__proto__":"a"}'), "labels has an unknown name."],
       [{ ...labels, serviceId: null }, "serviceId must be a string."],
+      [{ ...labels, state: "saved" }, "state must be draft."],
       [{ ...labels, serviceId: 1 }, "serviceId must be a string."],
       [{ ...labels, serviceId: "a".repeat(501) }, "serviceId must be 500 characters or fewer."],
       [{ ...labels, eventBookingId: "event-2" }, "eventBookingId must be the event in gcsPath."],
@@ -644,6 +556,7 @@ describe("POST /stored-files/uploads", () => {
       operationId: longest,
       ownerUserId: longest,
       source: "",
+      state: "draft",
       // Three bytes each.
       originalName: "ప".repeat(500),
     };

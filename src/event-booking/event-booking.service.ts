@@ -20,10 +20,11 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
-import { eventBookingNotFoundError, lockEventBooking } from "./event-booking-lock.js";
+import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } from "./event-booking-lock.js";
 import { updateLockedEventBooking } from "./event-booking-update.js";
 import { assertServiceProvidersExist, saveWithServiceProviders, syncServices } from "./event-service-providers.js";
 import { assertStatusForNewEvent } from "./event-status-rules.js";
+import { assertTimesChangeAllowed } from "./event-time-rules.js";
 import { assertTypeForNewEvent } from "./event-type-rules.js";
 import {
   serializeServiceConfiguration,
@@ -285,9 +286,11 @@ export const changeEventBookingStatus = (id: string, eventStatusId: string): Pro
 export const updateEventBooking = (
   id: string,
   { serviceProviderIds, ...details }: EventBookingUpdatePayload,
+  { mayChangeTimes }: { mayChangeTimes: boolean },
 ): Promise<EventBookingResponse> =>
   saveWithServiceProviders(serviceProviderIds, async (tx) => {
-    const current = await lockEventBooking(tx, id);
+    const current = await lockEventBookingForSave(tx, id);
+    assertTimesChangeAllowed(current, details, mayChangeTimes);
     await updateLockedEventBooking(tx, id, current, { details, serviceProviderIds });
 
     return readEventBooking(tx, id);

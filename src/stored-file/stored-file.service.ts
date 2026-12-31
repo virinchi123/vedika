@@ -1,5 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
 import { getErrorCode } from "../lib/error-code.js";
+import { prisma } from "../lib/prisma.js";
+import { draftState } from "./stored-file.labels.js";
 import {
   GoogleStoredFileStorage,
   type StoredFile,
@@ -27,6 +29,8 @@ const contentTypes = new Map([
   ["gif", "image/gif"],
   ["doc", "application/msword"],
   ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["xls", "application/vnd.ms-excel"],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   ["m4a", "audio/mp4"],
   ["mp4", "audio/mp4"],
   ["aac", "audio/aac"],
@@ -88,6 +92,21 @@ const listFolder = async (prefix: string): Promise<StoredObject[]> => {
   return files.filter(({ gcsPath }) => !gcsPath.endsWith("/"));
 };
 
+// The rows are read after the storage, so a document that is saved in between is listed, and one that is removed isn't.
+const leaveOutDraftsAndRemoved = async (files: StoredObject[]): Promise<StoredObject[]> => {
+  const rows = await prisma.file.findMany({
+    where: { gcsPath: { in: files.map(({ gcsPath }) => gcsPath) } },
+    select: { gcsPath: true, removedAt: true },
+  });
+  const rowByPath = new Map(rows.map((row) => [row.gcsPath, row]));
+
+  return files.filter(({ gcsPath, labels }) => {
+    const row = rowByPath.get(gcsPath);
+
+    return row === undefined ? labels.state !== draftState : row.removedAt === null;
+  });
+};
+
 /** Newest first. */
 export const listStoredFiles = async ({ eventBookingId, kind }: StoredFileListInput): Promise<StoredFile[]> => {
   const documentFolder = `documents/${eventBookingId}/`;
@@ -99,7 +118,7 @@ export const listStoredFiles = async ({ eventBookingId, kind }: StoredFileListIn
           ({ gcsPath, labels }) => !gcsPath.startsWith(voiceNoteFolder) && labels.documentKind !== "voice-note",
         );
 
-  return files
+  return (await leaveOutDraftsAndRemoved(files))
     .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt))
     .map(toStoredFile);
 };

@@ -14,7 +14,7 @@ info:
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them. Everyone else gets 403. Only Admins can use the /users and /role-assignments routes, and only they can
-    change service categories and service grades.
+    change service categories, service grades, and the booking start and end of a saved event.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -1598,7 +1598,7 @@ paths:
       tags: [Stored Files]
       operationId: listStoredFiles
       summary: List the stored files of an event
-      description: Returns the event's files sorted by `createdAt` descending, without pagination. An event without files has an empty list.
+      description: Returns the event's files sorted by `createdAt` descending, without pagination. An event without files has an empty list. A file whose label `state` is `draft` is listed once its event was saved with it, and a document that was removed from its event isn't listed.
       security:
         - bearerAuth: []
       parameters:
@@ -1955,7 +1955,7 @@ paths:
         the payment that is stored, and nothing changes. If that payment was removed, the answer is 409.
 
         `paymentProofFileId` is optional and must reference an existing file when provided. A file of a
-        service package can't be a proof.
+        service package can't be a proof, and a document that was removed from its event can't either.
       security:
         - bearerAuth: []
       requestBody:
@@ -2347,6 +2347,9 @@ paths:
         services, with the providers of this request: at least one service category and a service mode, and for
         `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider. An event that already
         has such a status and complete services can't lose them. One without complete services can still be changed.
+
+        Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change events can send the times that
+        the event already has.
       security:
         - bearerAuth: []
       parameters:
@@ -2369,7 +2372,20 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
-          $ref: '#/components/responses/ForbiddenResponse'
+          description: |
+            The user's roles don't allow this action, or the booking start or end is changed by someone who isn't an
+            Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notAuthorized:
+                  value:
+                    error: You are not authorized to perform this action.
+                onlyAdminChangesTimes:
+                  value:
+                    error: Only an Admin can change the booking start and end.
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
@@ -2405,6 +2421,87 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Event Bookings]
+      operationId: changeEventBooking
+      summary: Save all changes of an event booking
+      description: |
+        Saves all changes of an event at once: either all of them or none. What is left out stays as it is.
+
+        The rules for the event status, the event type, the booking start and end, the providers and complete services
+        are those of `PUT /event-bookings/{id}`, and count for the event as this request leaves it. A changed booking
+        start or end must also leave the end after the start.
+
+        When no followup is open and `nextFollowupDate` is left out, an event whose status has the type `PURSUIT` or
+        `CONFIRMED` gets the followup that `GET` suggests.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBookingChangesRequest'
+      responses:
+        '200':
+          description: The event booking, as `GET /event-bookings/{id}` returns it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          description: |
+            The user's roles don't allow this action, or the booking start or end is changed by someone who isn't an
+            Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notAuthorized:
+                  value:
+                    error: You are not authorized to perform this action.
+                onlyAdminChangesTimes:
+                  value:
+                    error: Only an Admin can change the booking start and end.
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: |
+            The event has changed since `baseUpdatedAt` (with the code `EVENT_CHANGED`), one of the refusals of
+            `PUT /event-bookings/{id}`, a service category or package that is disabled or doesn't fit, or a document that
+            was removed before
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                eventChanged:
+                  value:
+                    error: Someone else has changed this event. Check it and save again.
+                    code: EVENT_CHANGED
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
+                serviceCategoryDisabled:
+                  value:
+                    error: The service category Lighting is disabled. Choose another.
+                documentRemoved:
+                  value:
+                    error: Menu.pdf was removed from this event. Add it again.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
     delete:
       tags: [Event Bookings]
       operationId: deleteEventBooking
@@ -2875,7 +2972,7 @@ paths:
       tags: [Followups]
       operationId: deleteFollowup
       summary: Delete followup
-      description: Deletes a followup by id. For a followup of an event, the event's `updatedAt` changes too.
+      description: Deletes a followup by id, unless it is done, which answers 404. For a followup of an event, the event's `updatedAt` changes too.
       security:
         - bearerAuth: []
       parameters:
@@ -3111,7 +3208,7 @@ components:
           type: string
         code:
           type: string
-          enum: [SERVICES_INCOMPLETE]
+          enum: [SERVICES_INCOMPLETE, EVENT_CHANGED]
           description: Only there for a refusal that has a code.
       example:
         error: Human-readable message
@@ -4308,6 +4405,10 @@ components:
             source:
               type: string
               maxLength: 500
+            state:
+              type: string
+              enum: [draft]
+              description: For a document that is uploaded before its event is saved with it.
 
     StoredFileUploadEnvelope:
       type: object
@@ -4510,7 +4611,7 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
-          description: A file of a service package can't be a proof.
+          description: A file of a service package can't be a proof, and a document that was removed from its event can't either.
         kind:
           type: string
           enum: [CUSTOMER, COMMISSION]
@@ -4540,7 +4641,7 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
-          description: A file of a service package can't be a proof.
+          description: A file of a service package can't be a proof, and a document that was removed from its event can't either.
 
     Payment:
       type: object
@@ -4756,6 +4857,111 @@ components:
                 type: string
                 minLength: 1
 
+    EventBookingChangesRequest:
+      type: object
+      description: What is left out stays as it is.
+      required: [baseUpdatedAt]
+      properties:
+        baseUpdatedAt:
+          type: string
+          format: date-time
+          description: The event's `updatedAt` when the changes were begun.
+        details:
+          type: object
+          properties:
+            mode:
+              $ref: '#/components/schemas/EventBookingMode'
+            eventStatusId:
+              type: string
+              minLength: 1
+            eventTypeId:
+              type: string
+              minLength: 1
+            bookingStart:
+              type: string
+              format: date-time
+            bookingEnd:
+              type: string
+              format: date-time
+            muhurat:
+              type: string
+              format: date-time
+              nullable: true
+            customerName:
+              type: string
+              minLength: 1
+            phoneNumber1:
+              type: string
+              minLength: 1
+            phoneNumber2:
+              type: string
+              nullable: true
+            phoneNumber3:
+              type: string
+              nullable: true
+            referredBy:
+              type: string
+              nullable: true
+        nextFollowupDate:
+          type: string
+          format: date
+        serviceProviderIds:
+          type: array
+          description: Replaces all linked providers.
+          items:
+            type: string
+            minLength: 1
+        serviceConfiguration:
+          type: object
+          description: Replaces the service mode and all categories.
+          required: [mode, categories]
+          properties:
+            mode:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/EventServiceMode'
+            categories:
+              type: array
+              description: A category can be listed only once.
+              items:
+                type: object
+                required: [serviceCategoryId]
+                properties:
+                  serviceCategoryId:
+                    type: string
+                    minLength: 1
+                  servicePackageId:
+                    type: string
+                    nullable: true
+                    description: Only in the mode `PACKAGE_DRIVEN`.
+        documents:
+          type: object
+          description: |
+            Every path must be under `documents/{id}/`. Vendor invoices, voice notes and the proof of a payment can't be
+            changed here.
+          properties:
+            add:
+              type: array
+              maxItems: 100
+              description: |
+                Files that are already uploaded with `POST /stored-files/uploads`. They must be PDF,
+                JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+              items:
+                type: object
+                required: [gcsPath, originalName]
+                properties:
+                  gcsPath:
+                    type: string
+                  originalName:
+                    type: string
+                    minLength: 1
+            removePaths:
+              type: array
+              maxItems: 100
+              description: These documents aren't listed any more, and their files are deleted.
+              items:
+                type: string
+
     EventBookingStatusPatchRequest:
       type: object
       required: [eventStatusId]
@@ -4891,7 +5097,7 @@ components:
         The earliest open followup of the event. Without one it is a suggestion that isn't stored: the day after the
         event was created, or two clear days after the last followup that is done, but never a day in the past. Days
         are counted in Asia/Kolkata.
-      required: [id, number, dueDate, isSuggested]
+      required: [id, number, dueDate, ruleDate, isSuggested]
       properties:
         id:
           type: string
@@ -4903,6 +5109,11 @@ components:
         dueDate:
           type: string
           format: date
+        ruleDate:
+          type: string
+          format: date
+          description: |
+            The day that this rule gives for the followup, also when that is in the past or another day was chosen.
         isSuggested:
           type: boolean
 

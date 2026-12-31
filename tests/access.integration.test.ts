@@ -105,6 +105,10 @@ const createRecords = async () => {
   const followup = await prisma.followup.create({
     data: { dueDate: new Date("2026-04-24T10:00:00.000Z"), type: "BOOKING", eventBookingId: eventBooking.id },
   });
+  // Still open when the first one is marked done.
+  const laterFollowup = await prisma.followup.create({
+    data: { dueDate: new Date("2026-04-28T10:00:00.000Z"), type: "BOOKING", eventBookingId: eventBooking.id },
+  });
   const callRecord = await prisma.callRecord.create({
     data: {
       id: "existing-call",
@@ -148,11 +152,13 @@ const createRecords = async () => {
     eventBaseType,
     eventType,
     serviceProvider,
-    eventBooking,
+    // Read again, because its updatedAt has changed since.
+    eventBooking: await prisma.eventBooking.findUniqueOrThrow({ where: { id: eventBooking.id } }),
     service,
     payment,
     customerInteraction,
     followup,
+    laterFollowup,
     callRecord,
     // Nothing refers to these, so a permitted DELETE succeeds.
     unused: {
@@ -172,8 +178,9 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     mode: "WALK_IN",
     eventStatusId: records.eventStatus.id,
     eventTypeId: records.eventType.id,
-    bookingStart: "2026-05-20T10:00:00.000Z",
-    bookingEnd: "2026-05-20T12:00:00.000Z",
+    // Those that the event has, because a Manager can't change them.
+    bookingStart: records.eventBooking.bookingStart,
+    bookingEnd: records.eventBooking.bookingEnd,
     customerName: "Changed",
     phoneNumber1: "9876543210",
     serviceProviderIds: [records.serviceProvider.id],
@@ -199,6 +206,11 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
   return {
     "GET /event-bookings": {},
     "GET /event-bookings/:id": { id: records.eventBooking.id },
+    // Before the others that change this event, or it would be out of date.
+    "PATCH /event-bookings/:id": {
+      id: records.eventBooking.id,
+      body: { baseUpdatedAt: records.eventBooking.updatedAt, details: { customerName: "Ananya Rao" } },
+    },
     "POST /event-bookings": { body: eventBooking },
     "PUT /event-bookings/:id": { id: records.eventBooking.id, body: eventBooking },
     "PATCH /event-bookings/:id/status": {
@@ -249,7 +261,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       body: { dueDate: "2026-05-24T10:00:00.000Z", type: "BOOKING", eventBookingId: records.eventBooking.id },
     },
     "POST /followups/:id/done": { id: records.followup.id, body: { eventStatusId: records.nextEventStatus.id } },
-    "DELETE /followups/:id": { id: records.followup.id },
+    "DELETE /followups/:id": { id: records.laterFollowup.id },
     "GET /payments": {},
     "GET /payments/:id": { id: records.payment.id },
     "POST /payments": { body: payment },
@@ -362,6 +374,7 @@ describe("permissions", () => {
     "users.manage": ["ADMIN"],
     "business.read": ["ADMIN", "MANAGER", "VIEWER"],
     "business.write": ["ADMIN", "MANAGER"],
+    "event.changeTimes": ["ADMIN"],
   };
 
   for (const [permission, allowedRoles] of Object.entries(rolesByPermission) as Array<[Permission, Role[]]>) {
@@ -527,6 +540,8 @@ describe("business routes", () => {
       ["POST /event-bookings", { eventTypeId: badId }, "eventTypeId"],
       ["POST /event-bookings", { serviceProviderIds: [badId] }, "serviceProviderIds[0]"],
       ["PUT /event-bookings/:id", { eventStatusId: badId }, "eventStatusId"],
+      ["PATCH /event-bookings/:id", { details: { eventTypeId: badId } }, "eventTypeId"],
+      ["PATCH /event-bookings/:id", { serviceProviderIds: [badId] }, "serviceProviderIds[0]"],
       ["PATCH /event-bookings/:id/status", { eventStatusId: badId }, "eventStatusId"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
       ["PATCH /event-base-types", { update: [{ id: badId, enabled: true }] }, "eventBaseTypeId"],

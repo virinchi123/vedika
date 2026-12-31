@@ -195,6 +195,7 @@ model File {
   sizeInBytes      Int?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
+  removedAt        DateTime?
   callRecords      CallRecord[]
   eventBooking     EventBooking?   @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
   servicePackage   ServicePackage? @relation(fields: [servicePackageId], references: [id], onDelete: Restrict)

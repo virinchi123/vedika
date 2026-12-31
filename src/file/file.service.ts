@@ -1,6 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
 import { prisma } from "../lib/prisma.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
+import { fileUseSelect, isDocumentOfEvent } from "./event-documents.js";
 
 const fileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",
@@ -52,15 +53,13 @@ const findRegisteredFile = async ({ gcsPath, eventBookingId }: CreateFileInput):
       gcsPath,
     },
     select: {
+      ...fileUseSelect,
       id: true,
       gcsPath: true,
       extension: true,
       originalName: true,
-      eventBookingId: true,
       createdAt: true,
       updatedAt: true,
-      servicePackageId: true,
-      _count: { select: { callRecords: true, voiceNotes: true } },
     },
   });
 
@@ -68,16 +67,11 @@ const findRegisteredFile = async ({ gcsPath, eventBookingId }: CreateFileInput):
     return null;
   }
 
-  const { servicePackageId, _count: uses, ...file } = registered;
-
-  if (
-    file.eventBookingId !== eventBookingId ||
-    servicePackageId !== null ||
-    uses.callRecords > 0 ||
-    uses.voiceNotes > 0
-  ) {
+  if (!isDocumentOfEvent(registered, eventBookingId)) {
     throw fileConflictError();
   }
+
+  const { servicePackageId: _servicePackageId, _count, ...file } = registered;
 
   return file;
 };

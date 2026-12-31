@@ -7,6 +7,7 @@ const recordingPrefix = "call-recordings/";
 const id = "[A-Za-z0-9_-]{1,128}";
 const documentFolder = "(?:pdfs|images|files|service-invoices|payment-proofs|voice-notes)";
 const eventFilePattern = new RegExp(`^(?:documents/(${id})/${documentFolder}|walk-ins/(${id}))/${id}\\.([a-z0-9]{1,15})$`);
+const newDocumentExtensions = ["pdf", "jpg", "jpeg", "png", "webp", "heic", "heif", "doc", "docx", "xls", "xlsx"];
 const eventBookingIdPattern = new RegExp(`^${id}$`);
 
 export const isEventBookingId = (value: unknown): value is string =>
@@ -37,6 +38,24 @@ export const parseDeletablePath = (value: unknown): string => {
   return gcsPath;
 };
 
+export const notADocumentOfEventError = () => new HttpError(400, "This file isn't a document of this event.");
+
+/** A document that can be removed from its event. Older ones may lie in other folders than new ones. */
+export const parseEventDocumentPath = (value: unknown, eventBookingId: string): string => {
+  const gcsPath = parseDeletablePath(value);
+  const eventFolder = `documents/${eventBookingId}/`;
+
+  if (!gcsPath.startsWith(eventFolder)) {
+    throw notADocumentOfEventError();
+  }
+
+  if (["service-invoices/", "voice-notes/"].some((folder) => gcsPath.startsWith(eventFolder + folder))) {
+    throw new HttpError(400, "Vendor invoices and voice notes can't be changed here.");
+  }
+
+  return gcsPath;
+};
+
 /** `eventBookingId` is null for the files of service packages. */
 export const parseUploadPath = (
   value: unknown,
@@ -50,4 +69,21 @@ export const parseUploadPath = (
   }
 
   return { gcsPath, extension, eventBookingId: documentEventId ?? walkInEventId!, isPackageFile: false };
+};
+
+/** A document that can be added to its event. */
+export const parseNewEventDocumentPath = (
+  value: unknown,
+  eventBookingId: string,
+): { gcsPath: string; extension: string } => {
+  const { gcsPath, extension } = parseUploadPath(parseEventDocumentPath(value, eventBookingId));
+
+  if (!newDocumentExtensions.includes(extension)) {
+    throw new HttpError(
+      400,
+      "Documents must be PDF, JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.",
+    );
+  }
+
+  return { gcsPath, extension };
 };

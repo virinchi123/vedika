@@ -1,7 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
 import { ensureObject, parseId } from "../lib/crud-validation.js";
 import { parsePackageFileSize, parseSizeInBytes } from "../service-package/package-files.js";
-import { packLabels } from "./stored-file.labels.js";
+import { draftState, packLabels } from "./stored-file.labels.js";
 import { isEventBookingId, parseDeletablePath, parseReadablePath, parseUploadPath } from "./stored-file.paths.js";
 import type { VoiceNoteBinding } from "./voice-note-binding.js";
 
@@ -32,6 +32,7 @@ const uploadLabelNames = [
   "operationId",
   "ownerUserId",
   "source",
+  "state",
 ];
 
 export const parseStoredFileListInput = (value: unknown): StoredFileListInput => {
@@ -92,6 +93,10 @@ const parseUploadLabels = (value: unknown, eventBookingId: string | null): Recor
 
   if ((labels.eventBookingId ?? null) !== eventBookingId) {
     throw new HttpError(400, "eventBookingId must be the event in gcsPath.");
+  }
+
+  if (labels.state !== undefined && labels.state !== draftState) {
+    throw new HttpError(400, `state must be ${draftState}.`);
   }
 
   if (packLabels(labels).length > maxPackedLabelBytes) {

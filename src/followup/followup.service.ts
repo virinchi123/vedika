@@ -18,12 +18,7 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
-import {
-  createSuggestedFollowup,
-  getNextFollowupNumber,
-  markFollowupDone,
-  needsNextFollowup,
-} from "./next-followup.js";
+import { ensureNextFollowup, getNextFollowupNumber, markFollowupDone } from "./next-followup.js";
 
 const followupSelect = {
   id: true,
@@ -249,11 +244,7 @@ export const completeFollowup = async (
     if (followup.completedAt === null) {
       await updateLockedEventBooking(tx, eventBookingId, current, { details: { eventStatusId: nextStatusId } });
       await markFollowupDone(tx, eventBookingId, id);
-      const status = await tx.eventStatus.findUniqueOrThrow({ where: { id: nextStatusId }, select: { type: true } });
-
-      if (needsNextFollowup(status.type)) {
-        await createSuggestedFollowup(tx, eventBookingId);
-      }
+      await ensureNextFollowup(tx, eventBookingId);
     } else if (nextStatusId !== current.eventStatusId) {
       throw new HttpError(409, "Someone else has already followed up on this event.");
     }
@@ -270,8 +261,9 @@ export const deleteFollowup = async (id: string): Promise<void> => {
       await lockEventBooking(tx, eventBookingId);
     }
 
-    // Someone else may have deleted it since it was read.
-    const { count } = await tx.followup.deleteMany({ where: { id } });
+    // Someone else may have deleted it since it was read. One that is done stays in the history: an older app that still
+    // shows it takes the 404 for "already deleted".
+    const { count } = await tx.followup.deleteMany({ where: { id, completedAt: null } });
 
     if (count === 0) {
       throw followupNotFoundError();

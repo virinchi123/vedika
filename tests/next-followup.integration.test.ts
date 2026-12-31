@@ -134,7 +134,13 @@ describe("the next follow-up of an event", () => {
     const [followup] = (await readEvent(id)).followups;
 
     assert.deepEqual(await readFollowups(id), [`1 ${dueDate}`]);
-    assert.deepEqual(await readNext(accessToken, id), { id: followup!.id, number: 1, dueDate, isSuggested: false });
+    assert.deepEqual(await readNext(accessToken, id), {
+      id: followup!.id,
+      number: 1,
+      dueDate,
+      ruleDate: dueDate,
+      isSuggested: false,
+    });
   });
 
   it("is only suggested for an older event without one, whatever its status", async () => {
@@ -148,6 +154,7 @@ describe("the next follow-up of an event", () => {
         id: null,
         number: 1,
         dueDate: dayAfter(now, 0),
+        ruleDate: dayAfter(now, -29),
         isSuggested: true,
       });
       assert.deepEqual(await readFollowups(id), []);
@@ -159,6 +166,7 @@ describe("the next follow-up of an event", () => {
     const eventId = await createEvent();
     await createFollowup(eventId, "2030-01-09");
     const id = await createFollowup(eventId, "2030-01-05");
+    const { createdAt } = await readEvent(eventId);
     // Not a follow-up of this event.
     await createFollowup(await createEvent(), "2030-01-01");
 
@@ -166,6 +174,7 @@ describe("the next follow-up of an event", () => {
       id,
       number: 1,
       dueDate: "2030-01-05",
+      ruleDate: dayAfter(createdAt, 1),
       isSuggested: false,
     });
   });
@@ -273,6 +282,7 @@ describe("marking a follow-up done", () => {
       id: laterId,
       number: 2,
       dueDate: "2030-01-20",
+      ruleDate: "2030-01-08",
       isSuggested: false,
     });
     assert.deepEqual(await readFollowups(eventId), ["1 2030-01-05 done", "2 2030-01-20"]);
@@ -425,13 +435,26 @@ describe("an app that changes a date with a new follow-up and then deletes the o
 
     assertAnswer(await send("delete", `/followups/${id}`, accessToken), 204);
 
+    const dueDate = dayAfter((await readEvent(eventId)).createdAt, 1);
     assert.deepEqual(await readFollowups(eventId), []);
     assert.deepEqual(await readNext(accessToken, eventId), {
       id: null,
       number: 1,
-      dueDate: dayAfter((await readEvent(eventId)).createdAt, 1),
+      dueDate,
+      ruleDate: dueDate,
       isSuggested: true,
     });
+  });
+
+  it("can't delete one that is done, and is told that it is gone", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventId = await createEvent();
+    const id = await createFollowup(eventId, "2030-01-05");
+    assertAnswer(await markDone(accessToken, id), 200);
+    const before = await readEvent(eventId);
+
+    assertAnswer(await send("delete", `/followups/${id}`, accessToken), 404, { error: "Followup not found." });
+    assert.deepEqual(await readEvent(eventId), before);
   });
 
   it("changes the event with both requests, so that a page loaded before them is out of date", async () => {

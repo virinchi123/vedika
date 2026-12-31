@@ -819,6 +819,27 @@ describe("the proof file sent with a payment", { skip: !paymentTableExists }, ()
     assert.equal(cleared.body.payment.paymentProofFile, null);
   });
 
+  it("can't be a document that was removed, also at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const file = await createFileRecord();
+    const payment = await createPaymentRecord({ serviceId: service.id });
+    const change = { serviceId: service.id, paymentProofFileId: file.id };
+    let pending: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "File" WHERE "id" = ${file.id} FOR UPDATE`;
+      await tx.file.update({ where: { id: file.id }, data: { removedAt: new Date() } });
+      // Supertest sends a request only once something waits for it.
+      pending = recordPayment(accessToken, { ...change, amount: "900.00" }).then((response) => response);
+      await waitForBlockedStatement('SELECT "servicePackageId"');
+    });
+
+    assertRefused(await pending!, 404, "File not found.");
+    assertRefused(await changePayment(accessToken, payment.id, change), 404, "File not found.");
+    assert.equal(await prisma.payment.count(), 1);
+  });
+
   it("comes with one payment", async () => {
     const accessToken = await registerAndAuthenticate();
     const { service } = await createServiceRecord();

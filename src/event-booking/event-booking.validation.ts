@@ -13,7 +13,7 @@ import type {
   ListEventBookingsInput,
 } from "./event-booking.service.js";
 
-const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
+export const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
   const stringValue = ensureRequiredString(value, fieldName);
   const date = new Date(stringValue);
 
@@ -24,7 +24,7 @@ const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
   return date;
 };
 
-const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null => {
+export const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null => {
   if (value === undefined || value === null) {
     return null;
   }
@@ -48,7 +48,7 @@ const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null =
   return date;
 };
 
-const parseOptionalString = (value: unknown, fieldName: string): string | null => {
+export const parseOptionalString = (value: unknown, fieldName: string): string | null => {
   if (value === undefined || value === null) {
     return null;
   }
@@ -63,7 +63,7 @@ const parseOptionalString = (value: unknown, fieldName: string): string | null =
 
 const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 
-const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
+export const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
   const stringValue = ensureRequiredString(value, fieldName);
 
   if (!dateOnlyPattern.test(stringValue)) {
@@ -115,7 +115,7 @@ const endOfUtcDay = (value: Date): Date => {
   ));
 };
 
-const parseServiceProviderIds = (value: unknown): string[] => {
+export const parseServiceProviderIds = (value: unknown): string[] => {
   if (value === undefined) {
     return [];
   }
@@ -127,7 +127,7 @@ const parseServiceProviderIds = (value: unknown): string[] => {
   return [...new Set(value.map((item, index) => parseId(item, `serviceProviderIds[${index}]`)))];
 };
 
-const parseEventBookingMode = (value: unknown): EventBookingMode => {
+export const parseEventBookingMode = (value: unknown): EventBookingMode => {
   const mode = ensureRequiredString(value, "mode");
 
   if (!Object.values(EventBookingMode).includes(mode as EventBookingMode)) {

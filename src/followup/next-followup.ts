@@ -20,8 +20,10 @@ export type NextFollowup = {
   // Null while it is only suggested.
   id: string | null;
   number: number;
-  // A day, as YYYY-MM-DD.
+  // Days, as YYYY-MM-DD.
   dueDate: string;
+  // What the rule gives for this number, also when that is in the past or another day was chosen.
+  ruleDate: string;
   isSuggested: boolean;
 };
 
@@ -35,19 +37,17 @@ const addDays = (day: string, days: number): string => {
   return toDay(date);
 };
 
-/** The day after the event was created, or two clear days after the previous follow-up, but never a day in the past. */
-export const suggestDueDate = ({
-  createdAt,
-  previousDueDate,
-  today,
-}: {
-  createdAt: Date;
-  previousDueDate: string | null;
-  today: string;
-}): string => {
-  const suggested = previousDueDate === null ? addDays(getDayInIndia(createdAt), 1) : addDays(previousDueDate, 3);
+type RuleInput = { createdAt: Date; previousDueDate: string | null };
 
-  return suggested < today ? today : suggested;
+/** The day after the event was created, or two clear days after the previous follow-up. */
+const getRuleDate = ({ createdAt, previousDueDate }: RuleInput): string =>
+  previousDueDate === null ? addDays(getDayInIndia(createdAt), 1) : addDays(previousDueDate, 3);
+
+/** The day of the rule, but never a day in the past. */
+export const suggestDueDate = ({ today, ...input }: RuleInput & { today: string }): string => {
+  const ruleDate = getRuleDate(input);
+
+  return ruleDate < today ? today : ruleDate;
 };
 
 /** The earliest open follow-up, or else a suggestion. Expects the follow-ups in the order of nextFollowupSelect. */
@@ -58,23 +58,17 @@ export const getNextFollowup = (
   // One without a number is from before there were any, and counts as the first. Two that are open at the same time have
   // the same number, because an older app creates the new one before it deletes the one that it replaces.
   const number = Math.max(1, ...followups.map((each) => (each.number ?? 1) + (each.completedAt === null ? 0 : 1)));
+  const previous = followups.find((each) => each.completedAt !== null && (each.number ?? 1) === number - 1);
+  const ruleInput = { createdAt, previousDueDate: previous === undefined ? null : toDay(previous.dueDate) };
+  const ruleDate = getRuleDate(ruleInput);
   const open = followups.find(({ completedAt }) => completedAt === null);
 
-  if (open !== undefined) {
-    return { id: open.id, number, dueDate: toDay(open.dueDate), isSuggested: false };
-  }
-
-  const previous = followups.find((each) => each.number === number - 1);
-
-  return {
-    id: null,
-    number,
-    dueDate: suggestDueDate({ createdAt, previousDueDate: previous ? toDay(previous.dueDate) : null, today }),
-    isSuggested: true,
-  };
+  return open === undefined
+    ? { id: null, number, dueDate: suggestDueDate({ ...ruleInput, today }), ruleDate, isSuggested: true }
+    : { id: open.id, number, dueDate: toDay(open.dueDate), ruleDate, isSuggested: false };
 };
 
-export const needsNextFollowup = (statusType: EventStatusType): boolean =>
+const needsNextFollowup = (statusType: EventStatusType): boolean =>
   statusType === "PURSUIT" || statusType === "CONFIRMED";
 
 // The functions below expect that the caller has locked the event, so that its follow-ups don't change meanwhile.
@@ -118,6 +112,18 @@ export const createSuggestedFollowup = async (tx: Prisma.TransactionClient, even
 
   if (next.isSuggested) {
     await createFollowup(tx, eventBookingId, next);
+  }
+};
+
+/** Does the same, but only for an event whose status needs a next follow-up. */
+export const ensureNextFollowup = async (tx: Prisma.TransactionClient, eventBookingId: string): Promise<void> => {
+  const { eventStatus } = await tx.eventBooking.findUniqueOrThrow({
+    where: { id: eventBookingId },
+    select: { eventStatus: { select: { type: true } } },
+  });
+
+  if (needsNextFollowup(eventStatus.type)) {
+    await createSuggestedFollowup(tx, eventBookingId);
   }
 };
 

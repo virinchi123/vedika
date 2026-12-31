@@ -19,6 +19,16 @@ export const lockEventBooking = async (tx: Prisma.TransactionClient, id: string)
   return eventBooking;
 };
 
+/** Locks the event too, and gives what a save compares its changes with. */
+export const lockEventBookingForSave = async (tx: Prisma.TransactionClient, id: string) => {
+  await lockEventBooking(tx, id);
+
+  return tx.eventBooking.findUniqueOrThrow({
+    where: { id },
+    select: { updatedAt: true, eventStatusId: true, eventTypeId: true, bookingStart: true, bookingEnd: true },
+  });
+};
+
 // So that the changes of a page that was loaded before this one are refused.
 export const touchEventBooking = async (tx: Prisma.TransactionClient, id: string): Promise<void> => {
   await tx.eventBooking.update({ where: { id }, data: { updatedAt: new Date() }, select: { id: true } });

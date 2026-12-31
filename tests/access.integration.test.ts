@@ -227,6 +227,8 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /customer-interactions/:id": { id: records.customerInteraction.id },
     "POST /customer-interactions": { body: customerInteraction },
     "PUT /customer-interactions/:id": { id: records.customerInteraction.id, body: customerInteraction },
+    // After the one that turns it from a walk-in into a call.
+    "GET /customer-interactions/:id/event-suggestions": { id: records.customerInteraction.id },
     "PUT /customer-interactions/:id/event-bookings/:eventBookingId": {
       id: records.customerInteraction.id,
       eventBookingId: records.eventBooking.id,
@@ -293,6 +295,9 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "DELETE /service-providers/:id": { id: unused.serviceProvider.id },
   };
 };
+
+// They are part of tagging a call, so they ask for business.write themselves.
+const readsForWriters = ["GET /customer-interactions/:id/event-suggestions"];
 
 const splitRoute = (route: string) => {
   const [method, template] = route.split(" ") as [string, string];
@@ -629,7 +634,7 @@ describe("business routes", () => {
     ["a Vendor", () => authenticateVendorAs(), false],
     ["a user without a role", () => authenticateAs(), false],
   ] as const) {
-    it(`let ${caller} ${canRead ? "read everything and change nothing" : "read and change nothing"}`, async (context) => {
+    it(`let ${caller} ${canRead ? "read everything except what is for tagging, and change nothing" : "read and change nothing"}`, async (context) => {
       context.mock.method(console, "info", () => undefined);
       const accessToken = await authenticate();
       const requests = Object.entries(buildRequests(await createRecords()));
@@ -638,14 +643,16 @@ describe("business routes", () => {
       for (const [route, businessRequest] of requests) {
         const { method, template, isRead } = splitRoute(route);
         const { id = "", query = "" } = businessRequest;
+        const passesRouter = isRead && canRead;
+        const isAnswered = passesRouter && !readsForWriters.includes(route);
 
         if (isRead) {
           const head = await send("HEAD", template.replace(":id", id) + query, accessToken);
 
-          assert.equal(head.status, canRead ? 200 : 403, `HEAD ${template}`);
+          assert.equal(head.status, isAnswered ? 200 : 403, `HEAD ${template}`);
         }
 
-        if (isRead && canRead) {
+        if (isAnswered) {
           const response = await sendRoute(route, businessRequest, accessToken);
 
           assert.equal(response.status, 200, `${route}: ${response.text}`);
@@ -659,8 +666,8 @@ describe("business routes", () => {
           template.toUpperCase().replace(":ID", id) + query,
           // Would be 404 or 400 for someone with access.
           `${template.replace(":id", "unknown")}?limit=invalid`,
-          `${template.replace(":id", "%zz")}`,
-          `${template}/no/such/route`,
+          // These reach no route, so only the router can deny them.
+          ...(passesRouter ? [] : [`${template.replace(":id", "%zz")}`, `${template}/no/such/route`]),
         ]) {
           await assertDenied(send(method, url, accessToken), `${method} ${url}`);
           await assertDenied(send(method, url, accessToken, businessRequest.body ?? {}), `${method} ${url} with a body`);

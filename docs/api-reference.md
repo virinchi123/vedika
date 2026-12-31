@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `81` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `53` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `82` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `54` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -23,6 +23,7 @@ Vedika exposes `81` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - Every `/users` and `/role-assignments` endpoint needs Admin.
   - On `/service-categories` and `/service-grades`, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin.
   - `GET /stored-files`, `POST /stored-files/details` and `POST /stored-files/links` need Admin, Manager or Viewer. The other `/stored-files` endpoints need Admin or Manager.
+  - `GET /customer-interactions/{id}/event-suggestions` needs Admin or Manager, because it is part of tagging a call.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Only an Admin can change the booking start and end of a saved event. See [PUT /event-bookings/{id}](#put-event-bookingsid).
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
@@ -2761,6 +2762,51 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
 ```
 
 - Common errors:
+  - `400` with `customerInteractionId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` customer interaction not found
+
+### GET /customer-interactions/{id}/event-suggestions
+
+Returns the event bookings that a call may belong to: those that it is linked to, and those that have the other person's number in any of their three phone numbers, however it was typed.
+
+- Auth: bearer access token of an Admin or a Manager required
+- Path params:
+  - `id: string`
+- Success `200`:
+
+```json
+{
+  "otherNumber": "9000000001",
+  "eventCards": [
+    {
+      "id": "uuid",
+      "eventType": {
+        "id": "uuid",
+        "name": "Wedding"
+      },
+      "customerName": "Priya Sharma",
+      "eventStatus": {
+        "id": "uuid",
+        "name": "Booked",
+        "type": "CONFIRMED"
+      },
+      "bookingStart": "2026-04-20T10:00:00.000Z",
+      "callCount": 2
+    }
+  ],
+  "hasMore": false
+}
+```
+
+- `otherNumber` is the receiver of a `PHONE_OUT` call, and the caller of any other. It is `null` when the call has no call record. Then only the linked event bookings are returned.
+- An event booking can have any status. One of the type `CLOSED` is only suggested when it starts within the [Event Match Window](#event-match-window) before or after the call. The window is counted in days in `Asia/Kolkata`, with its first and last day included.
+- Linked event bookings come first, also when neither the number nor the window fits. Then the one that starts nearest to the call is first, whether it is before or after it.
+- At most `100` are returned. `hasMore` says whether there are others.
+- `callCount` is the number of calls linked to the event booking, without its walk-ins.
+- Common errors:
+  - `400` with `Only a call has suggestions.` for a `WALK_IN`
   - `400` with `customerInteractionId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action

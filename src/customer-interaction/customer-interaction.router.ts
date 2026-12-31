@@ -1,6 +1,8 @@
+import { requirePermission } from "../access/require-permission.js";
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import { parseEventBookingId } from "../event-booking/event-booking.validation.js";
+import { suggestEvents } from "../event-booking/event-suggestions.js";
 import {
   replaceCustomerInteractionEventBookings,
   createCustomerInteraction,
@@ -48,6 +50,15 @@ export const customerInteractionRouter = createCrudRouter({
     handler: deleteCustomerInteraction,
   },
 });
+
+// Only for those who can tag the call, though it changes nothing.
+customerInteractionRouter.get(
+  "/:id/event-suggestions",
+  requirePermission("business.write"),
+  asyncHandler(async (request, response) => {
+    response.status(200).json(await suggestEvents(parseCustomerInteractionId(request.params.id)));
+  }),
+);
 
 customerInteractionRouter.patch(
   "/:id/event-bookings",

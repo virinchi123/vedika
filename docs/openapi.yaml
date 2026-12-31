@@ -14,8 +14,9 @@ info:
     doesn't list, and `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
-    read them. Everyone else gets 403. Only Admins can use the /users and /role-assignments routes, and only they can
-    change service categories, service grades, and the booking start and end of a saved event.
+    read them, except for the event suggestions of a call. Everyone else gets 403. Only Admins can use the /users and
+    /role-assignments routes, and only they can change service categories, service grades, and the booking start and
+    end of a saved event.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -2885,6 +2886,40 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
+  /customer-interactions/{id}/event-suggestions:
+    get:
+      tags: [Customer Interactions]
+      operationId: listCustomerInteractionEventSuggestions
+      summary: List the event bookings that a call may belong to
+      description: |
+        Returns the event bookings that the call is linked to, and those that have the other person's number in any of
+        their three phone numbers, however it was typed. One with a status of the type `CLOSED` is only suggested when
+        it starts within the Event Match Window before or after the call, counted in days in `Asia/Kolkata`.
+
+        Linked ones come first, also when neither the number nor the window fits. Then the one that starts nearest to
+        the call is first. At most 100 are returned.
+
+        Only an Admin or a Manager can use it, because it is part of tagging a call. A `WALK_IN` gets 400.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: The suggestions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSuggestions'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+
   /customer-interactions/{id}/event-bookings:
     patch:
       tags: [Customer Interactions]
@@ -5590,6 +5625,58 @@ components:
       properties:
         customerInteraction:
           $ref: '#/components/schemas/CustomerInteraction'
+
+    EventCard:
+      type: object
+      description: What staff see of an event booking when they look for the one that a call belongs to.
+      required: [id, eventType, customerName, eventStatus, bookingStart, callCount]
+      properties:
+        id:
+          type: string
+        eventType:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+        customerName:
+          type: string
+        eventStatus:
+          type: object
+          required: [id, name, type]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            type:
+              $ref: '#/components/schemas/EventStatusType'
+        bookingStart:
+          type: string
+          format: date-time
+        callCount:
+          type: integer
+          description: The number of calls linked to the event booking, without its walk-ins.
+
+    EventSuggestions:
+      type: object
+      required: [otherNumber, eventCards, hasMore]
+      properties:
+        otherNumber:
+          type: string
+          nullable: true
+          description: |
+            The receiver of a `PHONE_OUT` call, and the caller of any other. Is `null` when the call has no call record.
+        eventCards:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/EventCard'
+        hasMore:
+          type: boolean
+          description: Whether there are more than the 100 that are returned.
 
     CustomerInteractionListEnvelope:
       type: object

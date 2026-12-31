@@ -1945,12 +1945,13 @@ Does the same as `POST /call-records/fetches`, but stops after 240 seconds. Clou
 
 ### GET /calendar-events
 
-Lists merged calendar events for a bounded date range.
+Lists merged calendar events for a bounded date range. Followups that are done are left out unless `includeDone` is `true`.
 
 - Auth: bearer access token required
 - Query params:
   - `fromDate: string` required, `YYYY-MM-DD`
   - `toDate: string` required, `YYYY-MM-DD`
+  - `includeDone?: boolean`
   - `limit?: integer`
   - `cursor?: string`
 - Success `200`:
@@ -1978,7 +1979,7 @@ Lists merged calendar events for a bounded date range.
 ```
 
 - Common errors:
-  - `400` missing or invalid `fromDate` / `toDate`, or `fromDate > toDate`
+  - `400` missing or invalid `fromDate` / `toDate`, `fromDate > toDate`, or invalid `includeDone`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
 
@@ -2278,7 +2279,7 @@ Lists event bookings using cursor pagination. Filters can be combined, and date 
 
 ### GET /event-bookings/{id}
 
-Returns one event booking by id, including linked `serviceProviderIds`, backing `services` and its `serviceConfiguration`: the service categories that apply to the event, by name, and how they are offered.
+Returns one event booking by id, including linked `serviceProviderIds`, backing `services`, its `nextFollowup` and its `serviceConfiguration`: the service categories that apply to the event, by name, and how they are offered.
 
 - Auth: bearer access token required
 - Path params:
@@ -2337,12 +2338,19 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
           }
         }
       ]
+    },
+    "nextFollowup": {
+      "id": "uuid",
+      "number": 2,
+      "dueDate": "2026-04-24",
+      "isSuggested": false
     }
   }
 }
 ```
 
 - `mode` is `null` until one is chosen. `servicePackage` is `null` when none is chosen, and always in the mode `ALA_CARTE`.
+- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
 - Common errors:
   - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -2351,7 +2359,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
 
 ### POST /event-bookings
 
-Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled.
+Creates an event booking. `serviceProviderIds` can be supplied; each selected provider is linked to the booking and synced to a backing `Service` row. The response currently does not echo provider ids back. The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. The first followup is created with the event. It is due on the next day, counted in Asia/Kolkata.
 
 - Auth: bearer access token required
 - Request body:
@@ -2510,7 +2518,7 @@ Changes only the event status. The event's other fields, linked providers, `Serv
 
 ### DELETE /event-bookings/{id}
 
-Deletes an event booking by id. Linked `Service` rows are deleted automatically.
+Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
 
 - Auth: bearer access token required
 - Path params:
@@ -2799,7 +2807,7 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
 
 ### GET /followups
 
-Lists followups using cursor pagination. Filters support exact-match values only.
+Lists followups using cursor pagination. Filters support exact-match values only. Followups that are done are left out unless `includeDone` is `true`.
 
 - Auth: bearer access token required
 - Query params:
@@ -2809,6 +2817,7 @@ Lists followups using cursor pagination. Filters support exact-match values only
   - `type?: BOOKING | SERVICE`
   - `eventBookingId?: string`
   - `serviceProviderId?: string`
+  - `includeDone?: boolean`
 - Success `200`:
 
 ```json
@@ -2823,7 +2832,9 @@ Lists followups using cursor pagination. Filters support exact-match values only
       "description": "Call customer with update",
       "eventBookingId": "uuid",
       "serviceProviderId": null,
-      "customerInteractionId": null
+      "customerInteractionId": null,
+      "number": 1,
+      "completedAt": null
     }
   ],
   "pageInfo": {
@@ -2835,7 +2846,7 @@ Lists followups using cursor pagination. Filters support exact-match values only
 ```
 
 - Common errors:
-  - `400` invalid `limit`, `cursor`, `dueDate`, or `type`
+  - `400` invalid `limit`, `cursor`, `dueDate`, `type`, or `includeDone`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
 
@@ -2859,11 +2870,15 @@ Returns one followup by id.
     "description": "Call customer with update",
     "eventBookingId": "uuid",
     "serviceProviderId": null,
-    "customerInteractionId": null
+    "customerInteractionId": null,
+    "number": 1,
+    "completedAt": null
   }
 }
 ```
 
+- `number` counts the followups of an event, from 1. It is `null` for followups of a service provider, and for open ones from before there were numbers.
+- `completedAt` is `null` while the followup is open.
 - Common errors:
   - `400` with `followupId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -2872,7 +2887,7 @@ Returns one followup by id.
 
 ### POST /followups
 
-Creates a followup. `BOOKING` followups require `eventBookingId`; `SERVICE` followups require `serviceProviderId`. `customerInteractionId` is optional for both.
+Creates a followup. `BOOKING` followups require `eventBookingId`; `SERVICE` followups require `serviceProviderId`. `customerInteractionId` is optional for both. A followup of an event gets the number that follows the last one that is done, so one that is added beside an open one has the same number. The event's `updatedAt` changes too.
 
 - Auth: bearer access token required
 - Request body for `BOOKING`:
@@ -2912,7 +2927,9 @@ Creates a followup. `BOOKING` followups require `eventBookingId`; `SERVICE` foll
     "description": "Call customer with update",
     "eventBookingId": "uuid",
     "serviceProviderId": null,
-    "customerInteractionId": "uuid"
+    "customerInteractionId": "uuid",
+    "number": 1,
+    "completedAt": null
   }
 }
 ```
@@ -2923,9 +2940,39 @@ Creates a followup. `BOOKING` followups require `eventBookingId`; `SERVICE` foll
   - `403` the user's roles don't allow this action
   - `404` referenced event booking, service provider, or customer interaction not found
 
+### POST /followups/{id}/done
+
+Marks a followup of an event done, and changes the event's status when `eventStatusId` is given, with the rules of [PATCH /event-bookings/{id}/status](#patch-event-bookingsidstatus). When a change is refused, nothing is saved.
+
+If the event then has a status of the type `PURSUIT` or `CONFIRMED` and no other open followup, the next one is created with the suggested date: two clear days after the date of this one, or today if that has passed.
+
+A followup that is already done isn't changed again. The answer is then the event as it is, or `409` when `eventStatusId` isn't the status that the event has.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body, which can be omitted together with `eventStatusId` when the event keeps its status:
+
+```json
+{
+  "eventStatusId": "uuid"
+}
+```
+
+- Success `200`: the event booking, in the same shape as the answer of [GET /event-bookings/{id}](#get-event-bookingsid)
+- Common errors:
+  - `400` `null` or blank `eventStatusId`
+  - `400` with `Only a follow-up of an event can be marked done.`
+  - `400` with `followupId must not contain control characters.` or the same message for `eventStatusId`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Followup not found.`, `Event booking not found.` or `Event status not found.`
+  - `409` with `Someone else has already followed up on this event.`
+  - `409` with the messages of `PATCH /event-bookings/{id}/status`
+
 ### DELETE /followups/{id}
 
-Deletes a followup by id.
+Deletes a followup by id. For a followup of an event, the event's `updatedAt` changes too.
 
 - Auth: bearer access token required
 - Path params:

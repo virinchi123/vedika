@@ -6,6 +6,12 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { FollowupType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import {
+  changeLockedEventBookingStatus,
+  getEventBookingById,
+  lockEventBooking,
+  type EventBookingDetailResponse,
+} from "../event-booking/event-booking.service.js";
+import {
   buildCreatedAtDescCursorOrderBy,
   buildCreatedAtDescCursorWhere,
   buildCursorPage,
@@ -15,6 +21,12 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
+import {
+  createSuggestedFollowup,
+  getNextFollowupNumber,
+  markFollowupDone,
+  needsNextFollowup,
+} from "./next-followup.js";
 
 const followupSelect = {
   id: true,
@@ -26,6 +38,8 @@ const followupSelect = {
   eventBookingId: true,
   serviceProviderId: true,
   customerInteractionId: true,
+  number: true,
+  completedAt: true,
 } satisfies FollowupSelect;
 
 type FollowupRecord = FollowupGetPayload<{
@@ -48,11 +62,11 @@ export type ListFollowupsInput = CursorPageParams<FollowupListCursor> & {
   type: FollowupType | null;
   eventBookingId: string | null;
   serviceProviderId: string | null;
+  includeDone: boolean;
 };
 export type ListFollowupsResponse = CursorListResult<FollowupResponse>;
 
 const followupNotFoundError = () => new HttpError(404, "Followup not found.");
-const eventBookingNotFoundError = () => new HttpError(404, "Event booking not found.");
 const serviceProviderNotFoundError = () => new HttpError(404, "Service provider not found.");
 const customerInteractionNotFoundError = () =>
   new HttpError(404, "Customer interaction not found.");
@@ -61,31 +75,17 @@ const isForeignKeyError = (error: unknown): boolean => {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
 };
 
-const assertEventBookingExists = async (id: string | null): Promise<void> => {
-  if (id === null) {
-    return;
-  }
-
-  const eventBooking = await prisma.eventBooking.findUnique({
-    where: {
-      id,
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (eventBooking === null) {
-    throw eventBookingNotFoundError();
-  }
+// So that the changes of a page that was loaded before this one are refused.
+const touchEventBooking = async (tx: Prisma.TransactionClient, id: string): Promise<void> => {
+  await tx.eventBooking.update({ where: { id }, data: { updatedAt: new Date() }, select: { id: true } });
 };
 
-const assertServiceProviderExists = async (id: string | null): Promise<void> => {
+const assertServiceProviderExists = async (tx: Prisma.TransactionClient, id: string | null): Promise<void> => {
   if (id === null) {
     return;
   }
 
-  const serviceProvider = await prisma.serviceProvider.findUnique({
+  const serviceProvider = await tx.serviceProvider.findUnique({
     where: {
       id,
     },
@@ -99,12 +99,12 @@ const assertServiceProviderExists = async (id: string | null): Promise<void> => 
   }
 };
 
-const assertCustomerInteractionExists = async (id: string | null): Promise<void> => {
+const assertCustomerInteractionExists = async (tx: Prisma.TransactionClient, id: string | null): Promise<void> => {
   if (id === null) {
     return;
   }
 
-  const customerInteraction = await prisma.customerInteraction.findUnique({
+  const customerInteraction = await tx.customerInteraction.findUnique({
     where: {
       id,
     },
@@ -119,28 +119,31 @@ const assertCustomerInteractionExists = async (id: string | null): Promise<void>
 };
 
 export const createFollowup = async (data: FollowupPayload): Promise<FollowupResponse> => {
-  await assertEventBookingExists(data.eventBookingId);
-  await assertServiceProviderExists(data.serviceProviderId);
-  await assertCustomerInteractionExists(data.customerInteractionId);
+  const { eventBookingId } = data;
 
   try {
-    return await prisma.followup.create({
-      data,
-      select: followupSelect,
+    return await prisma.$transaction(async (tx) => {
+      if (eventBookingId !== null) {
+        await lockEventBooking(tx, eventBookingId);
+      }
+
+      await assertServiceProviderExists(tx, data.serviceProviderId);
+      await assertCustomerInteractionExists(tx, data.customerInteractionId);
+
+      if (eventBookingId === null) {
+        return tx.followup.create({ data, select: followupSelect });
+      }
+
+      const number = await getNextFollowupNumber(tx, eventBookingId);
+      const followup = await tx.followup.create({ data: { ...data, number }, select: followupSelect });
+      await touchEventBooking(tx, eventBookingId);
+
+      return followup;
     });
   } catch (error) {
+    // The event is locked, so it can't have disappeared.
     if (isForeignKeyError(error)) {
-      if (data.eventBookingId !== null) {
-        throw eventBookingNotFoundError();
-      }
-
-      if (data.serviceProviderId !== null) {
-        throw serviceProviderNotFoundError();
-      }
-
-      if (data.customerInteractionId !== null) {
-        throw customerInteractionNotFoundError();
-      }
+      throw data.serviceProviderId === null ? customerInteractionNotFoundError() : serviceProviderNotFoundError();
     }
 
     throw error;
@@ -169,6 +172,7 @@ export const listFollowups = async ({
   type,
   eventBookingId,
   serviceProviderId,
+  includeDone,
 }: ListFollowupsInput): Promise<ListFollowupsResponse> => {
   const whereConditions: Prisma.FollowupWhereInput[] = [];
   const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
@@ -201,6 +205,12 @@ export const listFollowups = async ({
     });
   }
 
+  if (!includeDone) {
+    whereConditions.push({
+      completedAt: null,
+    });
+  }
+
   const followups = await prisma.followup.findMany({
     where:
       whereConditions.length === 0
@@ -222,21 +232,61 @@ export const listFollowups = async ({
   });
 };
 
-export const deleteFollowup = async (id: string): Promise<void> => {
-  try {
-    await prisma.followup.delete({
-      where: {
-        id,
-      },
-    });
-  } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2025"
-    ) {
+/** Marks a follow-up of an event done, changes the event's status when one is given, and creates the next follow-up. */
+export const completeFollowup = async (
+  id: string,
+  eventStatusId: string | undefined,
+): Promise<EventBookingDetailResponse> => {
+  const { eventBookingId } = await getFollowupById(id);
+
+  if (eventBookingId === null) {
+    throw new HttpError(400, "Only a follow-up of an event can be marked done.");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const { eventStatusId: currentStatusId } = await lockEventBooking(tx, eventBookingId);
+    // Read after the event was locked, because someone else may have deleted it or marked it done until then.
+    const followup = await tx.followup.findUnique({ where: { id }, select: { completedAt: true } });
+
+    if (followup === null) {
       throw followupNotFoundError();
     }
 
-    throw error;
-  }
+    const nextStatusId = eventStatusId ?? currentStatusId;
+
+    if (followup.completedAt === null) {
+      await changeLockedEventBookingStatus(tx, eventBookingId, currentStatusId, nextStatusId);
+      await markFollowupDone(tx, eventBookingId, id);
+      const status = await tx.eventStatus.findUniqueOrThrow({ where: { id: nextStatusId }, select: { type: true } });
+
+      if (needsNextFollowup(status.type)) {
+        await createSuggestedFollowup(tx, eventBookingId);
+      }
+    } else if (nextStatusId !== currentStatusId) {
+      throw new HttpError(409, "Someone else has already followed up on this event.");
+    }
+
+    return getEventBookingById(eventBookingId, tx);
+  });
+};
+
+export const deleteFollowup = async (id: string): Promise<void> => {
+  const { eventBookingId } = await getFollowupById(id);
+
+  await prisma.$transaction(async (tx) => {
+    if (eventBookingId !== null) {
+      await lockEventBooking(tx, eventBookingId);
+    }
+
+    // Someone else may have deleted it since it was read.
+    const { count } = await tx.followup.deleteMany({ where: { id } });
+
+    if (count === 0) {
+      throw followupNotFoundError();
+    }
+
+    if (eventBookingId !== null) {
+      await touchEventBooking(tx, eventBookingId);
+    }
+  });
 };

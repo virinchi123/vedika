@@ -5,6 +5,7 @@ import {
   ensureObject,
   ensureRequiredString,
   parseId,
+  parseOptionalBooleanQueryParam,
   parseOptionalId,
 } from "../lib/crud-validation.js";
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
@@ -244,31 +245,6 @@ const addCalendarDays = (date: CalendarDate, days: number): CalendarDate => {
 
 const getStartOfIndiaCalendarDate = ({ year, month, day }: CalendarDate): Date =>
   new Date(Date.UTC(year, month - 1, day) - indiaUtcOffsetMilliseconds);
-
-const parseOptionalBooleanQueryParam = (
-  value: unknown,
-  fieldName: string,
-): boolean => {
-  if (value === undefined || value === null) {
-    return false;
-  }
-
-  if (Array.isArray(value) || typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a boolean.`);
-  }
-
-  const normalizedValue = value.trim().toLowerCase();
-
-  if (normalizedValue === "true") {
-    return true;
-  }
-
-  if (normalizedValue === "false" || normalizedValue === "") {
-    return false;
-  }
-
-  throw new HttpError(400, `${fieldName} must be a boolean.`);
-};
 
 const parseNullableBooleanQueryParam = (
   value: unknown,

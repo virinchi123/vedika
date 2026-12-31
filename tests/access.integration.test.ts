@@ -248,6 +248,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "POST /followups": {
       body: { dueDate: "2026-05-24T10:00:00.000Z", type: "BOOKING", eventBookingId: records.eventBooking.id },
     },
+    "POST /followups/:id/done": { id: records.followup.id, body: { eventStatusId: records.nextEventStatus.id } },
     "DELETE /followups/:id": { id: records.followup.id },
     "GET /payments": {},
     "GET /payments/:id": { id: records.payment.id },
@@ -537,6 +538,7 @@ describe("business routes", () => {
       ["POST /followups", { eventBookingId: badId }, "eventBookingId"],
       ["POST /followups", { ...serviceFollowup, serviceProviderId: badId }, "serviceProviderId"],
       ["POST /followups", { customerInteractionId: badId }, "customerInteractionId"],
+      ["POST /followups/:id/done", { eventStatusId: badId }, "eventStatusId"],
       ["POST /payments", { serviceId: badId }, "serviceId"],
       ["POST /payments", { paymentProofFileId: badId }, "paymentProofFileId"],
       ["POST /service-packages", { serviceCategoryId: badId }, "serviceCategoryId"],

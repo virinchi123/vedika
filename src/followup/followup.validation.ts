@@ -1,7 +1,13 @@
 import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { FollowupType } from "../generated/prisma/enums.js";
-import { createCrudValidators, ensureObject, parseOptionalId } from "../lib/crud-validation.js";
+import {
+  createCrudValidators,
+  ensureObject,
+  parseId,
+  parseOptionalBooleanQueryParam,
+  parseOptionalId,
+} from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   FollowupListCursor,
@@ -112,7 +118,15 @@ export const parseListFollowupsInput = (value: unknown): ListFollowupsInput => {
     type,
     eventBookingId,
     serviceProviderId,
+    includeDone: parseOptionalBooleanQueryParam(query.includeDone, "includeDone"),
   };
+};
+
+/** The new event status. Without one, or without a body, the event keeps the status that it has. */
+export const parseCompleteFollowupInput = (value: unknown): string | undefined => {
+  const { eventStatusId } = value === undefined ? {} : ensureObject(value, "body");
+
+  return eventStatusId === undefined ? undefined : parseId(eventStatusId, "eventStatusId");
 };
 
 export const parseFollowupId = followupValidators.parseId;

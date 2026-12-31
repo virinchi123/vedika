@@ -1872,7 +1872,7 @@ paths:
 
         The feed includes followups whose `dueDate` falls inside the requested date range and event bookings whose
         `muhurat` falls inside the requested date range. Both `fromDate` and `toDate` are required and inclusive
-        across the full UTC day.
+        across the full UTC day. Followups that are done are left out unless `includeDone` is `true`.
       security:
         - bearerAuth: []
       parameters:
@@ -1892,6 +1892,12 @@ paths:
           schema:
             type: string
             format: date
+        - name: includeDone
+          in: query
+          description: With `true`, followups that are done are included. They are left out otherwise.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Paginated calendar events
@@ -2257,6 +2263,8 @@ paths:
 
         The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. Otherwise the
         answer is 400.
+
+        The first followup is created with the event. It is due on the next day, counted in Asia/Kolkata.
       security:
         - bearerAuth: []
       requestBody:
@@ -2291,8 +2299,8 @@ paths:
       operationId: getEventBookingById
       summary: Get event booking by id
       description: |
-        Returns a single event booking by id, including linked `serviceProviderIds`, backing `services` and its
-        `serviceConfiguration`.
+        Returns a single event booking by id, including linked `serviceProviderIds`, backing `services`, its
+        `serviceConfiguration` and its `nextFollowup`.
 
         `serviceProviderIds` are sorted ascending by id. `services` are sorted ascending by `serviceProviderId`.
       security:
@@ -2401,7 +2409,7 @@ paths:
       tags: [Event Bookings]
       operationId: deleteEventBooking
       summary: Delete event booking
-      description: Deletes an event booking by id. Linked `Service` rows are deleted automatically.
+      description: Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
       security:
         - bearerAuth: []
       parameters:
@@ -2747,7 +2755,10 @@ paths:
       tags: [Followups]
       operationId: listFollowups
       summary: List followups
-      description: Returns followups in descending created-at order using cursor pagination and exact-match filters.
+      description: |
+        Returns followups in descending created-at order using cursor pagination and exact-match filters.
+
+        Followups that are done are left out unless `includeDone` is `true`.
       security:
         - bearerAuth: []
       parameters:
@@ -2776,6 +2787,12 @@ paths:
           schema:
             type: string
             minLength: 1
+        - name: includeDone
+          in: query
+          description: With `true`, followups that are done are included. They are left out otherwise.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Paginated followups
@@ -2798,6 +2815,9 @@ paths:
 
         `BOOKING` followups require `eventBookingId`; `SERVICE` followups require `serviceProviderId`.
         `customerInteractionId` is optional for both variants.
+
+        A followup of an event gets the number that follows the last one that is done, so one that is added beside an
+        open one has the same number. The event's `updatedAt` changes too.
       security:
         - bearerAuth: []
       requestBody:
@@ -2855,7 +2875,7 @@ paths:
       tags: [Followups]
       operationId: deleteFollowup
       summary: Delete followup
-      description: Deletes a followup by id.
+      description: Deletes a followup by id. For a followup of an event, the event's `updatedAt` changes too.
       security:
         - bearerAuth: []
       parameters:
@@ -2871,6 +2891,77 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+
+  /followups/{id}/done:
+    post:
+      tags: [Followups]
+      operationId: completeFollowup
+      summary: Mark followup done
+      description: |
+        Marks a followup of an event done, and changes the event's status when `eventStatusId` is given, with the rules
+        of `PATCH /event-bookings/{id}/status`. When a change is refused, nothing is saved.
+
+        If the event then has a status of the type `PURSUIT` or `CONFIRMED` and no other open followup, the next one is
+        created with the suggested date: two clear days after the date of this one, or today if that has passed.
+
+        A followup that is already done isn't changed again. The answer is then the event as it is, or 409 when
+        `eventStatusId` isn't the status that the event has.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FollowupCompletionRequest'
+      responses:
+        '200':
+          description: The event booking, as `GET /event-bookings/{id}` returns it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400':
+          description: The id or the body is invalid, or the followup is one of a service provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notOfAnEvent:
+                  value:
+                    error: Only a follow-up of an event can be marked done.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: |
+            The followup is already done and the event has another status, or the status change is refused as in
+            `PATCH /event-bookings/{id}/status`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyDone:
+                  value:
+                    error: Someone else has already followed up on this event.
+                changeNotAllowed:
+                  value:
+                    error: An event can't move from Pursuit to Closed.
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
 components:
   headers:
@@ -4777,7 +4868,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/EventBooking'
         - type: object
-          required: [serviceProviderIds, services, serviceConfiguration]
+          required: [serviceProviderIds, services, serviceConfiguration, nextFollowup]
           properties:
             serviceProviderIds:
               type: array
@@ -4791,6 +4882,29 @@ components:
                 $ref: '#/components/schemas/EventBookingService'
             serviceConfiguration:
               $ref: '#/components/schemas/EventServiceConfiguration'
+            nextFollowup:
+              $ref: '#/components/schemas/NextFollowup'
+
+    NextFollowup:
+      type: object
+      description: |
+        The earliest open followup of the event. Without one it is a suggestion that isn't stored: the day after the
+        event was created, or two clear days after the last followup that is done, but never a day in the past. Days
+        are counted in Asia/Kolkata.
+      required: [id, number, dueDate, isSuggested]
+      properties:
+        id:
+          type: string
+          nullable: true
+          description: Is `null` for a suggestion.
+        number:
+          type: integer
+          minimum: 1
+        dueDate:
+          type: string
+          format: date
+        isSuggested:
+          type: boolean
 
     EventServiceConfiguration:
       type: object
@@ -5064,7 +5178,9 @@ components:
           description,
           eventBookingId,
           serviceProviderId,
-          customerInteractionId
+          customerInteractionId,
+          number,
+          completedAt
         ]
       properties:
         id:
@@ -5092,6 +5208,26 @@ components:
         customerInteractionId:
           type: string
           nullable: true
+
+        number:
+          type: integer
+          nullable: true
+          description: |
+            Counts the followups of an event, from 1. Is `null` for followups of a service provider, and for open ones
+            from before there were numbers.
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the followup was marked done. Is `null` while it is open.
+
+    FollowupCompletionRequest:
+      type: object
+      properties:
+        eventStatusId:
+          type: string
+          minLength: 1
+          description: The event's new status. When it is omitted, the event keeps the status that it has.
 
     FollowupEnvelope:
       type: object

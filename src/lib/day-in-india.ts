@@ -9,3 +9,7 @@ export const parseDayInIndia = (name: string, value: string): Date => {
 
   return new Date(`${value}T00:00:00+05:30`);
 };
+
+/** The day that it is in India at this time, as YYYY-MM-DD. */
+export const getDayInIndia = (time: Date): string =>
+  new Date(time.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);

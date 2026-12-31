@@ -2,6 +2,7 @@ import { HttpError } from "../auth/http-error.js";
 import {
   ensureObject,
   ensureRequiredString,
+  parseOptionalBooleanQueryParam,
 } from "../lib/crud-validation.js";
 import { decodeCursor, parseCursorDate, parseCursorPageParams } from "../lib/listing.js";
 import type {
@@ -106,5 +107,6 @@ export const parseListCalendarEventsInput = (
     ...pageParams,
     fromDate: startOfUtcDay(fromDateValue),
     toDate: endOfUtcDay(toDateValue),
+    includeDone: parseOptionalBooleanQueryParam(query.includeDone, "includeDone"),
   };
 };

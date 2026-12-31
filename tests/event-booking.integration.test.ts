@@ -1691,7 +1691,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
     assert.equal((await readEvent(id)).eventStatusId, references.eventStatus.id);
   });
 
-  it("don't stop a follow-up from being added while the event's status changes", async () => {
+  it("don't stop a file from being added while the event's status changes", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
     const nextStatus = await createEventStatus("CONFIRMED");
@@ -1704,9 +1704,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
       pending = updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId: nextStatus.id }));
       await waitForBlockedStatement(lockStatuses);
       // Not part of this transaction: it would wait here if the update locked the event more strongly than needed.
-      await prisma.followup.create({
-        data: { type: "BOOKING", dueDate: new Date("2026-04-21T10:00:00.000Z"), eventBookingId: id },
-      });
+      await prisma.file.create({ data: { gcsPath: "files/new.pdf", extension: "pdf", eventBookingId: id } });
     });
 
     const response = await pending!;

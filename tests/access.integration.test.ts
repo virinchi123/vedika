@@ -212,6 +212,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       body: { baseUpdatedAt: records.eventBooking.updatedAt, details: { customerName: "Ananya Rao" } },
     },
     "POST /event-bookings": { body: eventBooking },
+    "POST /event-bookings/search": { body: { name: "Priya" } },
     "PUT /event-bookings/:id": { id: records.eventBooking.id, body: eventBooking },
     "PATCH /event-bookings/:id/status": {
       id: records.eventBooking.id,
@@ -298,6 +299,9 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
 
 // They are part of tagging a call, so they ask for business.write themselves.
 const readsForWriters = ["GET /customer-interactions/:id/event-suggestions"];
+
+// A POST, so that names don't stand in request logs, but it changes nothing.
+const postsThatRead = ["POST /event-bookings/search"];
 
 const splitRoute = (route: string) => {
   const [method, template] = route.split(" ") as [string, string];
@@ -621,7 +625,7 @@ describe("business routes", () => {
         assert.ok(response.ok, `${route}: ${response.status} ${response.text}`);
 
         // Proves that these requests would show up in the "changes nothing" tests.
-        if (!splitRoute(route).isRead) {
+        if (!splitRoute(route).isRead && !postsThatRead.includes(route)) {
           assert.notDeepEqual(await readDatabase(), before, route);
         }
       }

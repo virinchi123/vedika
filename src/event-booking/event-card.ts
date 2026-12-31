@@ -1,5 +1,6 @@
 import type { EventStatusType } from "../generated/prisma/enums.js";
 import type { EventBookingGetPayload, EventBookingSelect } from "../generated/prisma/models/EventBooking.js";
+import { prisma } from "../lib/prisma.js";
 
 /** What staff see of an event when they look for the one that a call belongs to. */
 export type EventCard = {
@@ -29,3 +30,10 @@ export const toEventCard = ({
   bookingStart: bookingStart.toISOString(),
   callCount: _count.customerInteractions,
 });
+
+/** The cards in the order of the ids. */
+export const readEventCards = async (ids: string[]): Promise<EventCard[]> => {
+  const events = await prisma.eventBooking.findMany({ where: { id: { in: ids } }, select: eventCardSelect });
+
+  return events.sort((left, right) => ids.indexOf(left.id) - ids.indexOf(right.id)).map(toEventCard);
+};

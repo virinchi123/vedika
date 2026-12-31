@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `82` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `54` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `83` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `55` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -2342,6 +2342,57 @@ Lists event bookings using cursor pagination. Filters can be combined, and date 
 
 - Common errors:
   - `400` invalid `limit`, `cursor`, `fromDate`, `toDate`, or reversed date range
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+
+### POST /event-bookings/search
+
+Finds event bookings by a day or by the customer's name, for tagging a call. It is a `POST` so that names don't stand in request logs, and it changes nothing.
+
+- Auth: bearer access token of an Admin or a Manager required
+- Request body, in which every field can be omitted:
+
+```json
+{
+  "name": "lakshmi",
+  "page": 1
+}
+```
+
+- `day` is a day in `Asia/Kolkata`, as `YYYY-MM-DD`. It finds every event booking whose time includes a part of that day. One that ends at midnight isn't found on the day that starts then. One whose end isn't after its start is found on its start day. The one that starts first is first.
+- `name` finds whole, partial and misspelt customer names of up to 60 characters. Every word must match a word of the customer's name, in any order. Other spellings of the same sound, such as `Laxmi` and `Lakshmi`, count as equal, and so do names with and without a space. The best match is first, then the newest. A part from the middle of a name needs 3 letters. A word can have one fault from 4 letters on, and two from 8.
+- Without `day` and `name`, all event bookings are returned, the newest first.
+- `page` starts at `1`, which is also the default.
+- Success `200`:
+
+```json
+{
+  "eventCards": [
+    {
+      "id": "uuid",
+      "eventType": {
+        "id": "uuid",
+        "name": "Wedding"
+      },
+      "customerName": "Lakshmi Devi",
+      "eventStatus": {
+        "id": "uuid",
+        "name": "Booked",
+        "type": "CONFIRMED"
+      },
+      "bookingStart": "2026-04-20T10:00:00.000Z",
+      "callCount": 2
+    }
+  ],
+  "page": 1,
+  "pageSize": 20,
+  "total": 1
+}
+```
+
+- `eventCards` have the shape of [GET /customer-interactions/{id}/event-suggestions](#get-customer-interactionsidevent-suggestions). `total` counts the matches on all pages. A page past the last one has no `eventCards`.
+- Common errors:
+  - `400` both `day` and `name`, a `day` that doesn't exist, a `name` that is too long or has no letter or digit, or a `page` that isn't a whole number from 1
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
 

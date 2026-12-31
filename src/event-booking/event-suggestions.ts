@@ -7,7 +7,7 @@ import type {
   CustomerInteractionSelect,
 } from "../generated/prisma/models/CustomerInteraction.js";
 import { prisma } from "../lib/prisma.js";
-import { eventCardSelect, toEventCard, type EventCard } from "./event-card.js";
+import { readEventCards, type EventCard } from "./event-card.js";
 
 export type EventSuggestions = { otherNumber: string | null; eventCards: EventCard[]; hasMore: boolean };
 
@@ -54,12 +54,6 @@ const findEventIds = async (call: Call, otherNumber: string | null): Promise<str
   `;
 
   return events.map(({ id }) => id);
-};
-
-const readEventCards = async (ids: string[]): Promise<EventCard[]> => {
-  const events = await prisma.eventBooking.findMany({ where: { id: { in: ids } }, select: eventCardSelect });
-
-  return events.sort((left, right) => ids.indexOf(left.id) - ids.indexOf(right.id)).map(toEventCard);
 };
 
 /** The events that a call may belong to: its own, and those with the other person's number. */

@@ -14,9 +14,9 @@ info:
     doesn't list, and `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
-    read them, except for the event suggestions of a call. Everyone else gets 403. Only Admins can use the /users and
-    /role-assignments routes, and only they can change service categories, service grades, and the booking start and
-    end of a saved event.
+    read them, except for the event suggestions of a call and the search for event bookings. Everyone else gets 403.
+    Only Admins can use the /users and /role-assignments routes, and only they can change service categories, service
+    grades, and the booking start and end of a saved event.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -2376,6 +2376,43 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /event-bookings/search:
+    post:
+      tags: [Event Bookings]
+      operationId: searchEventBookings
+      summary: Find event bookings by day or customer name
+      description: |
+        Finds event bookings for tagging a call. It is a POST so that names don't stand in request logs, and it changes
+        nothing. Only an Admin or a Manager can use it.
+
+        With `day`, the one that starts first is first. With `name`, the best match is first, then the newest. Without
+        both, all event bookings are returned, the newest first. Both together get 400.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventSearchRequest'
+      responses:
+        '200':
+          description: One page of the matches. A page past the last one is empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -5677,6 +5714,48 @@ components:
         hasMore:
           type: boolean
           description: Whether there are more than the 100 that are returned.
+
+    EventSearchRequest:
+      type: object
+      description: Either `day` or `name`, or neither for all event bookings.
+      properties:
+        day:
+          type: string
+          format: date
+          description: |
+            A day in `Asia/Kolkata`. Finds every event booking whose time includes a part of it. One that ends at
+            midnight isn't found on the day that starts then. One whose end isn't after its start is found on its start
+            day.
+        name:
+          type: string
+          maxLength: 60
+          description: |
+            Finds whole, partial and misspelt customer names. Every word must match a word of the customer's name, in
+            any order. Other spellings of the same sound, such as `Laxmi` and `Lakshmi`, count as equal, and so do names
+            with and without a space. A part from the middle of a name needs 3 letters. A word can have one fault from
+            4 letters on, and two from 8. The name needs at least one letter or digit.
+        page:
+          type: integer
+          minimum: 1
+          default: 1
+
+    EventSearchResult:
+      type: object
+      required: [eventCards, page, pageSize, total]
+      properties:
+        eventCards:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/EventCard'
+        page:
+          type: integer
+        pageSize:
+          type: integer
+          enum: [20]
+        total:
+          type: integer
+          description: The number of matches on all pages.
 
     CustomerInteractionListEnvelope:
       type: object

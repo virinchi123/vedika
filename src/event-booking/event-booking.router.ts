@@ -18,8 +18,10 @@ import {
   parseCreateEventBookingInput,
   parseEventBookingId,
   parseListEventBookingsInput,
+  parseSearchEventsInput,
   parseUpdateEventBookingInput,
 } from "./event-booking.validation.js";
+import { searchEvents } from "./event-search.js";
 
 export const eventBookingRouter = createCrudRouter({
   list: {
@@ -48,6 +50,14 @@ eventBookingRouter.get(
     response.status(200).json({
       eventBooking,
     });
+  }),
+);
+
+// A POST, so that customers' names don't stand in request logs.
+eventBookingRouter.post(
+  "/search",
+  asyncHandler(async (request, response) => {
+    response.status(200).json(await searchEvents(parseSearchEventsInput(request.body)));
   }),
 );
 

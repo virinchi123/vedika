@@ -5,6 +5,7 @@ import {
   ensureRequiredString,
   parseId,
   parseIds,
+  parseIfSent,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
@@ -13,6 +14,8 @@ import type {
   EventBookingUpdatePayload,
   ListEventBookingsInput,
 } from "./event-booking.service.js";
+import type { EventSearchInput } from "./event-search.js";
+import { hasLetterOrDigit } from "./name-match.js";
 
 export const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
   const stringValue = ensureRequiredString(value, fieldName);
@@ -212,4 +215,49 @@ export const parseUpdateEventBookingInput = (value: unknown): EventBookingUpdate
 
 export const parseChangeEventBookingStatusInput = (value: unknown): string => {
   return parseEventStatusId(ensureObject(value, "body").eventStatusId);
+};
+
+const maxSearchNameLength = 60;
+
+const parseDay = (value: unknown, fieldName: string): string =>
+  parseRequiredDateOnly(value, fieldName).toISOString().slice(0, 10);
+
+const parseSearchName = (value: unknown, fieldName: string): string => {
+  if (typeof value !== "string") {
+    throw new HttpError(400, `${fieldName} must be a string.`);
+  }
+
+  const name = value.trim();
+
+  if (name.length > maxSearchNameLength) {
+    throw new HttpError(400, `The name must be ${maxSearchNameLength} characters or fewer.`);
+  }
+
+  if (!hasLetterOrDigit(name)) {
+    throw new HttpError(400, "The name needs at least one letter or digit.");
+  }
+
+  return name;
+};
+
+const parsePage = (value: unknown, fieldName: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HttpError(400, `${fieldName} must be a whole number from 1.`);
+  }
+
+  return value;
+};
+
+export const parseSearchEventsInput = (value: unknown): EventSearchInput => {
+  const body = ensureObject(value, "body");
+
+  if (body.day !== undefined && body.name !== undefined) {
+    throw new HttpError(400, "Search by day or by name, not by both.");
+  }
+
+  return {
+    day: parseIfSent(body, "day", parseDay),
+    name: parseIfSent(body, "name", parseSearchName),
+    page: parseIfSent(body, "page", parsePage) ?? 1,
+  };
 };

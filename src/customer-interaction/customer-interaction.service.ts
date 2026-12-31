@@ -211,9 +211,9 @@ const assertEventBookingExists = async (id: string): Promise<void> => {
   }
 };
 
-const getCustomerInteractionResponse = async (
-  db: PrismaClientLike,
+export const getCustomerInteractionById = async (
   id: string,
+  db: PrismaClientLike = prisma,
 ): Promise<CustomerInteractionResponse> => {
   const customerInteraction = await db.customerInteraction.findUnique({
     where: {
@@ -334,17 +334,11 @@ export const createCustomerInteraction = async (
         await createVoiceNote(tx, id, voiceNote);
       }
 
-      return getCustomerInteractionResponse(tx, id);
+      return getCustomerInteractionById(id, tx);
     });
   } catch (error) {
     return throwFileConflictError(error);
   }
-};
-
-export const getCustomerInteractionById = async (
-  id: string,
-): Promise<CustomerInteractionResponse> => {
-  return getCustomerInteractionResponse(prisma, id);
 };
 
 // In one snapshot, so that the events of each row fit the state that it was found by.
@@ -495,7 +489,7 @@ export const updateCustomerInteraction = async (
         }
       }
 
-      return getCustomerInteractionResponse(tx, id);
+      return getCustomerInteractionById(id, tx);
     });
   } catch (error) {
     return throwFileConflictError(error);
@@ -533,7 +527,7 @@ export const replaceCustomerInteractionEventBookings = (
   prisma.$transaction(async (tx) => {
     await replaceEvents(tx, await lockInteraction(tx, id), data.eventBookingIds);
 
-    return getCustomerInteractionResponse(tx, id);
+    return getCustomerInteractionById(id, tx);
   });
 
 export const tagCustomerInteraction = (id: string, eventBookingId: string): Promise<CustomerInteractionResponse> =>
@@ -543,7 +537,7 @@ export const tagCustomerInteraction = (id: string, eventBookingId: string): Prom
     await holdEventBookings(tx, [eventBookingId]);
     await linkEvent(tx, call, eventBookingId);
 
-    return getCustomerInteractionResponse(tx, id);
+    return getCustomerInteractionById(id, tx);
   });
 
 export const untagCustomerInteraction = (id: string, eventBookingId: string): Promise<void> =>

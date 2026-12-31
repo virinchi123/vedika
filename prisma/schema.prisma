@@ -325,6 +325,8 @@ model EventBooking {
   phoneNumber3         String?
   referredBy           String?
   serviceMode          EventServiceMode?
+  requestId            String?               @unique
+  requestCallId        String?
   eventStatus          EventStatus           @relation(fields: [eventStatusId], references: [id], onDelete: Restrict)
   eventType            EventType             @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
   serviceProviders     ServiceProvider[]

@@ -1484,7 +1484,7 @@ describe("changing only an event's status", { skip: !eventBookingTableExists }, 
     assert.equal(response.status, 200, response.text);
     const after = await readEvent(id);
     assert.deepEqual(after, { ...before, eventStatusId: nextStatus.id, updatedAt: after.updatedAt });
-    const { serviceProviders, services, serviceMode, ...eventBooking } = after;
+    const { serviceProviders, services, serviceMode, requestId, requestCallId, ...eventBooking } = after;
     assert.deepEqual(response.body, { eventBooking: JSON.parse(JSON.stringify(eventBooking)) });
   });
 

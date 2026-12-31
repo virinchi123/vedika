@@ -32,7 +32,7 @@ import {
   type ServiceConfigurationResponse,
 } from "./service-configuration.js";
 
-const eventBookingSelect = {
+export const eventBookingSelect = {
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -253,24 +253,27 @@ export const getEventBookingById = async (
   return serializeEventBookingDetail(eventBooking);
 };
 
-export const createEventBooking = ({
-  serviceProviderIds,
-  ...details
-}: EventBookingPayload): Promise<EventBookingResponse> =>
-  saveWithServiceProviders(serviceProviderIds, async (tx) => {
-    await assertStatusForNewEvent(tx, details.eventStatusId);
-    await assertTypeForNewEvent(tx, details.eventTypeId);
-    await assertServiceProvidersExist(tx, serviceProviderIds);
+/** Makes the event with its services and its first follow-up. Needs a transaction of saveWithServiceProviders. */
+export const createEventBookingWithin = async (
+  tx: Prisma.TransactionClient,
+  { serviceProviderIds, ...details }: EventBookingPayload & { requestId?: string; requestCallId?: string },
+): Promise<EventBookingResponse> => {
+  await assertStatusForNewEvent(tx, details.eventStatusId);
+  await assertTypeForNewEvent(tx, details.eventTypeId);
+  await assertServiceProvidersExist(tx, serviceProviderIds);
 
-    const eventBooking = await tx.eventBooking.create({
-      data: { ...details, serviceProviders: { connect: serviceProviderIds.map((id) => ({ id })) } },
-      select: eventBookingSelect,
-    });
-    await syncServices(tx, eventBooking.id, serviceProviderIds);
-    await createSuggestedFollowup(tx, eventBooking.id);
-
-    return eventBooking;
+  const eventBooking = await tx.eventBooking.create({
+    data: { ...details, serviceProviders: { connect: serviceProviderIds.map((id) => ({ id })) } },
+    select: eventBookingSelect,
   });
+  await syncServices(tx, eventBooking.id, serviceProviderIds);
+  await createSuggestedFollowup(tx, eventBooking.id);
+
+  return eventBooking;
+};
+
+export const createEventBooking = (payload: EventBookingPayload): Promise<EventBookingResponse> =>
+  saveWithServiceProviders(payload.serviceProviderIds, (tx) => createEventBookingWithin(tx, payload));
 
 const readEventBooking = (tx: Prisma.TransactionClient, id: string): Promise<EventBookingResponse> =>
   tx.eventBooking.findUniqueOrThrow({ where: { id }, select: eventBookingSelect });

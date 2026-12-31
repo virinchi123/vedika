@@ -34,6 +34,17 @@ export const lockInteraction = async (tx: Prisma.TransactionClient, id: string):
   return { ...call, eventBookingIds: eventBookings.map((eventBooking) => eventBooking.id) };
 };
 
+/** Refuses a call that can't get an event, because it has one or was missed. */
+export const assertCanGetEvent = (call: LockedInteraction): void => {
+  if (call.eventBookingIds.length > 0) {
+    throw alreadyTaggedError();
+  }
+
+  if (call.interactionType === "MISSED_CALL") {
+    throw new HttpError(409, "A missed call can't be tagged.", "CALL_MISSED");
+  }
+};
+
 /** A call belongs to one event at most. One from before this rule can keep the events that it has. */
 export const assertLinksAllowed = (call: LockedInteraction, wanted: string[]): void => {
   const added = wanted.filter((id) => !call.eventBookingIds.includes(id));
@@ -42,17 +53,11 @@ export const assertLinksAllowed = (call: LockedInteraction, wanted: string[]): v
     return;
   }
 
-  if (call.eventBookingIds.length > 0) {
-    throw alreadyTaggedError();
-  }
-
-  if (added.length > 1) {
+  if (added.length > 1 && call.eventBookingIds.length === 0) {
     throw new HttpError(400, "A call can belong to one event only.");
   }
 
-  if (call.interactionType === "MISSED_CALL") {
-    throw new HttpError(409, "A missed call can't be tagged.", "CALL_MISSED");
-  }
+  assertCanGetEvent(call);
 };
 
 export const assertCanBeIgnored = (call: LockedInteraction): void => {

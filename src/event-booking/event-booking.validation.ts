@@ -14,6 +14,7 @@ import type {
   EventBookingUpdatePayload,
   ListEventBookingsInput,
 } from "./event-booking.service.js";
+import type { EventForCallPayload } from "./event-for-call.js";
 import type { EventSearchInput } from "./event-search.js";
 import { hasLetterOrDigit } from "./name-match.js";
 
@@ -141,12 +142,11 @@ const parseEventStatusId = (value: unknown): string => {
   return parseId(value, "eventStatusId");
 };
 
-// The fields that create and update read in the same way.
+// The fields that all requests to save an event read in the same way.
 const parseCommonFields = (
   payload: Record<string, unknown>,
-): Omit<EventBookingPayload, "eventStatusId" | "serviceProviderIds"> => {
+): Omit<EventBookingPayload, "mode" | "eventStatusId" | "serviceProviderIds"> => {
   return {
-    mode: parseEventBookingMode(payload.mode),
     eventTypeId: parseId(payload.eventTypeId, "eventTypeId"),
     bookingStart: parseRequiredDateTime(payload.bookingStart, "bookingStart"),
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
@@ -193,9 +193,7 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
   };
 };
 
-export const parseCreateEventBookingInput = (value: unknown): EventBookingPayload => {
-  const payload = ensureObject(value, "body");
-
+const parseNewEventFields = (payload: Record<string, unknown>): Omit<EventBookingPayload, "mode"> => {
   return {
     ...parseCommonFields(payload),
     eventStatusId: parseEventStatusId(payload.eventStatusId),
@@ -203,10 +201,40 @@ export const parseCreateEventBookingInput = (value: unknown): EventBookingPayloa
   };
 };
 
+export const parseCreateEventBookingInput = (value: unknown): EventBookingPayload => {
+  const payload = ensureObject(value, "body");
+
+  return {
+    mode: parseEventBookingMode(payload.mode),
+    ...parseNewEventFields(payload),
+  };
+};
+
+const uuidPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const parseRequestId = (value: unknown): string => {
+  if (typeof value !== "string" || !uuidPattern.test(value)) {
+    throw new HttpError(400, "requestId must be a UUID.");
+  }
+
+  return value.toLowerCase();
+};
+
+// Without a mode: the event gets that of the call.
+export const parseCreateEventForCallInput = (value: unknown): EventForCallPayload => {
+  const payload = ensureObject(value, "body");
+
+  return {
+    requestId: parseRequestId(payload.requestId),
+    ...parseNewEventFields(payload),
+  };
+};
+
 export const parseUpdateEventBookingInput = (value: unknown): EventBookingUpdatePayload => {
   const payload = ensureObject(value, "body");
 
   return {
+    mode: parseEventBookingMode(payload.mode),
     ...parseCommonFields(payload),
     eventStatusId: payload.eventStatusId === undefined ? undefined : parseEventStatusId(payload.eventStatusId),
     serviceProviderIds: parseRequiredServiceProviderIds(payload.serviceProviderIds),

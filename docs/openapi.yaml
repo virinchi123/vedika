@@ -3007,6 +3007,96 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
+  /customer-interactions/{id}/event:
+    post:
+      tags: [Customer Interactions]
+      operationId: createEventBookingForCustomerInteraction
+      summary: Create an event booking and link the call to it
+      description: |
+        Creates an event booking with its first followup, links the call to it and clears the call's `ignoredOn`. All of
+        it is saved together or not at all.
+
+        Send the same `requestId` when trying again. If it has already been used for this call, the answer is 200 with
+        the event booking that is stored, and nothing changes: a call that was unlinked since stays unlinked.
+        `customerInteraction` shows what the call is linked to now. If it was used for another call, the answer is 409.
+
+        The mode of the event booking is the direction of the call. A `mode` in the body is ignored. The rules of
+        `POST /event-bookings` for the event status, the event type and the service providers apply here too, and
+        `muhurat` is required. A `WALK_IN` gets 400.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventForCallRequest'
+      responses:
+        '200':
+          description: Already created by an earlier request with this `requestId`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventForCallEnvelope'
+        '201':
+          description: Event booking created and linked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventForCallEnvelope'
+        '400':
+          description: Invalid request payload, or an event booking or interaction that isn't allowed here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalidRequestId:
+                  value:
+                    error: requestId must be a UUID.
+                walkIn:
+                  value:
+                    error: Only a call can be tagged here.
+                noMuhurat:
+                  value:
+                    error: Choose the muhurat date and time.
+                wrongOrder:
+                  value:
+                    error: The booking must end after it starts.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: |
+            The call can't be linked (with the code `CALL_ALREADY_TAGGED` or `CALL_MISSED`), or the `requestId` was used
+            for another call (with the code `REQUEST_ID_USED`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyTagged:
+                  value:
+                    error: This call is already tagged to an event. Untag it first.
+                    code: CALL_ALREADY_TAGGED
+                missedCall:
+                  value:
+                    error: A missed call can't be tagged.
+                    code: CALL_MISSED
+                requestIdUsed:
+                  value:
+                    error: This request was already used for another call.
+                    code: REQUEST_ID_USED
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
   /customer-interactions/{id}/event-bookings:
     patch:
       tags: [Customer Interactions]
@@ -3552,6 +3642,7 @@ components:
             - CALL_ALREADY_TAGGED
             - CALL_MISSED
             - CALL_TAGGED
+            - REQUEST_ID_USED
           description: Only there for a refusal that has a code.
       example:
         error: Human-readable message
@@ -5651,6 +5742,71 @@ components:
       properties:
         ignored:
           type: boolean
+
+    EventForCallRequest:
+      type: object
+      required:
+        [
+          requestId,
+          eventStatusId,
+          eventTypeId,
+          bookingStart,
+          bookingEnd,
+          muhurat,
+          customerName,
+          phoneNumber1
+        ]
+      properties:
+        requestId:
+          type: string
+          format: uuid
+          description: An id that the caller chooses for this event booking, and sends again when it tries again.
+        eventStatusId:
+          type: string
+          minLength: 1
+        eventTypeId:
+          type: string
+          minLength: 1
+        bookingStart:
+          type: string
+          format: date-time
+        bookingEnd:
+          type: string
+          format: date-time
+          description: After `bookingStart`.
+        muhurat:
+          type: string
+          format: date-time
+        customerName:
+          type: string
+          minLength: 1
+        phoneNumber1:
+          type: string
+          minLength: 1
+        phoneNumber2:
+          type: string
+          nullable: true
+        phoneNumber3:
+          type: string
+          nullable: true
+        referredBy:
+          type: string
+          nullable: true
+        serviceProviderIds:
+          type: array
+          description: Omitted or empty means no linked providers.
+          items:
+            type: string
+            minLength: 1
+
+    EventForCallEnvelope:
+      type: object
+      required: [eventBooking, customerInteraction]
+      properties:
+        eventBooking:
+          $ref: '#/components/schemas/EventBooking'
+        customerInteraction:
+          $ref: '#/components/schemas/CustomerInteraction'
 
     CustomerInteractionEventBookingsPatchRequest:
       type: object

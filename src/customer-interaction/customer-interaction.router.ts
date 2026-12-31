@@ -1,7 +1,8 @@
 import { requirePermission } from "../access/require-permission.js";
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
-import { parseEventBookingId } from "../event-booking/event-booking.validation.js";
+import { parseCreateEventForCallInput, parseEventBookingId } from "../event-booking/event-booking.validation.js";
+import { createEventForCall } from "../event-booking/event-for-call.js";
 import { suggestEvents } from "../event-booking/event-suggestions.js";
 import { countCalls } from "./call-list.js";
 import {
@@ -75,6 +76,19 @@ customerInteractionRouter.get(
   requirePermission("business.write"),
   asyncHandler(async (request, response) => {
     response.status(200).json(await suggestEvents(parseCustomerInteractionId(request.params.id)));
+  }),
+);
+
+// A route of its own, so that a server from before makes nothing instead of an event without its tag.
+customerInteractionRouter.post(
+  "/:id/event",
+  asyncHandler(async (request, response) => {
+    const { isNew, ...answer } = await createEventForCall(
+      parseCustomerInteractionId(request.params.id),
+      parseCreateEventForCallInput(request.body),
+    );
+
+    response.status(isNew ? 201 : 200).json(answer);
   }),
 );
 

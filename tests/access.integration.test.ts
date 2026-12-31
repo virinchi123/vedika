@@ -246,6 +246,11 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       eventBookingId: records.eventBooking.id,
     },
     "PATCH /customer-interactions/:id/ignore": { id: records.customerInteraction.id, body: { ignored: true } },
+    // After the one that takes its event off, because a call belongs to one event only.
+    "POST /customer-interactions/:id/event": {
+      id: records.customerInteraction.id,
+      body: { ...eventBooking, muhurat: "2026-04-20T10:30:00.000Z", requestId: crypto.randomUUID() },
+    },
     "DELETE /customer-interactions/:id": { id: unused.customerInteraction.id },
     "GET /event-base-types": {},
     "POST /event-base-types": {
@@ -576,6 +581,7 @@ describe("business routes", () => {
       ["PATCH /event-bookings/:id/status", { eventStatusId: badId }, "eventStatusId"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
       ["PUT /customer-interactions/:id", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
+      ["POST /customer-interactions/:id/event", { eventTypeId: badId }, "eventTypeId"],
       ["POST /service-providers", { serviceCategoryIds: [badId] }, "serviceCategoryIds[0]"],
       ["PATCH /event-base-types", { update: [{ id: badId, enabled: true }] }, "eventBaseTypeId"],
       ["PATCH /event-statuses", { update: [{ id: badId, enabled: true }] }, "eventStatusId"],

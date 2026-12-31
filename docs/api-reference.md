@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `84` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `56` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `85` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `57` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -14,7 +14,7 @@ Vedika exposes `84` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED` or `CALL_TAGGED`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -59,7 +59,7 @@ Vedika exposes `84` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
-  - `serviceProviderIds` on event-booking create
+  - `serviceProviderIds` on event-booking create, with or without a call
   - `eventBookingIds` on customer-interaction create
   - `serviceCategoryIds` on service-provider create
 - `PUT /event-bookings/{id}` requires `serviceProviderIds`; send `[]` to clear all linked providers.
@@ -3037,6 +3037,89 @@ Deletes a customer interaction by id.
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found
+
+### POST /customer-interactions/{id}/event
+
+Creates an event booking with its first followup, and links the call to it. All of it is saved together or not at all. An ignored call isn't ignored any more after that.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+- Request body: `requestId` and the fields of [POST /event-bookings](#post-event-bookings) without `mode`
+
+```json
+{
+  "requestId": "3f0c9a52-6f0e-4d0b-9d1c-2b7f5a1e8c44",
+  "eventStatusId": "uuid",
+  "eventTypeId": "uuid",
+  "bookingStart": "2026-04-20T10:00:00.000Z",
+  "bookingEnd": "2026-04-20T12:00:00.000Z",
+  "muhurat": "2026-04-20T10:30:00.000Z",
+  "customerName": "Priya Sharma",
+  "phoneNumber1": "9000000001",
+  "phoneNumber2": null,
+  "phoneNumber3": null,
+  "referredBy": null,
+  "serviceProviderIds": []
+}
+```
+
+- `requestId` is a UUID that the caller chooses for this event booking. Send the same one when trying again. If it has already been used for this call, the answer is `200` with the event booking that is stored, and nothing changes: a call that was unlinked since stays unlinked.
+- The mode of the event booking is `PHONE_OUT` for a `PHONE_OUT` call and `PHONE_IN` for a `PHONE_IN` call. A `mode` in the body is ignored.
+- `muhurat` is required here, and `bookingEnd` must be after `bookingStart`.
+- Success `201`, or `200` for a request that was sent before:
+
+```json
+{
+  "eventBooking": {
+    "id": "uuid",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:00:00.000Z",
+    "mode": "PHONE_IN",
+    "eventStatusId": "uuid",
+    "eventTypeId": "uuid",
+    "bookingStart": "2026-04-20T10:00:00.000Z",
+    "bookingEnd": "2026-04-20T12:00:00.000Z",
+    "muhurat": "2026-04-20T10:30:00.000Z",
+    "customerName": "Priya Sharma",
+    "phoneNumber1": "9000000001",
+    "phoneNumber2": null,
+    "phoneNumber3": null,
+    "referredBy": null
+  },
+  "customerInteraction": {
+    "id": "uuid",
+    "createdAt": "2026-04-12T10:00:00.000Z",
+    "updatedAt": "2026-04-12T10:05:00.000Z",
+    "interactionType": "PHONE_IN",
+    "occurredAt": "2026-04-12T09:55:00.000Z",
+    "ignoredOn": null,
+    "callerNumber": "9000000001",
+    "receiverNumber": "9000000002",
+    "gcsPath": null,
+    "recordingDurationMs": null,
+    "voiceNoteGcsPath": null,
+    "voiceNoteId": null,
+    "eventBookingIds": [
+      "uuid"
+    ]
+  }
+}
+```
+
+- `customerInteraction` is the call as `GET /customer-interactions/{id}` returns it. Its `eventBookingIds` show whether it is linked to this event booking now.
+- Common errors:
+  - `400` with `requestId must be a UUID.`
+  - `400` with `Only a call can be tagged here.` for a `WALK_IN`
+  - `400` with `Choose the muhurat date and time.`
+  - `400` with `The booking must end after it starts.`
+  - `400` with the messages of `POST /event-bookings` for the event status, the event type and the other fields
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` with `Customer interaction not found.`, `Event status not found.`, `Event type not found.` or `Service provider not found.`
+  - `409` with the code `CALL_ALREADY_TAGGED` and `This call is already tagged to an event. Untag it first.`
+  - `409` with the code `CALL_MISSED` and `A missed call can't be tagged.`
+  - `409` with the code `REQUEST_ID_USED` and `This request was already used for another call.`
 
 ### PATCH /customer-interactions/{id}/event-bookings
 

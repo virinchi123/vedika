@@ -8,6 +8,8 @@ import {
   ensureRequiredString,
   parseChanges,
   parseId,
+  parseIds,
+  parseIfSent,
   parseList,
   parseOptionalId,
 } from "../lib/crud-validation.js";
@@ -20,16 +22,8 @@ import {
   parseOptionalString,
   parseRequiredDateOnly,
   parseRequiredDateTime,
-  parseServiceProviderIds,
 } from "./event-booking.validation.js";
 import type { ServiceConfigurationInput } from "./service-configuration.js";
-
-// Undefined for what is left out, which then stays as it is.
-const parseIfSent = <TValue>(
-  body: Record<string, unknown>,
-  fieldName: string,
-  parse: (value: unknown, fieldName: string) => TValue,
-): TValue | undefined => (body[fieldName] === undefined ? undefined : parse(body[fieldName], fieldName));
 
 const parseDetails = (value: unknown): Partial<EventDetails> => {
   const details = ensureObject(value, "details");
@@ -101,7 +95,7 @@ export const parseEventBookingChangesInput = (value: unknown, eventBookingId: st
     baseUpdatedAt: parseRequiredDateTime(body.baseUpdatedAt, "baseUpdatedAt"),
     details: parseDetails(body.details ?? {}),
     nextFollowupDate: parseIfSent(body, "nextFollowupDate", parseDay),
-    serviceProviderIds: parseIfSent(body, "serviceProviderIds", parseServiceProviderIds),
+    serviceProviderIds: parseIfSent(body, "serviceProviderIds", parseIds),
     serviceConfiguration: parseIfSent(body, "serviceConfiguration", parseServiceConfiguration),
     documents: parseDocuments(body.documents ?? {}, eventBookingId),
   };

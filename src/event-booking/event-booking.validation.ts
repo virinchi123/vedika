@@ -4,6 +4,7 @@ import {
   ensureObject,
   ensureRequiredString,
   parseId,
+  parseIds,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
@@ -115,18 +116,6 @@ const endOfUtcDay = (value: Date): Date => {
   ));
 };
 
-export const parseServiceProviderIds = (value: unknown): string[] => {
-  if (value === undefined) {
-    return [];
-  }
-
-  if (!Array.isArray(value)) {
-    throw new HttpError(400, "serviceProviderIds must be an array.");
-  }
-
-  return [...new Set(value.map((item, index) => parseId(item, `serviceProviderIds[${index}]`)))];
-};
-
 export const parseEventBookingMode = (value: unknown): EventBookingMode => {
   const mode = ensureRequiredString(value, "mode");
 
@@ -142,7 +131,7 @@ const parseRequiredServiceProviderIds = (value: unknown): string[] => {
     throw new HttpError(400, "serviceProviderIds is required.");
   }
 
-  return parseServiceProviderIds(value);
+  return parseIds(value, "serviceProviderIds");
 };
 
 const parseEventStatusId = (value: unknown): string => {
@@ -207,7 +196,7 @@ export const parseCreateEventBookingInput = (value: unknown): EventBookingPayloa
   return {
     ...parseCommonFields(payload),
     eventStatusId: parseEventStatusId(payload.eventStatusId),
-    serviceProviderIds: parseServiceProviderIds(payload.serviceProviderIds),
+    serviceProviderIds: parseIds(payload.serviceProviderIds, "serviceProviderIds"),
   };
 };
 

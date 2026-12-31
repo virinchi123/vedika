@@ -6,6 +6,7 @@ import {
   api,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
 } from "./integration-test-utils.js";
 
 const createServiceProviderRecord = async (
@@ -449,5 +450,130 @@ describe("service provider routes", () => {
 
     assert.equal(response.status, 400);
     assert.equal(response.body.error, "commissionRate must be between 0 and 100.");
+  });
+});
+
+describe("the categories of a service provider", () => {
+  // Their ids are the names in small letters.
+  const createCategories = (...names: string[]) =>
+    prisma.serviceCategory.createMany({ data: names.map((name) => ({ id: name.toLowerCase(), name })) });
+
+  const setCategoryEnabled = (id: string, enabled: boolean) =>
+    prisma.serviceCategory.update({ where: { id }, data: { enabled } });
+
+  const acme = { name: "Acme Services", commissionRate: 10 };
+
+  const setUp = async () => {
+    await createCategories("Lighting", "Sound", "Tent");
+    const authorization = `Bearer ${await registerAndAuthenticate()}`;
+
+    return {
+      create: (serviceCategoryIds?: unknown) =>
+        api.post("/service-providers").set("Authorization", authorization).send({ ...acme, serviceCategoryIds }),
+      update: (id: string, changes: { name?: string; serviceCategoryIds?: unknown }) =>
+        api.put(`/service-providers/${id}`).set("Authorization", authorization).send({ ...acme, ...changes }),
+      remove: (id: string) => api.delete(`/service-providers/${id}`).set("Authorization", authorization),
+      list: async (): Promise<Array<{ id: string; name: string; serviceCategoryIds: string[] }>> =>
+        (await api.get("/service-providers").set("Authorization", authorization)).body.serviceProviders,
+    };
+  };
+
+  it("are saved with it, each once, and returned with it", async () => {
+    const { create, list } = await setUp();
+
+    const response = await create(["tent", "lighting", "tent"]);
+
+    assert.equal(response.status, 201, response.text);
+    assert.deepEqual(response.body.serviceProvider.serviceCategoryIds, ["lighting", "tent"]);
+    assert.deepEqual(await list(), [response.body.serviceProvider]);
+  });
+
+  it("are none when a request that doesn't know them adds the provider", async () => {
+    const { create } = await setUp();
+
+    assert.deepEqual((await create()).body.serviceProvider.serviceCategoryIds, []);
+  });
+
+  it("stay when they are left out, and are otherwise replaced", async () => {
+    const { create, update, list } = await setUp();
+    const { id } = (await create(["lighting", "sound"])).body.serviceProvider;
+
+    for (const [changes, expected] of [
+      [{ name: "Renamed" }, ["lighting", "sound"]],
+      [{ serviceCategoryIds: ["tent", "sound"] }, ["sound", "tent"]],
+      [{ serviceCategoryIds: [] }, []],
+    ] as const) {
+      const response = await update(id, changes);
+
+      assert.equal(response.status, 200, response.text);
+      assert.deepEqual(response.body.serviceProvider.serviceCategoryIds, expected);
+      assert.deepEqual(await list(), [response.body.serviceProvider]);
+    }
+  });
+
+  it("save nothing when one of them can't be given", async () => {
+    const { create, update, list } = await setUp();
+    const { id } = (await create(["lighting"])).body.serviceProvider;
+    const before = await list();
+    await setCategoryEnabled("tent", false);
+
+    for (const [serviceCategoryIds, status, error] of [
+      [["sound", "missing"], 404, "Service category not found."],
+      [["sound", "tent"], 409, "The service category Tent is disabled. Choose another."],
+      ["sound", 400, "serviceCategoryIds must be an array."],
+      [null, 400, "serviceCategoryIds must be an array."],
+      [[" "], 400, "serviceCategoryIds[0] is required."],
+    ] as const) {
+      for (const response of [
+        await update(id, { name: "Renamed", serviceCategoryIds }),
+        await api
+          .post("/service-providers")
+          .set("Authorization", `Bearer ${await registerAndAuthenticate()}`)
+          .send({ name: "Another", commissionRate: 10, serviceCategoryIds }),
+      ]) {
+        assert.deepEqual([response.status, response.body.error], [status, error]);
+        assert.deepEqual(await list(), before);
+      }
+    }
+  });
+
+  it("can keep one that is disabled, but not get it back", async () => {
+    const { create, update } = await setUp();
+    const { id } = (await create(["lighting"])).body.serviceProvider;
+    await setCategoryEnabled("lighting", false);
+
+    const kept = await update(id, { serviceCategoryIds: ["lighting", "sound"] });
+    assert.deepEqual(kept.body.serviceProvider?.serviceCategoryIds, ["lighting", "sound"], kept.text);
+
+    assert.equal((await update(id, { serviceCategoryIds: ["sound"] })).status, 200);
+
+    const refused = await update(id, { serviceCategoryIds: ["lighting", "sound"] });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.error, "The service category Lighting is disabled. Choose another.");
+  });
+
+  it("wait for one that is being disabled, and then refuse it", async () => {
+    const { create, update, list } = await setUp();
+    const { id } = (await create(["sound"])).body.serviceProvider;
+    let response: Promise<{ status: number }> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.serviceCategory.update({ where: { id: "lighting" }, data: { enabled: false } });
+      response = Promise.resolve(update(id, { serviceCategoryIds: ["lighting"] }));
+      await waitForBlockedStatement('SELECT "id", "name", "enabled" FROM "ServiceCategory"');
+    });
+
+    assert.equal((await response)?.status, 409);
+    assert.deepEqual((await list())[0]?.serviceCategoryIds, ["sound"]);
+  });
+
+  it("go with the provider, and can't be deleted before", async () => {
+    const { create, remove, list } = await setUp();
+    const { id } = (await create(["lighting"])).body.serviceProvider;
+
+    await assert.rejects(prisma.serviceCategory.delete({ where: { id: "lighting" } }), { code: "P2003" });
+    assert.equal((await remove(id)).status, 204);
+    assert.deepEqual(await list(), []);
+    await prisma.serviceCategory.delete({ where: { id: "lighting" } });
   });
 });

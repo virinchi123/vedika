@@ -91,14 +91,15 @@ model UserRole {
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.
 model ServiceCategory {
-  id                String                 @id @default(uuid())
+  id                String                    @id @default(uuid())
   name              String
-  enabled           Boolean                @default(true)
-  createdAt         DateTime               @default(now())
-  updatedAt         DateTime               @updatedAt
+  enabled           Boolean                   @default(true)
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
   vendorAssignments VendorAssignment[]
   grades            ServiceCategoryGrade[]
   events            EventServiceCategory[]
+  serviceProviders  ServiceProviderCategory[]
 }
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.
@@ -224,16 +225,28 @@ model CallRecord {
 }
 
 model ServiceProvider {
-  id             String         @id @default(uuid())
-  name           String         @unique
-  phoneNumber    String?
-  email          String?        @unique
-  commissionRate Float
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  eventBookings  EventBooking[]
-  followups      Followup[]
-  services       Service[]
+  id                String                    @id @default(uuid())
+  name              String                    @unique
+  phoneNumber       String?
+  email             String?                   @unique
+  commissionRate    Float
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+  eventBookings     EventBooking[]
+  followups         Followup[]
+  services          Service[]
+  serviceCategories ServiceProviderCategory[]
+}
+
+model ServiceProviderCategory {
+  serviceProviderId String
+  serviceCategoryId String
+  createdAt         DateTime        @default(now())
+  serviceProvider   ServiceProvider @relation(fields: [serviceProviderId], references: [id], onDelete: Cascade)
+  serviceCategory   ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+
+  @@id([serviceProviderId, serviceCategoryId])
+  @@index([serviceCategoryId])
 }
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.

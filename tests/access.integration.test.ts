@@ -169,7 +169,7 @@ const createRecords = async () => {
   };
 };
 
-type BusinessRequest = { id?: string; query?: string; body?: object };
+type BusinessRequest = { id?: string; eventBookingId?: string; query?: string; body?: object };
 
 // Every business route, with a request that succeeds for someone who is allowed to make it.
 const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Record<string, BusinessRequest> => {
@@ -230,6 +230,11 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "PATCH /customer-interactions/:id/event-bookings": {
       id: records.customerInteraction.id,
       body: { eventBookingIds: [records.eventBooking.id] },
+    },
+    // After the one that tags it to this event.
+    "DELETE /customer-interactions/:id/event-bookings/:eventBookingId": {
+      id: records.customerInteraction.id,
+      eventBookingId: records.eventBooking.id,
     },
     "PATCH /customer-interactions/:id/ignore": { id: records.customerInteraction.id, body: { ignored: true } },
     "DELETE /customer-interactions/:id": { id: unused.customerInteraction.id },
@@ -299,10 +304,14 @@ const send = (method: string, url: string, accessToken: string | null, body?: ob
   return body === undefined ? pendingRequest : pendingRequest.send(body);
 };
 
-const sendRoute = (route: string, { id = "", query = "", body }: BusinessRequest, accessToken: string | null) => {
+const sendRoute = (
+  route: string,
+  { id = "", eventBookingId = "", query = "", body }: BusinessRequest,
+  accessToken: string | null,
+) => {
   const { method, template } = splitRoute(route);
 
-  return send(method, template.replace(":id", id) + query, accessToken, body);
+  return send(method, template.replace(":id", id).replace(":eventBookingId", eventBookingId) + query, accessToken, body);
 };
 
 const authenticateVendorAs = async (...roles: StaffRole[]): Promise<string> => {
@@ -532,6 +541,9 @@ describe("business routes", () => {
       }
     }
 
+    const untagRoute = "DELETE /customer-interactions/:id/event-bookings/:eventBookingId";
+    await assertRejected(untagRoute, { ...requests[untagRoute], eventBookingId: "%00" }, "eventBookingId");
+
     const badId = "a\0b";
     const serviceFollowup = { type: "SERVICE", eventBookingId: null };
 
@@ -544,6 +556,8 @@ describe("business routes", () => {
       ["PATCH /event-bookings/:id", { serviceProviderIds: [badId] }, "serviceProviderIds[0]"],
       ["PATCH /event-bookings/:id/status", { eventStatusId: badId }, "eventStatusId"],
       ["POST /customer-interactions", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
+      ["PUT /customer-interactions/:id", { eventBookingIds: [badId] }, "eventBookingIds[0]"],
+      ["POST /service-providers", { serviceCategoryIds: [badId] }, "serviceCategoryIds[0]"],
       ["PATCH /event-base-types", { update: [{ id: badId, enabled: true }] }, "eventBaseTypeId"],
       ["PATCH /event-statuses", { update: [{ id: badId, enabled: true }] }, "eventStatusId"],
       ["POST /event-types", { eventBaseTypeId: badId }, "eventBaseTypeId"],

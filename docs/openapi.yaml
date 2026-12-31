@@ -8,9 +8,10 @@ info:
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
     that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
-    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, `PUT /event-bookings/{id}`
-    keeps the event status when `eventStatusId` is omitted, `PUT /payments/{id}` keeps an omitted `amount`, and
-    `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list.
+    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted and the linked events when
+    `eventBookingIds` is, `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted,
+    `PUT /payments/{id}` keeps an omitted `amount`, `PUT /service-packages/{id}` keeps the files that `removeFileIds`
+    doesn't list, and `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them. Everyone else gets 403. Only Admins can use the /users and /role-assignments routes, and only they can
@@ -1317,7 +1318,10 @@ paths:
       tags: [Service Providers]
       operationId: createServiceProvider
       summary: Create service provider
-      description: Creates a service provider. Email values are normalized to lowercase and blank optional strings become null.
+      description: |
+        Creates a service provider. Email values are normalized to lowercase and blank optional strings become null.
+
+        An unknown service category gets 404, and a disabled one gets 409 with a message that names it.
       security:
         - bearerAuth: []
       requestBody:
@@ -1339,6 +1343,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
         '413':
@@ -1351,7 +1357,11 @@ paths:
       tags: [Service Providers]
       operationId: updateServiceProvider
       summary: Replace service provider
-      description: Replaces a service provider. `name` is required and blank optional strings become null.
+      description: |
+        Replaces a service provider. `name` is required and blank optional strings become null.
+
+        Omitting `serviceCategoryIds` keeps the provider's categories. The provider can keep a category that has been
+        disabled, but can't be given one: that gets 409 with a message that names it. An unknown one gets 404.
       security:
         - bearerAuth: []
       parameters:
@@ -2718,7 +2728,7 @@ paths:
       description: |
         Replaces a customer interaction.
 
-        This route replaces the full `eventBookingIds` set instead of appending to it.
+        This route replaces the full `eventBookingIds` set instead of appending to it. Omitting it keeps the set.
         `voiceNote` is allowed only when `interactionType` is `WALK_IN`.
         Omitting `voiceNote` preserves the existing voice note, `voiceNote: null` also preserves it,
         and `clearVoiceNote: true` removes the existing voice note.
@@ -2810,6 +2820,37 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /customer-interactions/{id}/event-bookings/{eventBookingId}:
+    delete:
+      tags: [Customer Interactions]
+      operationId: removeCustomerInteractionEventBooking
+      summary: Remove one event-booking link
+      description: |
+        Removes the link between a customer interaction and one event booking, and nothing else. An interaction that has
+        no other link is listed with `unlinkedOnly` again. The event booking's `updatedAt` stays the same.
+
+        The answer is also 204 when there is no such link.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+        - name: eventBookingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
 
   /customer-interactions/{id}/ignore:
     patch:
@@ -4200,10 +4241,18 @@ components:
           minimum: 0
           maximum: 100
           description: Percentage commission rate from 0 to 100 inclusive. Decimal values are allowed.
+        serviceCategoryIds:
+          type: array
+          description: |
+            The service categories that the provider works in; duplicates are ignored. Omitted becomes an empty array when
+            the provider is created, and keeps the present ones when it is replaced.
+          items:
+            type: string
+            minLength: 1
 
     ServiceProvider:
       type: object
-      required: [id, name, phoneNumber, email, commissionRate, createdAt, updatedAt]
+      required: [id, name, phoneNumber, email, commissionRate, serviceCategoryIds, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -4219,6 +4268,11 @@ components:
         commissionRate:
           type: number
           format: float
+        serviceCategoryIds:
+          type: array
+          description: The provider's service categories, disabled ones included, sorted ascending by id.
+          items:
+            type: string
         createdAt:
           type: string
           format: date-time
@@ -5218,7 +5272,7 @@ components:
           format: date-time
         eventBookingIds:
           type: array
-          description: Optional array of event-booking ids. Omitted becomes an empty array.
+          description: Complete replacement set of event-booking ids. Omitting it keeps the present ones, and an empty array removes them all.
           items:
             type: string
             minLength: 1
@@ -5267,7 +5321,7 @@ components:
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteGcsPath, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, callerNumber, receiverNumber, gcsPath, voiceNoteGcsPath, voiceNoteId]
       properties:
         id:
           type: string
@@ -5291,6 +5345,14 @@ components:
           type: array
           items:
             type: string
+        callerNumber:
+          type: string
+          nullable: true
+          description: Number that called, from the linked call record, if present.
+        receiverNumber:
+          type: string
+          nullable: true
+          description: Number that was called, from the linked call record, if present.
         gcsPath:
           type: string
           nullable: true

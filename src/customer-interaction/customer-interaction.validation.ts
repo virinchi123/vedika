@@ -5,6 +5,8 @@ import {
   ensureObject,
   ensureRequiredString,
   parseId,
+  parseIds,
+  parseIfSent,
   parseOptionalBooleanQueryParam,
   parseOptionalId,
 } from "../lib/crud-validation.js";
@@ -63,36 +65,12 @@ const parseInteractionType = (value: unknown): CustomerInteractionType => {
   return normalizedValue as CustomerInteractionType;
 };
 
-const parseEventBookingIds = (value: unknown): string[] => {
-  if (value === undefined) {
-    return [];
-  }
-
-  if (!Array.isArray(value)) {
-    throw new HttpError(400, "eventBookingIds must be an array.");
-  }
-
-  return [
-    ...new Set(
-      value.map((item, index) => {
-        const eventBookingId = parseOptionalId(item, `eventBookingIds[${index}]`);
-
-        if (eventBookingId === null) {
-          throw new HttpError(400, `eventBookingIds[${index}] is required.`);
-        }
-
-        return eventBookingId;
-      }),
-    ),
-  ];
-};
-
 const parseRequiredEventBookingIds = (value: unknown): string[] => {
   if (value === undefined) {
     throw new HttpError(400, "eventBookingIds must be an array.");
   }
 
-  return parseEventBookingIds(value);
+  return parseIds(value, "eventBookingIds");
 };
 
 const parseVoiceNoteInput = (value: unknown): VoiceNoteInput => {
@@ -157,7 +135,7 @@ const parseCreateCustomerInteractionPayload = (
   return {
     interactionType,
     occurredAt: parseRequiredDateTime(payload.occurredAt, "occurredAt"),
-    eventBookingIds: parseEventBookingIds(payload.eventBookingIds),
+    eventBookingIds: parseIds(payload.eventBookingIds, "eventBookingIds"),
     voiceNote,
   };
 };
@@ -182,7 +160,7 @@ const parseUpdateCustomerInteractionPayload = (
   return {
     interactionType,
     occurredAt: parseRequiredDateTime(payload.occurredAt, "occurredAt"),
-    eventBookingIds: parseEventBookingIds(payload.eventBookingIds),
+    eventBookingIds: parseIfSent(payload, "eventBookingIds", parseIds),
     voiceNote,
     clearVoiceNote,
   };
@@ -315,6 +293,10 @@ export const parseListCustomerInteractionsInput = (
     toDate: toDate === null ? null : getStartOfIndiaCalendarDate(addCalendarDays(toDate, 1)),
     unlinkedOnly,
   };
+};
+
+export const parseEventBookingId = (value: unknown): string => {
+  return parseId(value, "eventBookingId");
 };
 
 export const parseCustomerInteractionId = (value: unknown): string => {

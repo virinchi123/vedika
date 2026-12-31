@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `77` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `49` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `78` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `50` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -51,14 +51,16 @@ Vedika exposes `77` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `defaultStartTime` requests accept `HH:mm` or `HH:mm:ss`
 - `PUT` endpoints are full replacements, except those that say they keep omitted fields:
   - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
-  - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted
+  - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, and the linked events when `eventBookingIds` is
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
   - `PUT /payments/{id}` keeps an omitted `amount`
   - `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list
+  - `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create
-  - `eventBookingIds` on customer-interaction create and update
+  - `eventBookingIds` on customer-interaction create
+  - `serviceCategoryIds` on service-provider create
 - `PUT /event-bookings/{id}` requires `serviceProviderIds`; send `[]` to clear all linked providers.
 
 ## Shared Shapes
@@ -1391,6 +1393,8 @@ Replaces the name and the base type of an event type. Both are always required. 
 
 ## Service Providers
 
+`serviceCategoryIds` holds the [service categories](#service-categories) that a provider works in, sorted ascending by id. A provider keeps a category that is disabled later, but can't be given a disabled one. The categories don't limit the events that a provider can be linked to.
+
 ### GET /service-providers
 
 Lists service providers using cursor pagination.
@@ -1410,6 +1414,7 @@ Lists service providers using cursor pagination.
       "phoneNumber": "+91 98765 43210",
       "email": "contact@acme.com",
       "commissionRate": 22.5,
+      "serviceCategoryIds": ["uuid"],
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z"
     }
@@ -1429,7 +1434,7 @@ Lists service providers using cursor pagination.
 
 ### POST /service-providers
 
-Creates a service provider. Email addresses are normalized to lowercase, blank optional strings become `null`, and `commissionRate` accepts any numeric percentage from `0` to `100` inclusive.
+Creates a service provider. Email addresses are normalized to lowercase, blank optional strings become `null`, and `commissionRate` accepts any numeric percentage from `0` to `100` inclusive. Omitted `serviceCategoryIds` becomes an empty array, and duplicate ids are deduplicated.
 
 - Auth: bearer access token required
 - Request body:
@@ -1439,7 +1444,8 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
   "name": "Acme Services",
   "phoneNumber": "+91 98765 43210",
   "email": "contact@acme.com",
-  "commissionRate": 12.5
+  "commissionRate": 12.5,
+  "serviceCategoryIds": ["uuid"]
 }
 ```
 
@@ -1453,6 +1459,7 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
     "phoneNumber": "+91 98765 43210",
     "email": "contact@acme.com",
     "commissionRate": 12.5,
+    "serviceCategoryIds": ["uuid"],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:00:00.000Z"
   }
@@ -1461,13 +1468,16 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
 
 - Common errors:
   - `400` invalid `name`, `phoneNumber`, `email`, or `commissionRate`
+  - `400` with `serviceCategoryIds must be an array.`, or with a message naming `serviceCategoryIds[0]`, for example, when that id is invalid
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
+  - `404` with `Service category not found.`
   - `409` duplicate `name` or `email`
+  - `409` with a message such as `The service category Lighting is disabled. Choose another.`
 
 ### PUT /service-providers/{id}
 
-Replaces a service provider record. `name` and `commissionRate` are required; blank optional strings become `null`.
+Replaces a service provider record. `name` and `commissionRate` are required; blank optional strings become `null`. `serviceCategoryIds` replaces all categories of the provider, and omitting it keeps them.
 
 - Auth: bearer access token required
 - Path params:
@@ -1479,7 +1489,8 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
   "name": "Updated Services",
   "phoneNumber": null,
   "email": "new@example.com",
-  "commissionRate": 17.5
+  "commissionRate": 17.5,
+  "serviceCategoryIds": ["uuid"]
 }
 ```
 
@@ -1493,6 +1504,7 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
     "phoneNumber": null,
     "email": "new@example.com",
     "commissionRate": 17.5,
+    "serviceCategoryIds": ["uuid"],
     "createdAt": "2026-04-12T10:00:00.000Z",
     "updatedAt": "2026-04-12T10:05:00.000Z"
   }
@@ -1501,15 +1513,18 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
 
 - Common errors:
   - `400` invalid or missing `name`, invalid optional fields, or invalid/missing `commissionRate`
+  - `400` with `serviceCategoryIds must be an array.`, or with a message naming `serviceCategoryIds[0]`, for example, when that id is invalid
   - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service provider not found
+  - `404` with `Service category not found.`
   - `409` duplicate `name` or `email`
+  - `409` with a message such as `The service category Lighting is disabled. Choose another.` when the provider doesn't have that category yet
 
 ### DELETE /service-providers/{id}
 
-Deletes a service provider by id. The request is rejected if any `Service` rows still reference the provider.
+Deletes a service provider by id. The request is rejected if any `Service` rows still reference the provider. Its categories go with it.
 
 - Auth: bearer access token required
 - Path params:
@@ -2608,7 +2623,7 @@ Deletes an event booking by id. Linked `Service` rows and followups are deleted 
 
 ### GET /customer-interactions
 
-Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none.
+Lists customer interactions using cursor pagination. You can filter by linked booking, ignored state, or only-unlinked records. Every customer-interaction response includes `gcsPath`, which is the GCS path of the audio file attached to its linked call record, or `null` when no such file is present. It also includes `voiceNoteGcsPath`, which is the GCS path of its voice note, or `null` when it has none. `callerNumber` and `receiverNumber` are the numbers of the linked call record, or `null` when there is none.
 
 - Auth: bearer access token required
 - Query params:
@@ -2629,6 +2644,8 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
       "interactionType": "PHONE_IN",
       "occurredAt": "2026-04-19T11:15:00.000Z",
       "ignoredOn": null,
+      "callerNumber": "9000000001",
+      "receiverNumber": "9000000002",
       "gcsPath": null,
       "voiceNoteGcsPath": null,
       "voiceNoteId": null,
@@ -2669,6 +2686,8 @@ Returns one customer interaction by id. `gcsPath` is the GCS path of the audio f
     "interactionType": "MISSED_CALL",
     "occurredAt": "2026-04-22T08:00:00.000Z",
     "ignoredOn": null,
+    "callerNumber": "9000000001",
+    "receiverNumber": "9000000002",
     "gcsPath": null,
     "voiceNoteGcsPath": "walk-ins/uuid/operation-id.m4a",
     "voiceNoteId": "uuid",
@@ -2713,6 +2732,8 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": null,
+    "callerNumber": null,
+    "receiverNumber": null,
     "gcsPath": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
@@ -2731,7 +2752,7 @@ Creates a customer interaction. Omitted `eventBookingIds` becomes an empty array
 
 ### PUT /customer-interactions/{id}
 
-Replaces a customer interaction. This route replaces the full `eventBookingIds` set instead of appending to it. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
+Replaces a customer interaction. This route replaces the full `eventBookingIds` set instead of appending to it, and omitting `eventBookingIds` keeps the set. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
 
 - Auth: bearer access token required
 - Path params:
@@ -2759,6 +2780,8 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
     "interactionType": "MISSED_CALL",
     "occurredAt": "2026-04-21T09:00:00.000Z",
     "ignoredOn": null,
+    "callerNumber": "9000000001",
+    "receiverNumber": "9000000002",
     "gcsPath": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
@@ -2818,6 +2841,8 @@ Replaces the event bookings associated with an existing interaction. The supplie
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": null,
+    "callerNumber": "9000000001",
+    "receiverNumber": "9000000002",
     "gcsPath": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,
@@ -2834,6 +2859,21 @@ Replaces the event bookings associated with an existing interaction. The supplie
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found, or referenced event booking not found
+
+### DELETE /customer-interactions/{id}/event-bookings/{eventBookingId}
+
+Removes the link between an interaction and one event booking, and nothing else. An interaction that has no other link is listed with `unlinkedOnly=true` again. The event booking's `updatedAt` stays the same, so changes of a page that was loaded before are still accepted.
+
+- Auth: bearer access token required
+- Path params:
+  - `id: string`
+  - `eventBookingId: string`
+- Success `204`: no response body, also when there is no such link
+- Common errors:
+  - `400` with `customerInteractionId must not contain control characters.` or `eventBookingId must not contain control characters.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+  - `404` customer interaction not found
 
 ### PATCH /customer-interactions/{id}/ignore
 
@@ -2862,6 +2902,8 @@ server timestamp in Asia/Kolkata; sending `false` clears it.
     "interactionType": "PHONE_IN",
     "occurredAt": "2026-04-19T11:15:00.000Z",
     "ignoredOn": "2026-04-19T16:45:00.000+05:30",
+    "callerNumber": "9000000001",
+    "receiverNumber": "9000000002",
     "gcsPath": null,
     "voiceNoteGcsPath": null,
     "voiceNoteId": null,

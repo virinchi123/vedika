@@ -6,6 +6,7 @@ import {
   deleteCustomerInteraction,
   getCustomerInteractionById,
   listCustomerInteractions,
+  untagCustomerInteraction,
   updateCustomerInteractionIgnored,
   updateCustomerInteraction,
 } from "./customer-interaction.service.js";
@@ -13,6 +14,7 @@ import {
   parseReplaceCustomerInteractionEventBookingsInput,
   parseCreateCustomerInteractionInput,
   parseCustomerInteractionId,
+  parseEventBookingId,
   parseIgnoreCustomerInteractionInput,
   parseListCustomerInteractionsInput,
   parseUpdateCustomerInteractionInput,
@@ -57,6 +59,18 @@ customerInteractionRouter.patch(
     response.status(200).json({
       customerInteraction,
     });
+  }),
+);
+
+customerInteractionRouter.delete(
+  "/:id/event-bookings/:eventBookingId",
+  asyncHandler(async (request, response) => {
+    await untagCustomerInteraction(
+      parseCustomerInteractionId(request.params.id),
+      parseEventBookingId(request.params.eventBookingId),
+    );
+
+    response.status(204).send();
   }),
 );
 

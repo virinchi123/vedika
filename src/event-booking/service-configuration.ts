@@ -1,6 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
 import type { EventServiceMode, Prisma } from "../generated/prisma/client.js";
 import type { EventBookingGetPayload, EventBookingSelect } from "../generated/prisma/models/EventBooking.js";
+import { getCategoryChoice, lockCategoryChoices } from "../service-category/category-choice.js";
 
 export type ServiceConfigurationInput = {
   mode: EventServiceMode | null;
@@ -72,9 +73,7 @@ const lockChoices = async (tx: Prisma.TransactionClient, packageIds: string[], c
     SELECT "id", "name", "serviceCategoryId", "vendorPrice", "customerPrice", "enabled" FROM "ServicePackage"
     WHERE "id" = ANY(${packageIds}) ORDER BY "id" FOR SHARE
   `;
-  const categories = await tx.$queryRaw<Array<{ id: string; name: string; enabled: boolean }>>`
-    SELECT "id", "name", "enabled" FROM "ServiceCategory" WHERE "id" = ANY(${categoryIds}) ORDER BY "id" FOR SHARE
-  `;
+  const categoryById = await lockCategoryChoices(tx, categoryIds);
   const grades = await tx.$queryRaw<Array<{ packageId: string; enabled: boolean }>>`
     SELECT package."id" AS "packageId", link."enabled" FROM "ServiceCategoryGrade" link
     JOIN "ServicePackage" package USING ("serviceCategoryId", "serviceGradeId")
@@ -83,7 +82,7 @@ const lockChoices = async (tx: Prisma.TransactionClient, packageIds: string[], c
 
   return {
     packageById: new Map(packages.map((servicePackage) => [servicePackage.id, servicePackage])),
-    categoryById: new Map(categories.map((category) => [category.id, category])),
+    categoryById,
     disabledGradePackageIds: new Set(grades.filter(({ enabled }) => !enabled).map(({ packageId }) => packageId)),
   };
 };
@@ -148,16 +147,7 @@ export const saveServiceConfiguration = async (
   });
 
   for (const { serviceCategoryId, servicePackageId } of changed) {
-    const category = categoryById.get(serviceCategoryId);
-
-    if (category === undefined) {
-      throw new HttpError(404, "Service category not found.");
-    }
-
-    if (!category.enabled && !savedPackageIds.has(serviceCategoryId)) {
-      throw new HttpError(409, `The service category ${category.name} is disabled. Choose another.`);
-    }
-
+    const category = getCategoryChoice(categoryById, serviceCategoryId, savedPackageIds.has(serviceCategoryId));
     const servicePackage = servicePackageId === null ? null : getPackage(servicePackageId, category);
     const data = {
       servicePackageId,

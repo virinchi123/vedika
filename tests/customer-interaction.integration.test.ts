@@ -303,6 +303,40 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ]);
   });
 
+  it("answers the numbers of a call, and null without a call record", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const withoutCallRecord = await createCustomerInteractionRecord({ createdAt: "2026-04-11T10:00:00.000Z" });
+    const call = await createCustomerInteractionRecord({ createdAt: "2026-04-12T10:00:00.000Z" });
+    await prisma.callRecord.create({
+      data: {
+        id: crypto.randomUUID(),
+        callerNumber: "9000000001",
+        receiverNumber: "9111111111",
+        occurredAt: call.occurredAt,
+        customerInteractionId: call.id,
+      },
+    });
+
+    const [listResponse, callResponse] = await Promise.all(
+      ["", `/${call.id}`].map((path) =>
+        api.get(`/customer-interactions${path}`).set("Authorization", `Bearer ${accessToken}`),
+      ),
+    );
+
+    const readNumbers = ({ id, callerNumber, receiverNumber }: Record<string, unknown>) => [
+      id,
+      callerNumber,
+      receiverNumber,
+    ];
+    const expectedCall = [call.id, "9000000001", "9111111111"];
+
+    assert.deepEqual(readNumbers(callResponse.body.customerInteraction), expectedCall);
+    assert.deepEqual(listResponse.body.customerInteractions.map(readNumbers), [
+      expectedCall,
+      [withoutCallRecord.id, null, null],
+    ]);
+  });
+
   it("returns not found when getting an unknown customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -1149,6 +1183,21 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.equal(response.body.customerInteraction.ignoredOn, null);
   });
 
+  it("keeps the event booking links on update when eventBookingIds is left out", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
+    const call = await createCustomerInteractionRecord({ eventBookingIds: [eventBooking.id] });
+
+    const response = await api
+      .put(`/customer-interactions/${call.id}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(buildCustomerInteractionPayload({ interactionType: CustomerInteractionType.PHONE_OUT }));
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.customerInteraction.interactionType, CustomerInteractionType.PHONE_OUT);
+    assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
+  });
+
   it("adds a voice note on update when none exists", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord({
@@ -1549,6 +1598,111 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     ].sort());
   });
 
+  describe("untagging a call from one event booking", () => {
+    // A call with a recording that is tagged to two events.
+    const createTaggedCall = async () => {
+      const references = await createEventBookingReferences();
+      const eventBooking = await createEventBookingRecord(references);
+      const otherEventBooking = await createEventBookingRecord(references);
+      const call = await createCustomerInteractionRecord({
+        eventBookingIds: [eventBooking.id, otherEventBooking.id],
+      });
+      const recording = await createFileRecord({ gcsPath: "call-recordings/untag.mp3", extension: "mp3" });
+      await prisma.callRecord.create({
+        data: {
+          id: crypto.randomUUID(),
+          callerNumber: "9000000001",
+          receiverNumber: "9111111111",
+          occurredAt: call.occurredAt,
+          customerInteractionId: call.id,
+          fileId: recording.id,
+        },
+      });
+
+      return { accessToken: await registerAndAuthenticate(), call, eventBooking, otherEventBooking };
+    };
+
+    const untag = (accessToken: string, callId: string, eventBookingId: string) =>
+      api
+        .delete(`/customer-interactions/${callId}/event-bookings/${eventBookingId}`)
+        .set("Authorization", `Bearer ${accessToken}`);
+
+    const readCall = async (accessToken: string, id: string) => {
+      const response = await api.get(`/customer-interactions/${id}`).set("Authorization", `Bearer ${accessToken}`);
+      const { updatedAt, ...call } = response.body.customerInteraction;
+
+      return call;
+    };
+
+    it("removes that link only, and keeps the call, its recording and its other event", async () => {
+      const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
+      const before = await readCall(accessToken, call.id);
+
+      const response = await untag(accessToken, call.id, eventBooking.id);
+
+      assert.equal(response.status, 204);
+      assert.deepEqual(await readCall(accessToken, call.id), { ...before, eventBookingIds: [otherEventBooking.id] });
+      assert.equal(before.gcsPath, "call-recordings/untag.mp3");
+    });
+
+    it("answers the same when the link is already gone", async () => {
+      const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
+
+      for (const eventBookingId of [eventBooking.id, eventBooking.id, crypto.randomUUID()]) {
+        assert.equal((await untag(accessToken, call.id, eventBookingId)).status, 204);
+      }
+
+      assert.deepEqual((await readCall(accessToken, call.id)).eventBookingIds, [otherEventBooking.id]);
+    });
+
+    it("lists a call without any event as untagged again, and lets it be tagged again", async () => {
+      const { accessToken, call, eventBooking, otherEventBooking } = await createTaggedCall();
+      const listUntagged = async () => {
+        const response = await api
+          .get("/customer-interactions")
+          .query({ unlinkedOnly: "true", ignored: "false" })
+          .set("Authorization", `Bearer ${accessToken}`);
+
+        return response.body.customerInteractions.map(({ id }: { id: string }) => id);
+      };
+
+      await untag(accessToken, call.id, eventBooking.id);
+      assert.deepEqual(await listUntagged(), []);
+
+      await untag(accessToken, call.id, otherEventBooking.id);
+      assert.deepEqual(await listUntagged(), [call.id]);
+
+      const response = await api
+        .patch(`/customer-interactions/${call.id}/event-bookings`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildReplaceEventBookingsPayload([eventBooking.id]));
+
+      assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
+      assert.deepEqual(await listUntagged(), []);
+    });
+
+    it("doesn't refuse the changes of an event page that was loaded before", async () => {
+      const { accessToken, call, eventBooking } = await createTaggedCall();
+
+      await untag(accessToken, call.id, eventBooking.id);
+
+      const response = await api
+        .patch(`/event-bookings/${eventBooking.id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ baseUpdatedAt: eventBooking.updatedAt, details: { customerName: "Ananya Rao" } });
+
+      assert.equal(response.status, 200, response.text);
+    });
+
+    it("returns not found for an unknown customer interaction", async () => {
+      const { accessToken, eventBooking } = await createTaggedCall();
+      const response = await untag(accessToken, crypto.randomUUID(), eventBooking.id);
+
+      assert.equal(response.status, 404);
+      assert.equal(response.body.error, "Customer interaction not found.");
+    });
+  });
+
   it("sets an IST ignored-on timestamp when ignoring a customer interaction", async () => {
     const accessToken = await registerAndAuthenticate();
     const previousIgnoredOn = new Date("2026-04-19T12:00:00.000Z");
@@ -1725,7 +1879,7 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
       .send(buildReplaceEventBookingsPayload([null]));
 
     assert.equal(response.status, 400);
-    assert.equal(response.body.error, "eventBookingIds[0] is required.");
+    assert.equal(response.body.error, "eventBookingIds[0] must be a string.");
   });
 
   it("returns not found when updating an unknown customer interaction", async () => {

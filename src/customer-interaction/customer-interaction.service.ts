@@ -36,6 +36,8 @@ const customerInteractionSelect = {
   },
   callRecord: {
     select: {
+      callerNumber: true,
+      receiverNumber: true,
       file: {
         select: {
           gcsPath: true,
@@ -88,7 +90,7 @@ export type CreateCustomerInteractionInput = {
 export type UpdateCustomerInteractionInput = {
   interactionType: CustomerInteractionType;
   occurredAt: Date;
-  eventBookingIds: string[];
+  eventBookingIds?: string[]; // Left out: the interaction keeps its events.
   voiceNote?: VoiceNoteInput | null;
   clearVoiceNote: boolean;
 };
@@ -105,6 +107,8 @@ export type CustomerInteractionResponse = Omit<
   CustomerInteractionRecord,
   "callRecord" | "eventBookings" | "ignoredOn" | "voiceNote"
 > & {
+  callerNumber: string | null;
+  receiverNumber: string | null;
   eventBookingIds: string[];
   gcsPath: string | null;
   ignoredOn: string | null;
@@ -173,6 +177,8 @@ const serializeCustomerInteraction = (
   return {
     ...customerInteractionData,
     eventBookingIds: eventBookings.map((eventBooking) => eventBooking.id),
+    callerNumber: callRecord?.callerNumber ?? null,
+    receiverNumber: callRecord?.receiverNumber ?? null,
     gcsPath: callRecord?.file?.gcsPath ?? null,
     ignoredOn: ignoredOn === null ? null : formatIndiaTimestamp(ignoredOn),
     // Not in gcsPath: older app versions read that as a call recording.
@@ -449,7 +455,7 @@ export const updateCustomerInteraction = async (
     throw clearVoiceNoteRequiredError();
   }
 
-  await assertEventBookingsExist(prisma, data.eventBookingIds);
+  await assertEventBookingsExist(prisma, data.eventBookingIds ?? []);
   const { eventBookingIds, voiceNote, clearVoiceNote, ...customerInteractionData } = data;
 
   try {
@@ -461,7 +467,7 @@ export const updateCustomerInteraction = async (
         data: {
           ...customerInteractionData,
           eventBookings: {
-            set: eventBookingIds.map((eventBookingId) => ({ id: eventBookingId })),
+            set: eventBookingIds?.map((eventBookingId) => ({ id: eventBookingId })),
           },
         },
         select: {
@@ -559,6 +565,24 @@ export const replaceCustomerInteractionEventBookings = async (
 
     if (isForeignKeyError(error)) {
       throw eventBookingNotFoundError();
+    }
+
+    throw error;
+  }
+};
+
+// Leaves the event's updatedAt alone, so that a page that was loaded before can still be saved. Doesn't lock the event
+// either, because nothing of it changes.
+export const untagCustomerInteraction = async (id: string, eventBookingId: string): Promise<void> => {
+  try {
+    await prisma.customerInteraction.update({
+      where: { id },
+      data: { eventBookings: { disconnect: { id: eventBookingId } } },
+      select: { id: true },
+    });
+  } catch (error) {
+    if (isMissingRecordError(error)) {
+      throw customerInteractionNotFoundError();
     }
 
     throw error;

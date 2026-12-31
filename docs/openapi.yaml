@@ -30,6 +30,7 @@ tags:
   - name: Event Statuses
   - name: Event Base Types
   - name: Event Types
+  - name: Event Match Window
   - name: Service Providers
   - name: Files
   - name: Stored Files
@@ -1285,6 +1286,58 @@ paths:
                 $ref: '#/components/schemas/Error'
               example:
                 error: An Event Type with this name already exists. Please enter a different name.
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /event-match-window:
+    get:
+      tags: [Event Match Window]
+      operationId: getEventMatchWindow
+      summary: Get the Event Match Window
+      description: |
+        Returns how long before or after a call a completed event may start and still be suggested for that call. There
+        is one value for everyone, `THREE_MONTHS` at first.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The window
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventMatchWindowEnvelope'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    put:
+      tags: [Event Match Window]
+      operationId: changeEventMatchWindow
+      summary: Change the Event Match Window
+      description: Changes the window for everyone. The last change wins.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventMatchWindowRequest'
+      responses:
+        '200':
+          description: The window after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventMatchWindowEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -4347,6 +4400,31 @@ components:
           description: Sorted by `position`.
           items:
             $ref: '#/components/schemas/EventType'
+
+    EventMatchWindow:
+      type: string
+      enum: [ONE_WEEK, TWO_WEEKS, ONE_MONTH, THREE_MONTHS, SIX_MONTHS, ONE_YEAR]
+
+    EventMatchWindowRequest:
+      type: object
+      required: [window]
+      properties:
+        window:
+          $ref: '#/components/schemas/EventMatchWindow'
+
+    EventMatchWindowEnvelope:
+      type: object
+      required: [eventMatchWindow]
+      properties:
+        eventMatchWindow:
+          type: object
+          required: [window, updatedAt]
+          properties:
+            window:
+              $ref: '#/components/schemas/EventMatchWindow'
+            updatedAt:
+              type: string
+              format: date-time
 
     ServiceProviderRequest:
       type: object

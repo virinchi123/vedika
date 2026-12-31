@@ -654,8 +654,9 @@ this, unless some calls have several events from before. Then it goes on without
 the index, and the server alone refuses a second event. No link is removed.
 
 After the promotion, one command shows whether the index is there, and which calls
-have several events. It prints ids, never names or phone numbers. Set the values as
-in the [release procedure](#normal-release-procedure):
+have several events. It prints ids, and each call's direction and its day and time in
+India, never names or phone numbers. Set the values as in the
+[release procedure](#normal-release-procedure):
 
 ```bash
 PROJECT_ID="<project-id>"
@@ -682,8 +683,14 @@ gcloud run jobs execute vedika-review-call-links \
   --wait
 ```
 
-If it says that the index is there, nothing is left to do. Otherwise staff untag the
-listed calls in the app until each has one event. Then make the index:
+If it says that the index is there, nothing is left to do. Otherwise wait until staff
+have the app version that comes with this release. It shows each event of a call with
+its own "Untag". In an older version, "Untag" in the list of calls takes **all** events
+off the call, also the one that should stay.
+
+Give staff the direction and time of the listed calls, because the app shows no ids.
+They find each call under "Tagged", in the week of that day, and untag it from the
+wrong events until one is left. Then make the index:
 
 ```bash
 gcloud run jobs execute vedika-review-call-links \

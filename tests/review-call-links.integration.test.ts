@@ -42,21 +42,33 @@ const hasIndex = async (): Promise<boolean> => {
 };
 
 describe("the review-call-links command", () => {
-  it("shows the calls with several events, and changes nothing", () =>
+  it("shows the calls with several events, with what the app shows of them, and changes nothing", () =>
     withOldLinks(async () => {
       const events = [await createEventBooking("PURSUIT"), await createEventBooking("PURSUIT")].sort();
-      const calls = [
-        await createCall({ eventBookingIds: events }),
-        await createCall({ eventBookingIds: events }),
-      ].sort();
+      const phoneIn = await createCall({ eventBookingIds: events });
+      // Already the next day in India.
+      const phoneOut = await createCall({
+        interactionType: "PHONE_OUT",
+        occurredAt: new Date("2027-04-12T19:05:00.000Z"),
+        eventBookingIds: events,
+      });
+      const missedCall = await createCall({
+        interactionType: "MISSED_CALL",
+        occurredAt: new Date("2027-04-12T18:29:59.000Z"),
+        eventBookingIds: events,
+      });
       await createCall({ eventBookingIds: [events[0]!] });
       await createCall();
 
       assert.deepEqual(runCommand(), {
         status: 0,
         stdout: [
-          "Calls with several events: 2.",
-          ...calls.map((call) => `Call ${call}: events ${events.join(", ")}`),
+          "Calls with several events: 3.",
+          ...[
+            `Call ${phoneIn}, Phone-in, 2027-04-12 15:30: events ${events.join(", ")}`,
+            `Call ${phoneOut}, Phone-out, 2027-04-13 00:35: events ${events.join(", ")}`,
+            `Call ${missedCall}, Missed call, 2027-04-12 23:59: events ${events.join(", ")}`,
+          ].sort(),
           "The index isn't there.",
           "",
         ].join("\n"),

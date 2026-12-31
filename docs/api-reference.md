@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `79` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `51` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `81` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `53` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -97,6 +97,7 @@ Vedika exposes `79` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - `EventBookingMode`: `PHONE_IN`, `WALK_IN`, `PHONE_OUT`. The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
 - `EventServiceMode`: `ALA_CARTE`, `PACKAGE_DRIVEN`
 - `EventStatusType`: `PURSUIT`, `CONFIRMED`, `CLOSED`, `CANCELLED`, `CLOSED_LOST`
+- `EventMatchWindow`: `ONE_WEEK`, `TWO_WEEKS`, `ONE_MONTH`, `THREE_MONTHS`, `SIX_MONTHS`, `ONE_YEAR`
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
 - `PaymentMode`: `CASH`, `BANK_TRANSFER`, `UPI`
@@ -1390,6 +1391,47 @@ Replaces the name and the base type of an event type. Both are always required. 
   - `404` with `Event type not found.` or `Event base type not found.`
   - `409` with `An Event Type with this name already exists. Please enter a different name.` Names are unique across all base types, counting disabled event types. Names that differ only in capitals, in outer spaces, in how an accent is encoded, or in zero-width spaces count as the same.
   - `409` with `This event base type is disabled. Choose another.` when the event type would move to a disabled base type. It can keep the one it has.
+
+## Event Match Window
+
+How long before or after a call a completed event may start and still be suggested for that call. There is one value for everyone, `THREE_MONTHS` at first.
+
+### GET /event-match-window
+
+- Auth: bearer access token required
+- Success `200`:
+
+```json
+{
+  "eventMatchWindow": {
+    "window": "THREE_MONTHS",
+    "updatedAt": "2026-04-12T10:00:00.000Z"
+  }
+}
+```
+
+- Common errors:
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+
+### PUT /event-match-window
+
+Changes the window for everyone. The last change wins.
+
+- Auth: bearer access token required
+- Request body:
+
+```json
+{
+  "window": "SIX_MONTHS"
+}
+```
+
+- Success `200`: the window after the change, in the same shape as `GET /event-match-window`.
+- Common errors:
+  - `400` with `window must be one of ONE_WEEK, TWO_WEEKS, ONE_MONTH, THREE_MONTHS, SIX_MONTHS, ONE_YEAR.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ## Service Providers
 

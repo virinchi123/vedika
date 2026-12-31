@@ -247,6 +247,8 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
       body: { name: "New base type", defaultStartTime: "09:30:00", defaultDurationInMinutes: 60 },
     },
     "PATCH /event-base-types": { body: { update: [{ id: records.eventBaseType.id, defaultDurationInMinutes: 60 }] } },
+    "GET /event-match-window": {},
+    "PUT /event-match-window": { body: { window: "ONE_WEEK" } },
     "GET /event-statuses": {},
     "PATCH /event-statuses": {
       body: {

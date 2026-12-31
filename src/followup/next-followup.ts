@@ -1,6 +1,6 @@
 import type { EventStatusType, Prisma } from "../generated/prisma/client.js";
 import type { EventBookingGetPayload, EventBookingSelect } from "../generated/prisma/models/EventBooking.js";
-import { getDayInIndia } from "../lib/day-in-india.js";
+import { addDays, getDayInIndia } from "../lib/day-in-india.js";
 
 // Only follow-ups of an event have a number and a suggested day, never those of a service provider.
 const eventFollowups = { type: "BOOKING" } satisfies Prisma.FollowupWhereInput;
@@ -29,13 +29,6 @@ export type NextFollowup = {
 
 // Due dates are stored as midnight UTC.
 const toDay = (dueDate: Date): string => dueDate.toISOString().slice(0, 10);
-
-const addDays = (day: string, days: number): string => {
-  const date = new Date(day);
-  date.setUTCDate(date.getUTCDate() + days);
-
-  return toDay(date);
-};
 
 type RuleInput = { createdAt: Date; previousDueDate: string | null };
 

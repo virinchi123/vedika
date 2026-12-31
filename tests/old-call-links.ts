@@ -23,10 +23,12 @@ export const withOldLinks = async (run: () => Promise<void>): Promise<void> => {
 /** Made without the server's own rule, so it can have several events, be missed and tagged, or ignored and tagged. */
 export const createCall = async ({
   interactionType = "PHONE_IN",
+  occurredAt = new Date("2027-04-12T10:00:00.000Z"),
   ignoredOn = null,
   eventBookingIds = [],
 }: {
   interactionType?: "PHONE_IN" | "PHONE_OUT" | "MISSED_CALL";
+  occurredAt?: Date;
   ignoredOn?: Date | null;
   eventBookingIds?: string[];
 } = {}): Promise<string> =>
@@ -34,7 +36,7 @@ export const createCall = async ({
     await prisma.customerInteraction.create({
       data: {
         interactionType,
-        occurredAt: new Date("2027-04-12T10:00:00.000Z"),
+        occurredAt,
         ignoredOn,
         eventBookings: { connect: eventBookingIds.map((id) => ({ id })) },
       },

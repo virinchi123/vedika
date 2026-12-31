@@ -51,6 +51,15 @@ enum EventStatusType {
   CLOSED_LOST
 }
 
+enum EventMatchWindow {
+  ONE_WEEK
+  TWO_WEEKS
+  ONE_MONTH
+  THREE_MONTHS
+  SIX_MONTHS
+  ONE_YEAR
+}
+
 enum StaffRole {
   ADMIN
   MANAGER
@@ -298,6 +307,7 @@ model EventStatus {
   eventBookings EventBooking[]
 }
 
+/// The migration also adds an index on phone_digits() of each phone number, a function that reads its ten digits, which Prisma can't express here.
 model EventBooking {
   id                   String                @id @default(uuid())
   createdAt            DateTime              @default(now())
@@ -322,6 +332,13 @@ model EventBooking {
   followups            Followup[]
   services             Service[]
   serviceCategories    EventServiceCategory[]
+}
+
+/// One row for everyone, which the migration adds. It also checks that the id is 1, which Prisma can't express here.
+model EventMatchSetting {
+  id        Int              @id @default(1)
+  window    EventMatchWindow
+  updatedAt DateTime         @updatedAt
 }
 
 /// A service category that applies to an event. The prices are the package's on the day it was chosen. The migration also checks that they are set exactly when a package is, which Prisma can't express here.

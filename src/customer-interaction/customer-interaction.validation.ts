@@ -11,6 +11,7 @@ import {
   parseOptionalId,
 } from "../lib/crud-validation.js";
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
+import { callStates, type CallPeriod, type CallState } from "./call-list.js";
 import type {
   CreateCustomerInteractionInput,
   CustomerInteractionEventBookingReplacementInput,
@@ -224,6 +225,35 @@ const addCalendarDays = (date: CalendarDate, days: number): CalendarDate => {
 const getStartOfIndiaCalendarDate = ({ year, month, day }: CalendarDate): Date =>
   new Date(Date.UTC(year, month - 1, day) - indiaUtcOffsetMilliseconds);
 
+const getEndOfIndiaCalendarDate = (date: CalendarDate): Date =>
+  getStartOfIndiaCalendarDate(addCalendarDays(date, 1));
+
+const assertDatesInOrder = (fromDate: CalendarDate, toDate: CalendarDate): void => {
+  if (compareDate(fromDate, toDate) > 0) {
+    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
+  }
+};
+
+const filtersReplacedByState = ["ignored", "unlinkedOnly", "eventBookingId"];
+
+const parseCallState = (query: Record<string, unknown>): CallState | null => {
+  if (query.state === undefined) {
+    return null;
+  }
+
+  const state = callStates.find((each) => each === query.state);
+
+  if (state === undefined) {
+    throw new HttpError(400, `state must be one of ${callStates.join(", ")}.`);
+  }
+
+  if (filtersReplacedByState.some((name) => query[name] !== undefined)) {
+    throw new HttpError(400, "state cannot be used together with ignored, unlinkedOnly or eventBookingId.");
+  }
+
+  return state;
+};
+
 const parseNullableBooleanQueryParam = (
   value: unknown,
   fieldName: string,
@@ -268,6 +298,7 @@ export const parseListCustomerInteractionsInput = (
   const eventBookingId = parseOptionalId(query.eventBookingId, "eventBookingId");
   const fromDate = query.fromDate === undefined ? null : parseDateOnly(query.fromDate, "fromDate");
   const ignored = parseNullableBooleanQueryParam(query.ignored, "ignored");
+  const state = parseCallState(query);
   const toDate = query.toDate === undefined ? null : parseDateOnly(query.toDate, "toDate");
   const unlinkedOnly = parseOptionalBooleanQueryParam(
     query.unlinkedOnly,
@@ -281,8 +312,8 @@ export const parseListCustomerInteractionsInput = (
     );
   }
 
-  if (fromDate !== null && toDate !== null && compareDate(fromDate, toDate) > 0) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
+  if (fromDate !== null && toDate !== null) {
+    assertDatesInOrder(fromDate, toDate);
   }
 
   return {
@@ -290,9 +321,19 @@ export const parseListCustomerInteractionsInput = (
     eventBookingId,
     fromDate: fromDate === null ? null : getStartOfIndiaCalendarDate(fromDate),
     ignored,
-    toDate: toDate === null ? null : getStartOfIndiaCalendarDate(addCalendarDays(toDate, 1)),
+    state,
+    toDate: toDate === null ? null : getEndOfIndiaCalendarDate(toDate),
     unlinkedOnly,
   };
+};
+
+export const parseCallPeriod = (value: unknown): CallPeriod => {
+  const query = ensureObject(value, "query");
+  const fromDate = parseDateOnly(query.fromDate, "fromDate");
+  const toDate = parseDateOnly(query.toDate, "toDate");
+  assertDatesInOrder(fromDate, toDate);
+
+  return { from: getStartOfIndiaCalendarDate(fromDate), before: getEndOfIndiaCalendarDate(toDate) };
 };
 
 export const parseCustomerInteractionId = (value: unknown): string => {

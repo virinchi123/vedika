@@ -225,6 +225,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "POST /call-records/sync": { body: { fromDate: formatCalendarDate(today) } },
     "POST /call-records/fetches": {},
     "GET /customer-interactions": {},
+    "GET /customer-interactions/counts": { query: "?fromDate=2026-04-01&toDate=2026-04-30" },
     "GET /customer-interactions/:id": { id: records.customerInteraction.id },
     "POST /customer-interactions": { body: customerInteraction },
     "PUT /customer-interactions/:id": { id: records.customerInteraction.id, body: customerInteraction },

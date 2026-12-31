@@ -2744,11 +2744,22 @@ paths:
 
         The list can be filtered by linked event booking, ignored state, only-unlinked records, or inclusive
         `occurredAt` calendar-date bounds in Asia/Kolkata.
+
+        `state` gives one of the three lists of calls, without walk-ins. Every call is in exactly one of them.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/LimitParam'
         - $ref: '#/components/parameters/CursorParam'
+        - name: state
+          in: query
+          description: |
+            `tagged` has the calls with an event booking, also when `ignoredOn` is set, and gives each its `events`.
+            `ignored` has those without one that are ignored, and `untagged` all others. Can be combined with
+            `fromDate` and `toDate`, but gets 400 together with `ignored`, `unlinkedOnly` or `eventBookingId`.
+          schema:
+            type: string
+            enum: [untagged, tagged, ignored]
         - name: eventBookingId
           in: query
           description: Only return interactions linked to the given event booking id.
@@ -2832,6 +2843,45 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /customer-interactions/counts:
+    get:
+      tags: [Customer Interactions]
+      operationId: countCustomerInteractions
+      summary: Count the calls of each state
+      description: |
+        Counts the calls that `GET /customer-interactions` lists for each `state`. `untagged` counts all of them,
+        `tagged` and `ignored` only those from `fromDate` to `toDate`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: fromDate
+          in: query
+          required: true
+          description: First day, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: true
+          description: Last day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: The counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallCountsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
 
   /customer-interactions/{id}:
     get:
@@ -5732,8 +5782,9 @@ components:
           description: |
             Finds whole, partial and misspelt customer names. Every word must match a word of the customer's name, in
             any order. Other spellings of the same sound, such as `Laxmi` and `Lakshmi`, count as equal, and so do names
-            with and without a space. A part from the middle of a name needs 3 letters. A word can have one fault from
-            4 letters on, and two from 8. The name needs at least one letter or digit.
+            with and without a space. A part from the middle of a name needs 3 letters. Fewer are found only where a
+            word begins, such as `kv` in `K V Rao`. A word can have one fault from 4 letters on, and two from 8. The
+            name needs at least one letter or digit.
         page:
           type: integer
           minimum: 1
@@ -5764,9 +5815,62 @@ components:
         customerInteractions:
           type: array
           items:
-            $ref: '#/components/schemas/CustomerInteraction'
+            $ref: '#/components/schemas/ListedCustomerInteraction'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
+
+    ListedCustomerInteraction:
+      allOf:
+        - $ref: '#/components/schemas/CustomerInteraction'
+        - type: object
+          properties:
+            events:
+              type: array
+              description: |
+                Only with `state=tagged`. The event bookings of the call, sorted by `bookingStart`, then id. A call has
+                several only from before it could belong to one at most.
+              items:
+                $ref: '#/components/schemas/CallEvent'
+
+    CallEvent:
+      type: object
+      required: [id, customerName, bookingStart, eventStatus]
+      properties:
+        id:
+          type: string
+        customerName:
+          type: string
+        bookingStart:
+          type: string
+          format: date-time
+        eventStatus:
+          type: object
+          required: [id, name, type]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            type:
+              $ref: '#/components/schemas/EventStatusType'
+
+    CallCountsEnvelope:
+      type: object
+      required: [counts]
+      properties:
+        counts:
+          type: object
+          required: [untagged, tagged, ignored]
+          properties:
+            untagged:
+              type: integer
+              description: All untagged calls, whatever their day.
+            tagged:
+              type: integer
+              description: The tagged calls of the requested days.
+            ignored:
+              type: integer
+              description: The ignored calls of the requested days.
 
     FollowupBaseRequest:
       type: object

@@ -17,6 +17,7 @@ import {
 } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { callEventSelect, stateWhere, type CallEvent, type CallState } from "./call-list.js";
 import {
   assertCanBeIgnored,
   customerInteractionNotFoundError,
@@ -62,6 +63,14 @@ const customerInteractionSelect = {
     orderBy: {
       id: "asc",
     },
+  },
+} satisfies CustomerInteractionSelect;
+
+const taggedCallSelect = {
+  ...customerInteractionSelect,
+  eventBookings: {
+    select: callEventSelect,
+    orderBy: [{ bookingStart: "asc" }, { id: "asc" }],
   },
 } satisfies CustomerInteractionSelect;
 
@@ -131,10 +140,13 @@ export type ListCustomerInteractionsInput = CursorPageParams<CustomerInteraction
   eventBookingId: string | null;
   fromDate: Date | null;
   ignored: boolean | null;
+  state: CallState | null;
   toDate: Date | null;
   unlinkedOnly: boolean;
 };
-export type ListCustomerInteractionsResponse = CursorListResult<CustomerInteractionResponse>;
+/** Only the calls of the state "tagged" have events. */
+export type ListedCustomerInteraction = CustomerInteractionResponse & { events?: CallEvent[] };
+export type ListCustomerInteractionsResponse = CursorListResult<ListedCustomerInteraction>;
 
 type PrismaClientLike = Prisma.TransactionClient | typeof prisma;
 
@@ -332,12 +344,33 @@ export const getCustomerInteractionById = async (
   return getCustomerInteractionResponse(prisma, id);
 };
 
+// In one snapshot, so that the events of each row fit the state that it was found by.
+const findCustomerInteractions = (
+  query: Pick<Prisma.CustomerInteractionFindManyArgs, "where" | "orderBy" | "take">,
+  state: CallState | null,
+): Promise<ListedCustomerInteraction[]> =>
+  prisma.$transaction(
+    async (tx) => {
+      if (state !== "tagged") {
+        const found = await tx.customerInteraction.findMany({ ...query, select: customerInteractionSelect });
+
+        return found.map(serializeCustomerInteraction);
+      }
+
+      const calls = await tx.customerInteraction.findMany({ ...query, select: taggedCallSelect });
+
+      return calls.map((call) => ({ ...serializeCustomerInteraction(call), events: call.eventBookings }));
+    },
+    { isolationLevel: "RepeatableRead" },
+  );
+
 export const listCustomerInteractions = async ({
   limit,
   cursor,
   eventBookingId,
   fromDate,
   ignored,
+  state,
   toDate,
   unlinkedOnly,
 }: ListCustomerInteractionsInput): Promise<ListCustomerInteractionsResponse> => {
@@ -376,6 +409,10 @@ export const listCustomerInteractions = async ({
     });
   }
 
+  if (state !== null) {
+    whereConditions.push(stateWhere(state));
+  }
+
   if (toDate !== null) {
     whereConditions.push({
       occurredAt: {
@@ -392,22 +429,24 @@ export const listCustomerInteractions = async ({
     });
   }
 
-  const customerInteractions = await prisma.customerInteraction.findMany({
-    where:
-      whereConditions.length === 0
-        ? undefined
-        : whereConditions.length === 1
-          ? whereConditions[0]
-          : {
-              AND: whereConditions,
-            },
-    orderBy: buildOccurredAtDescCursorOrderBy(),
-    take: limit + 1,
-    select: customerInteractionSelect,
-  });
+  const customerInteractions = await findCustomerInteractions(
+    {
+      where:
+        whereConditions.length === 0
+          ? undefined
+          : whereConditions.length === 1
+            ? whereConditions[0]
+            : {
+                AND: whereConditions,
+              },
+      orderBy: buildOccurredAtDescCursorOrderBy(),
+      take: limit + 1,
+    },
+    state,
+  );
 
   return buildCursorPage({
-    items: customerInteractions.map(serializeCustomerInteraction),
+    items: customerInteractions,
     limit,
     getCursor: getOccurredAtCursor,
   });

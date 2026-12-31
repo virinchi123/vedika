@@ -38,12 +38,26 @@ const fold = (text: string) => {
 
   return {
     words: words.map(respell),
+    // As typed, because "k h" are two initials and not another spelling of "k".
+    joinedFromEachWord: words.map((_, index) => words.slice(index).join("")),
     // Joined before it is respelt, so that "Ram Mohan" is the same as "Rammohan".
     withoutSpaces: respell(words.join("")),
   };
 };
 
 const hasPart = (text: string, part: string): boolean => part.length >= minimumPartLength && text.includes(part);
+
+type FoldedText = ReturnType<typeof fold>;
+
+/** Whether the two match without their spaces. Fewer than three letters match only where a word of the name begins. */
+const isJoinedMatch = (wanted: FoldedText, found: FoldedText): boolean => {
+  const [joinedQuery = ""] = wanted.joinedFromEachWord;
+
+  return (
+    hasPart(found.withoutSpaces, wanted.withoutSpaces) ||
+    found.joinedFromEachWord.some((joined) => joined.startsWith(joinedQuery))
+  );
+};
 
 /** Whether this many edits make the two equal: a letter inserted, dropped or changed, or two neighbours swapped. */
 const isWithinEdits = (left: string, right: string, edits: number): boolean => {
@@ -109,7 +123,7 @@ export const nameScore = (query: string, name: string): number | null => {
   const byWords = wanted.words
     .map((queryWord) => Math.min(noMatch, ...found.words.map((nameWord) => scoreWord(queryWord, nameWord))))
     .reduce((sum, score) => sum + score, 0);
-  const asOnePart = hasPart(found.withoutSpaces, wanted.withoutSpaces) ? 2 * wanted.words.length : noMatch;
+  const asOnePart = isJoinedMatch(wanted, found) ? 2 * wanted.words.length : noMatch;
   const score = Math.min(byWords, asOnePart);
 
   return score === noMatch ? null : score;

@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `83` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `55` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `84` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `56` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -2360,7 +2360,7 @@ Finds event bookings by a day or by the customer's name, for tagging a call. It 
 ```
 
 - `day` is a day in `Asia/Kolkata`, as `YYYY-MM-DD`. It finds every event booking whose time includes a part of that day. One that ends at midnight isn't found on the day that starts then. One whose end isn't after its start is found on its start day. The one that starts first is first.
-- `name` finds whole, partial and misspelt customer names of up to 60 characters. Every word must match a word of the customer's name, in any order. Other spellings of the same sound, such as `Laxmi` and `Lakshmi`, count as equal, and so do names with and without a space. The best match is first, then the newest. A part from the middle of a name needs 3 letters. A word can have one fault from 4 letters on, and two from 8.
+- `name` finds whole, partial and misspelt customer names of up to 60 characters. Every word must match a word of the customer's name, in any order. Other spellings of the same sound, such as `Laxmi` and `Lakshmi`, count as equal, and so do names with and without a space. The best match is first, then the newest. A part from the middle of a name needs 3 letters. Fewer are found only where a word begins, such as `kv` in `K V Rao`. A word can have one fault from 4 letters on, and two from 8.
 - Without `day` and `name`, all event bookings are returned, the newest first.
 - `page` starts at `1`, which is also the default.
 - Success `200`:
@@ -2743,6 +2743,9 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 - Query params:
   - `limit?: integer`
   - `cursor?: string`
+  - `state?: "untagged" | "tagged" | "ignored"`
+  - `fromDate?: string`
+  - `toDate?: string`
   - `eventBookingId?: string`
   - `ignored?: boolean`
   - `unlinkedOnly?: boolean`
@@ -2776,11 +2779,63 @@ Lists customer interactions using cursor pagination. You can filter by linked bo
 }
 ```
 
+- `fromDate` and `toDate` filter `occurredAt` as inclusive `Asia/Kolkata` calendar dates.
+- `state` gives one of the three lists of calls, without walk-ins. Every call is in exactly one of them:
+  - `tagged` has the calls with an event booking, also when `ignoredOn` is set.
+  - `ignored` has the calls without one that are ignored.
+  - `untagged` has all others.
+- With `state=tagged`, each call also has `events`, sorted by `bookingStart`, then `id`:
+
+```json
+"events": [
+  {
+    "id": "uuid",
+    "customerName": "Priya Sharma",
+    "bookingStart": "2026-04-20T10:00:00.000Z",
+    "eventStatus": {
+      "id": "uuid",
+      "name": "Booked",
+      "type": "CONFIRMED"
+    }
+  }
+]
+```
+
 - Common errors:
-  - `400` invalid `limit`, `cursor`, `ignored`, `unlinkedOnly`, or invalid combination of `eventBookingId` with `unlinkedOnly`
+  - `400` invalid `limit`, `cursor`, `fromDate`, `toDate`, `ignored`, `unlinkedOnly`, or invalid combination of `eventBookingId` with `unlinkedOnly`
+  - `400` with `state must be one of untagged, tagged, ignored.`
+  - `400` with `state cannot be used together with ignored, unlinkedOnly or eventBookingId.`, also when one of those is `false`
+  - `400` with `fromDate must be less than or equal to toDate.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced `eventBookingId` not found
+
+### GET /customer-interactions/counts
+
+Counts the calls that [GET /customer-interactions](#get-customer-interactions) lists for each `state`.
+
+- Auth: bearer access token required
+- Query params, both inclusive `Asia/Kolkata` calendar dates:
+  - `fromDate: string`
+  - `toDate: string`
+- Success `200`:
+
+```json
+{
+  "counts": {
+    "untagged": 12,
+    "tagged": 8,
+    "ignored": 3
+  }
+}
+```
+
+- `untagged` counts all untagged calls, whatever their day. `tagged` and `ignored` count only the calls of the requested days.
+- Common errors:
+  - `400` missing or invalid `fromDate` or `toDate`
+  - `400` with `fromDate must be less than or equal to toDate.`
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
 
 ### GET /customer-interactions/{id}
 

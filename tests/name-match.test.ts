@@ -67,6 +67,26 @@ describe("nameScore", () => {
     ]);
   });
 
+  it("finds initials that are written with or without a space", () => {
+    assertScores([
+      ["kv", "K V Rao", 2],
+      ["k v", "KV Rao", 4],
+      ["ms", "M. S. Reddy", 2],
+      ["ms", "Ravi M. S. Reddy", 2],
+      ["k h", "KH Rao", 4],
+    ]);
+  });
+
+  it("finds fewer than three letters only where a word begins", () => {
+    assertScores([
+      ["ri", "Priya Sharma", null],
+      ["as", "Priya Sharma", null],
+      ["vr", "KV Rao", null],
+      // "kh" sounds like "k", but these are two initials.
+      ["k h", "Kumar", null],
+    ]);
+  });
+
   it("finds a name with one fault, from four letters on", () => {
     assertScores([
       ["ramosh", "Ramesh", 3],

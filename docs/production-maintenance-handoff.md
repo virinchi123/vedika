@@ -680,6 +680,8 @@ Until a phone has the new app:
   several.
 - Its Edit Interaction can be refused with `CALL_ALREADY_TAGGED`, when it adds an
   event to a call that has one.
+- Its Create & Tag must not be used on a missed call: it makes the event, but the
+  call can't be tagged to it.
 
 The server before this release was tested on the migrated database. All its
 integration tests passed, except those that link two events to one call, which the

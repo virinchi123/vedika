@@ -144,6 +144,8 @@ Create a development migration after schema changes:
 yarn prisma:migrate:dev --name init
 ```
 
+Every new migration made this way also has the line `DROP INDEX "CustomerInteraction_one_event_key";`, because the Prisma schema can't express that index. It keeps a call to one event, so the line must never be released. Add `--create-only` to the command, delete the line from the new migration, and apply it with `yarn prisma:migrate:deploy`.
+
 `yarn dev`, `yarn typecheck`, `yarn build`, and `yarn test` generate the Prisma client themselves. To regenerate it on its own, for example after a schema change:
 
 ```bash

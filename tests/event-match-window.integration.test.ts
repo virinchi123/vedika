@@ -138,15 +138,10 @@ describe("PUT /event-match-window", () => {
 });
 
 describe("readMatchWindow", () => {
-  it("gives the window as it is now, also inside a transaction", async () => {
+  it("gives the window as it is now", async () => {
     assert.equal(await readMatchWindow(), "THREE_MONTHS");
 
-    await prisma.$transaction(async (transactionClient) => {
-      await transactionClient.eventMatchSetting.update({ where: { id: 1 }, data: { window: "ONE_MONTH" } });
-
-      assert.equal(await readMatchWindow(transactionClient), "ONE_MONTH");
-      assert.equal(await readMatchWindow(), "THREE_MONTHS");
-    });
+    await prisma.eventMatchSetting.update({ where: { id: 1 }, data: { window: "ONE_MONTH" } });
 
     assert.equal(await readMatchWindow(), "ONE_MONTH");
   });

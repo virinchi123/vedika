@@ -401,7 +401,7 @@ model Payment {
   @@index([paymentProofFileId])
 }
 
-/// The migration also adds a unique index that allows one event booking per interaction, which Prisma can't express here. It is missing while old interactions have several.
+/// The migration also adds a unique index that allows one event booking per interaction, which Prisma can't express here. It is missing while old interactions have several. `prisma migrate dev` wants to drop it: delete the line `DROP INDEX "CustomerInteraction_one_event_key";` from every new migration.
 model CustomerInteraction {
   id              String                  @id @default(uuid())
   createdAt       DateTime                @default(now())

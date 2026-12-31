@@ -646,6 +646,45 @@ phones that still have an older version of the app:
   done, and changing the status leaves it in the list, also for a lost or cancelled
   event. Clear its date.
 
+## Calls
+
+The release that introduces `POST /customer-interactions/{id}/event` changes how
+calls are listed, tagged and turned into events. It needs this order:
+
+1. Check that the [Edit Event](#edit-event) release is live. The new app takes a
+   single event off a call with a request of that release.
+2. Make a backup of the database and enter it in the
+   [release record](#release-record-template) as the recovery point, since
+   [none is on record](#backups-and-recovery).
+3. Run the [migrations](#database-migrations).
+4. Run `yarn calls:review-links` as the job under
+   [One event per call](#one-event-per-call). If it names calls, leave the index out
+   for now, and run the job with `--confirm` once staff have untagged them.
+5. [Promote the new revision](#promote-and-verify).
+6. Run the [fetch command](./recording-fetch.md#the-command) once, which fills in the
+   lengths of the calls that were fetched so far:
+
+   ```bash
+   node dist/commands/fetch-recordings.js --from <the day in PLIVO_FETCH_FROM> --confirm
+   ```
+
+   Never give it an earlier day: calls that came another way would be added twice.
+   In production it is a job with the server's image, service account and network,
+   its secrets and the three `PLIVO_` settings. Its log has only counts.
+7. Release the app to every phone right away.
+
+Until a phone has the new app:
+
+- Its Manual Match says nothing when a tagging is refused.
+- Its "Untag" in the list of calls takes **all** events off an old call that has
+  several.
+- Its Edit Interaction can be refused with `CALL_ALREADY_TAGGED`, when it adds an
+  event to a call that has one.
+
+The server before this release was tested on the migrated database. All its
+integration tests passed, except those that link two events to one call, which the
+index doesn't allow. Without the index, these passed too.
+
 ## One event per call
 
 The release that introduces `PUT /customer-interactions/{id}/event-bookings/{eventBookingId}`
@@ -653,9 +692,9 @@ lets a call belong to one event only. Its migration also makes a unique index fo
 this, unless some calls have several events from before. Then it goes on without
 the index, and the server alone refuses a second event. No link is removed.
 
-After the promotion, one command shows whether the index is there, and which calls
-have several events. It prints ids, and each call's direction and its day and time in
-India, never names or phone numbers. Set the values as in the
+Once the migrations have run, one command shows whether the index is there, and
+which calls have several events. It prints ids, and each call's direction and its day
+and time in India, never names or phone numbers. Set the values as in the
 [release procedure](#normal-release-procedure):
 
 ```bash
@@ -711,6 +750,9 @@ If this release introduces roles, first finish steps 1 to 3 under
 
 If this release introduces payment kinds, first finish steps 1 to 3 under
 [Payment kinds](#payment-kinds).
+
+If this release introduces the [calls changes](#calls), first finish steps 1 to 4
+there.
 
 If this release introduces the `/stored-files` requests, first give the server its
 [rights to stored files](#rights-to-stored-files).
@@ -776,8 +818,8 @@ gcloud run services update-traffic vedika \
 If this release introduces payment kinds, now continue with step 6 under
 [Payment kinds](#payment-kinds).
 
-If this release introduces [one event per call](#one-event-per-call), run its command
-now.
+If this release introduces the [calls changes](#calls), now continue with step 6
+there.
 
 ## Review existing payments
 
@@ -1041,6 +1083,16 @@ good. If a rollback can't be avoided, nobody changes or deletes a follow-up date
 until the new version is back. Until then, done follow-ups show up again, and so do
 documents that were uploaded but never saved, and removed documents whose file
 couldn't be deleted.
+
+**Don't roll back past the release that introduced the [calls changes](#calls) once
+phones have the new app. Repair forward instead.** The previous version has none of
+the new requests and ignores `state`, so all three lists show the same calls, and
+tagging, suggestions, search and creating an event from a call fail. Nothing is made
+twice or without its tag, because creating has a request of its own. If a rollback
+can't be avoided, nobody works on calls until the new version is back. Before phones
+have the new app, going back is safe, because the previous version ignores the new
+columns. Only a second event for a call is then answered as a success without being
+linked, where the [index](#one-event-per-call) is there.
 
 Traffic rollback is immediate and does not rebuild:
 

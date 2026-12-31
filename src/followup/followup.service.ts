@@ -5,12 +5,9 @@ import type {
 import { Prisma } from "../generated/prisma/client.js";
 import type { FollowupType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
-import {
-  changeLockedEventBookingStatus,
-  getEventBookingById,
-  lockEventBooking,
-  type EventBookingDetailResponse,
-} from "../event-booking/event-booking.service.js";
+import { lockEventBooking, touchEventBooking } from "../event-booking/event-booking-lock.js";
+import { updateLockedEventBooking } from "../event-booking/event-booking-update.js";
+import { getEventBookingById, type EventBookingDetailResponse } from "../event-booking/event-booking.service.js";
 import {
   buildCreatedAtDescCursorOrderBy,
   buildCreatedAtDescCursorWhere,
@@ -73,11 +70,6 @@ const customerInteractionNotFoundError = () =>
 
 const isForeignKeyError = (error: unknown): boolean => {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
-};
-
-// So that the changes of a page that was loaded before this one are refused.
-const touchEventBooking = async (tx: Prisma.TransactionClient, id: string): Promise<void> => {
-  await tx.eventBooking.update({ where: { id }, data: { updatedAt: new Date() }, select: { id: true } });
 };
 
 const assertServiceProviderExists = async (tx: Prisma.TransactionClient, id: string | null): Promise<void> => {
@@ -244,7 +236,7 @@ export const completeFollowup = async (
   }
 
   return prisma.$transaction(async (tx) => {
-    const { eventStatusId: currentStatusId } = await lockEventBooking(tx, eventBookingId);
+    const current = await lockEventBooking(tx, eventBookingId);
     // Read after the event was locked, because someone else may have deleted it or marked it done until then.
     const followup = await tx.followup.findUnique({ where: { id }, select: { completedAt: true } });
 
@@ -252,17 +244,17 @@ export const completeFollowup = async (
       throw followupNotFoundError();
     }
 
-    const nextStatusId = eventStatusId ?? currentStatusId;
+    const nextStatusId = eventStatusId ?? current.eventStatusId;
 
     if (followup.completedAt === null) {
-      await changeLockedEventBookingStatus(tx, eventBookingId, currentStatusId, nextStatusId);
+      await updateLockedEventBooking(tx, eventBookingId, current, { details: { eventStatusId: nextStatusId } });
       await markFollowupDone(tx, eventBookingId, id);
       const status = await tx.eventStatus.findUniqueOrThrow({ where: { id: nextStatusId }, select: { type: true } });
 
       if (needsNextFollowup(status.type)) {
         await createSuggestedFollowup(tx, eventBookingId);
       }
-    } else if (nextStatusId !== currentStatusId) {
+    } else if (nextStatusId !== current.eventStatusId) {
       throw new HttpError(409, "Someone else has already followed up on this event.");
     }
 

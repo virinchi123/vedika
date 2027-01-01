@@ -3037,7 +3037,7 @@ Replaces a customer interaction. This route replaces the full `eventBookingIds` 
 
 ### DELETE /customer-interactions/{id}
 
-Deletes a customer interaction by id.
+Deletes a customer interaction by id, with the record of its voice note. One that a followup or a call record belongs to can't be deleted.
 
 - Auth: bearer access token required
 - Path params:
@@ -3048,6 +3048,7 @@ Deletes a customer interaction by id.
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` customer interaction not found
+  - `409` with `An interaction with a follow-up can't be deleted.` or `An interaction with a call record can't be deleted.`
 
 ### POST /customer-interactions/{id}/event
 

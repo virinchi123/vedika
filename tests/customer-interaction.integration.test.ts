@@ -10,6 +10,7 @@ import {
   api,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
 } from "./integration-test-utils.js";
 import { withOldLinks } from "./old-call-links.js";
 
@@ -1995,6 +1996,69 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
 
     assert.equal(storedVoiceNote, null);
     assert.notEqual(storedFile, null);
+  });
+
+  describe("deleting an interaction that something belongs to", () => {
+    const followupMessage = "An interaction with a follow-up can't be deleted.";
+    const remove = (accessToken: string, id: string) =>
+      api
+        .delete(`/customer-interactions/${id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .then((response) => response);
+    const followupOf = (customerInteractionId: string) => ({
+      type: "BOOKING" as const,
+      dueDate: new Date("2026-04-20"),
+      customerInteractionId,
+    });
+
+    it("keeps one with a follow-up, and its voice note", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { id } = await createCustomerInteractionRecord({ interactionType: "WALK_IN", voiceNote: {} });
+      await prisma.followup.create({ data: followupOf(id) });
+
+      const response = await remove(accessToken, id);
+
+      assert.deepEqual([response.status, response.body], [409, { error: followupMessage }]);
+      assert.equal(await prisma.customerInteraction.count(), 1);
+      assert.equal(await prisma.voiceNote.count(), 1);
+    });
+
+    it("keeps one with a call record", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { id } = await createCustomerInteractionRecord();
+      await prisma.callRecord.create({
+        data: {
+          id: crypto.randomUUID(),
+          callerNumber: "9876543210",
+          receiverNumber: "9123456780",
+          occurredAt: new Date("2026-04-19T11:15:00.000Z"),
+          customerInteractionId: id,
+        },
+      });
+
+      const response = await remove(accessToken, id);
+
+      assert.deepEqual(
+        [response.status, response.body],
+        [409, { error: "An interaction with a call record can't be deleted." }],
+      );
+      assert.equal(await prisma.callRecord.count({ where: { customerInteractionId: id } }), 1);
+    });
+
+    it("waits for a follow-up that is still being saved", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { id } = await createCustomerInteractionRecord();
+      let pending: ReturnType<typeof remove> | undefined;
+
+      await prisma.$transaction(async (tx) => {
+        await tx.followup.create({ data: followupOf(id) });
+        pending = remove(accessToken, id);
+        await waitForBlockedStatement('SELECT "id" FROM "CustomerInteraction"');
+      });
+
+      const response = await pending!;
+      assert.deepEqual([response.status, response.body], [409, { error: followupMessage }]);
+    });
   });
 
   it("returns not found when deleting an unknown customer interaction", async () => {

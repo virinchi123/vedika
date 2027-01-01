@@ -34,6 +34,17 @@ export const lockInteraction = async (tx: Prisma.TransactionClient, id: string):
   return { ...call, eventBookingIds: eventBookings.map((eventBooking) => eventBooking.id) };
 };
 
+/** The same for a deletion, which also has to wait for a follow-up that is being saved for this call. */
+export const lockInteractionForDeletion = async (tx: Prisma.TransactionClient, id: string): Promise<void> => {
+  const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "CustomerInteraction" WHERE "id" = ${id} FOR UPDATE
+  `;
+
+  if (locked === undefined) {
+    throw customerInteractionNotFoundError();
+  }
+};
+
 /** Refuses a call that can't get an event, because it has one or was missed. */
 export const assertCanGetEvent = (call: LockedInteraction): void => {
   if (call.eventBookingIds.length > 0) {

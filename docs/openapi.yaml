@@ -2983,7 +2983,9 @@ paths:
       tags: [Customer Interactions]
       operationId: deleteCustomerInteraction
       summary: Delete customer interaction
-      description: Deletes a customer interaction by id.
+      description: |
+        Deletes a customer interaction by id, with the record of its voice note. One that a followup or a call
+        record belongs to can't be deleted.
       security:
         - bearerAuth: []
       parameters:
@@ -2999,6 +3001,19 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: A followup or a call record belongs to the interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                hasFollowup:
+                  value:
+                    error: An interaction with a follow-up can't be deleted.
+                hasCallRecord:
+                  value:
+                    error: An interaction with a call record can't be deleted.
 
   /customer-interactions/{id}/event-suggestions:
     get:

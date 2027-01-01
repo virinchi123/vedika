@@ -16,7 +16,7 @@ import {
   type CursorPageParams,
   type OccurredAtCursor,
 } from "../lib/listing.js";
-import { findUniqueConstraintMessage, isMissingRecordError } from "../lib/prisma-errors.js";
+import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { callEventSelect, stateWhere, type CallEvent, type CallState } from "./call-list.js";
 import {
@@ -25,6 +25,7 @@ import {
   holdEventBookings,
   linkEvent,
   lockInteraction,
+  lockInteractionForDeletion,
   replaceEvents,
   unlinkEvents,
 } from "./event-link.js";
@@ -535,30 +536,30 @@ export const tagCustomerInteraction = (id: string, eventBookingId: string): Prom
 export const untagCustomerInteraction = (id: string, eventBookingId: string): Promise<void> =>
   prisma.$transaction(async (tx) => unlinkEvents(tx, await lockInteraction(tx, id), [eventBookingId]));
 
-export const deleteCustomerInteraction = async (id: string): Promise<void> => {
-  const existingCustomerInteraction = await getCustomerInteractionForMutation(prisma, id);
-
-  if (existingCustomerInteraction === null) {
-    throw customerInteractionNotFoundError();
-  }
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      if (existingCustomerInteraction.voiceNote !== null) {
-        await deleteVoiceNoteAndMaybeFile(tx, existingCustomerInteraction.voiceNote);
-      }
-
-      await tx.customerInteraction.delete({
-        where: {
-          id,
-        },
-      });
+export const deleteCustomerInteraction = (id: string): Promise<void> =>
+  prisma.$transaction(async (tx) => {
+    await lockInteractionForDeletion(tx, id);
+    const { voiceNote, callRecord, _count } = await tx.customerInteraction.findUniqueOrThrow({
+      where: { id },
+      select: {
+        voiceNote: customerInteractionMutationSelect.voiceNote,
+        callRecord: { select: { id: true } },
+        _count: { select: { followups: true } },
+      },
     });
-  } catch (error) {
-    if (isMissingRecordError(error)) {
-      throw customerInteractionNotFoundError();
+
+    if (_count.followups > 0) {
+      throw new HttpError(409, "An interaction with a follow-up can't be deleted.");
     }
 
-    throw error;
-  }
-};
+    // Without its interaction, the record would still keep the call from being imported again.
+    if (callRecord !== null) {
+      throw new HttpError(409, "An interaction with a call record can't be deleted.");
+    }
+
+    if (voiceNote !== null) {
+      await deleteVoiceNoteAndMaybeFile(tx, voiceNote);
+    }
+
+    await tx.customerInteraction.delete({ where: { id } });
+  });

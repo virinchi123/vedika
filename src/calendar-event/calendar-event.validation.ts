@@ -4,14 +4,13 @@ import {
   ensureRequiredString,
   parseOptionalBooleanQueryParam,
 } from "../lib/crud-validation.js";
+import { parseDateOnly } from "../lib/date-validation.js";
 import { decodeCursor, parseCursorDate, parseCursorPageParams } from "../lib/listing.js";
 import type {
   CalendarEventCursor,
   CalendarEventType,
   ListCalendarEventsInput,
 } from "./calendar-event.service.js";
-
-const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 
 const parseCalendarEventType = (
   value: unknown,
@@ -28,30 +27,6 @@ const parseCalendarEventType = (
   }
 
   return normalizedValue;
-};
-
-const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
-  const stringValue = ensureRequiredString(value, fieldName);
-
-  if (!dateOnlyPattern.test(stringValue)) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  const [yearString, monthString, dayString] = stringValue.split("-");
-  const year = Number(yearString);
-  const month = Number(monthString);
-  const day = Number(dayString);
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  return date;
 };
 
 const startOfUtcDay = (value: Date): Date => {
@@ -96,8 +71,8 @@ export const parseListCalendarEventsInput = (
   const pageParams = parseCursorPageParams(value, {
     parseCursor: parseCalendarEventCursor,
   });
-  const fromDateValue = parseRequiredDateOnly(query.fromDate, "fromDate");
-  const toDateValue = parseRequiredDateOnly(query.toDate, "toDate");
+  const fromDateValue = parseDateOnly(query.fromDate, "fromDate");
+  const toDateValue = parseDateOnly(query.toDate, "toDate");
 
   if (fromDateValue.getTime() > toDateValue.getTime()) {
     throw new HttpError(400, "fromDate must be less than or equal to toDate.");

@@ -1,4 +1,3 @@
-import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import {
   buildCreatedAtDescCursorOrderBy,
@@ -9,7 +8,7 @@ import {
   type CursorListResult,
   type CursorPageParams,
 } from "./listing.js";
-import { findUniqueConstraintMessage } from "./prisma-errors.js";
+import { findUniqueConstraintMessage, isMissingRecordError } from "./prisma-errors.js";
 
 type UniqueConstraintMessages = Readonly<Record<string, string>>;
 
@@ -30,10 +29,6 @@ type CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse, TUpdatePayl
   select: TSelect;
   notFoundMessage: string;
   uniqueConstraintMessages?: UniqueConstraintMessages;
-};
-
-const isMissingRecordError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
 };
 
 const toConflictError = (error: unknown, messages: UniqueConstraintMessages): HttpError | null => {

@@ -1,13 +1,9 @@
 // Reports on the payments and totals from before payments had a kind, and applies what people decide about them.
 // See docs/production-maintenance-handoff.md.
 import { HttpError } from "../auth/http-error.js";
-import {
-  callRecordTimeZone,
-  formatCalendarDate,
-  getCalendarDateInTimeZone,
-} from "../call-record/call-record-sync.js";
 import { Prisma } from "../generated/prisma/client.js";
 import type { PaymentKind, PaymentMode } from "../generated/prisma/enums.js";
+import { getDayInIndia } from "../lib/day-in-india.js";
 import { decimalPattern, largestAmount } from "../lib/money.js";
 import { prisma } from "../lib/prisma.js";
 import {
@@ -99,7 +95,7 @@ const needsLook = (service: ServiceRecord): boolean => {
 const describeService = (service: ServiceRecord): ReviewedService => ({
   serviceId: service.id,
   customerName: service.eventBooking.customerName,
-  eventDate: formatCalendarDate(getCalendarDateInTimeZone(callRecordTimeZone, service.eventBooking.bookingStart)),
+  eventDate: getDayInIndia(service.eventBooking.bookingStart),
   vendorName: service.serviceProvider.name,
   customerPaid: service.customerPaidAmount?.toFixed(2) ?? null,
   commissionPaid: service.commissionPaidAmount?.toFixed(2) ?? null,

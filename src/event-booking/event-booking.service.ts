@@ -19,6 +19,7 @@ import {
   type CursorListResult,
   type CursorPageParams,
 } from "../lib/listing.js";
+import { serializeDecimal } from "../lib/money.js";
 import { prisma } from "../lib/prisma.js";
 import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } from "./event-booking-lock.js";
 import { updateLockedEventBooking } from "./event-booking-update.js";
@@ -131,10 +132,6 @@ export type ListEventBookingsInput = CursorPageParams<EventBookingListCursor> & 
   phoneNumber: string | null;
 };
 export type ListEventBookingsResponse = CursorListResult<EventBookingResponse>;
-
-const serializeDecimal = (value: Prisma.Decimal | null): string | null => {
-  return value === null ? null : value.toFixed(2);
-};
 
 const serializeEventBookingDetail = (
   eventBooking: EventBookingDetailRecord,

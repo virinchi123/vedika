@@ -6,6 +6,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { CustomerInteractionType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import { eventBookingNotFoundError } from "../event-booking/event-booking-lock.js";
+import { formatIndianClock, toIndianClock } from "../lib/day-in-india.js";
 import {
   buildOccurredAtDescCursorOrderBy,
   buildOccurredAtDescCursorWhere,
@@ -15,7 +16,7 @@ import {
   type CursorPageParams,
   type OccurredAtCursor,
 } from "../lib/listing.js";
-import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
+import { findUniqueConstraintMessage, isMissingRecordError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { callEventSelect, stateWhere, type CallEvent, type CallState } from "./call-list.js";
 import {
@@ -162,18 +163,9 @@ const clearVoiceNoteRequiredError = () =>
     "clearVoiceNote must be true when changing a walk-in with a voice note away from WALK_IN.",
   );
 
-const indiaUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1_000;
-
 // CustomerInteraction.ignoredOn is a PostgreSQL TIMESTAMP without timezone. Its UTC
 // date components intentionally hold the Asia/Kolkata wall-clock time.
-const getCurrentIndiaTimestamp = (): Date => new Date(Date.now() + indiaUtcOffsetMilliseconds);
-
-const formatIndiaTimestamp = (value: Date): string =>
-  `${value.toISOString().slice(0, -1)}+05:30`;
-
-const isMissingRecordError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
-};
+const getCurrentIndiaTimestamp = (): Date => toIndianClock(new Date());
 
 const throwFileConflictError = (error: unknown): never => {
   const conflictMessage = findUniqueConstraintMessage(error, fileConflictMessages);
@@ -197,7 +189,7 @@ const serializeCustomerInteraction = (
     callerNumber: callRecord?.callerNumber ?? null,
     receiverNumber: callRecord?.receiverNumber ?? null,
     gcsPath: callRecord?.file?.gcsPath ?? null,
-    ignoredOn: ignoredOn === null ? null : formatIndiaTimestamp(ignoredOn),
+    ignoredOn: ignoredOn === null ? null : formatIndianClock(ignoredOn),
     recordingDurationMs: callRecord?.durationMs ?? null,
     // Not in gcsPath: older app versions read that as a call recording.
     voiceNoteGcsPath: voiceNote?.file.gcsPath ?? null,

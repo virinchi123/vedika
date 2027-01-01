@@ -17,11 +17,10 @@ import { prisma } from "../lib/prisma.js";
 import { GoogleCloudCallRecordStorage, type CallRecordStorage, type CallRecordingObject } from "./call-record-storage.js";
 import {
   importFinalizedCallRecording,
-  syncCallRecords,
-  type CallRecordSyncInput,
   type CallRecordSyncResult,
   type FinalizedCallRecordImportOutcome,
-} from "./call-record-sync.js";
+} from "./call-record-import.js";
+import { syncCallRecords, type CallRecordSyncInput } from "./call-record-sync.js";
 
 const callRecordSelect = {
   id: true,

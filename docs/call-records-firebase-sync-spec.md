@@ -263,7 +263,9 @@ Stop the scan and return an error. Use `502` or `503` for Firebase/Cloud Storage
 Suggested modules:
 
 - `src/call-record/call-record-storage.ts`: narrow storage gateway interface plus the `@google-cloud/storage` production implementation. Own the paginated prefix listing. The bucket name is in `src/config/storage.ts`.
-- `src/call-record/call-record-sync.ts`: date traversal, object parsing, classification, transactional import, counters, and error mapping.
+- `src/call-record/call-recording-path.ts`: reads a call from the path and the times of its recording.
+- `src/call-record/call-record-import.ts`: classification and transactional import of one recording.
+- `src/call-record/call-record-sync.ts`: date traversal, counters, and error mapping.
 - `src/call-record/call-record.service.ts`: retain read operations; remove manual create; delegate sync to the sync module.
 - `src/call-record/call-record.validation.ts`: remove create validation; add strict sync request validation.
 - `src/call-record/call-record.router.ts`: remove `POST /`; add `POST /sync`; keep the two GET routes.

@@ -1,6 +1,6 @@
 import { HttpError } from "../auth/http-error.js";
 import { fillInMissingDurations, importFinalizedCallRecord } from "../call-record/call-record.service.js";
-import { getCallRecordingObjectLogId } from "../call-record/call-record-sync.js";
+import { getCallRecordingObjectLogId } from "../call-record/call-recording-log.js";
 import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
 import { toIndianNumber, toRecordingObject, type RecordingObject, type SkipReason } from "./recording-object.js";

@@ -7,6 +7,7 @@ import {
   parseIds,
   parseIfSent,
 } from "../lib/crud-validation.js";
+import { parseDateOnly, parseDay, parseOptionalDateTime, parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   EventBookingListCursor,
@@ -17,41 +18,6 @@ import type {
 import type { EventForCallPayload } from "./event-for-call.js";
 import type { EventSearchInput } from "./event-search.js";
 import { hasLetterOrDigit } from "./name-match.js";
-
-export const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
-  const stringValue = ensureRequiredString(value, fieldName);
-  const date = new Date(stringValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
-
-export const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null => {
-  if (value === undefined || value === null) {
-    return null;
-  }
-
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (normalizedValue === "") {
-    return null;
-  }
-
-  const date = new Date(normalizedValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
 
 export const parseOptionalString = (value: unknown, fieldName: string): string | null => {
   if (value === undefined || value === null) {
@@ -64,32 +30,6 @@ export const parseOptionalString = (value: unknown, fieldName: string): string |
 
   const normalizedValue = value.trim();
   return normalizedValue === "" ? null : normalizedValue;
-};
-
-const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
-
-export const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
-  const stringValue = ensureRequiredString(value, fieldName);
-
-  if (!dateOnlyPattern.test(stringValue)) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  const [yearString, monthString, dayString] = stringValue.split("-");
-  const year = Number(yearString);
-  const month = Number(monthString);
-  const day = Number(dayString);
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  return date;
 };
 
 const parseEventBookingListCursor = (value: string): EventBookingListCursor => {
@@ -171,10 +111,10 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
 
   const fromDateValue = query.fromDate === undefined
     ? null
-    : parseRequiredDateOnly(query.fromDate, "fromDate");
+    : parseDateOnly(query.fromDate, "fromDate");
   const toDateValue = query.toDate === undefined
     ? null
-    : parseRequiredDateOnly(query.toDate, "toDate");
+    : parseDateOnly(query.toDate, "toDate");
 
   if (
     fromDateValue !== null &&
@@ -246,9 +186,6 @@ export const parseChangeEventBookingStatusInput = (value: unknown): string => {
 };
 
 const maxSearchNameLength = 60;
-
-const parseDay = (value: unknown, fieldName: string): string =>
-  parseRequiredDateOnly(value, fieldName).toISOString().slice(0, 10);
 
 const parseSearchName = (value: unknown, fieldName: string): string => {
   if (typeof value !== "string") {

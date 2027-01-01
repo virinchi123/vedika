@@ -1,5 +1,6 @@
 import { HttpError } from "../auth/http-error.js";
 import { Prisma } from "../generated/prisma/client.js";
+import { isForeignKeyError, isMissingRecordError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { lockServicesPaidTotals } from "../payment/paid-totals.js";
 
@@ -27,14 +28,12 @@ export const saveWithServiceProviders = async <TResult>(
   try {
     return await prisma.$transaction(save);
   } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError) {
-      if (error.code === "P2025") {
-        throw serviceProviderNotFoundError();
-      }
+    if (isMissingRecordError(error)) {
+      throw serviceProviderNotFoundError();
+    }
 
-      if (error.code === "P2003") {
-        await assertServiceProvidersExist(prisma, serviceProviderIds);
-      }
+    if (isForeignKeyError(error)) {
+      await assertServiceProvidersExist(prisma, serviceProviderIds);
     }
 
     throw error;

@@ -4,6 +4,8 @@ import type {
 } from "../generated/prisma/models/Service.js";
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
+import { serializeDecimal } from "../lib/money.js";
+import { isMissingRecordError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 
 const serviceSelect = {
@@ -47,10 +49,6 @@ export type ServiceUpdatePayload = {
 type ServiceAmountKey = keyof ServiceUpdatePayload;
 
 const serviceNotFoundError = () => new HttpError(404, "Service not found.");
-
-const serializeDecimal = (value: Prisma.Decimal | null): string | null => {
-  return value === null ? null : value.toFixed(2);
-};
 
 const serializeService = (service: ServiceRecord): ServiceResponse => {
   return {
@@ -132,10 +130,7 @@ export const updateService = async (
 
     return serializeService(service);
   } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2025"
-    ) {
+    if (isMissingRecordError(error)) {
       throw serviceNotFoundError();
     }
 

@@ -2,7 +2,7 @@ import type {
   EventBookingOrderByWithRelationInput,
   EventBookingWhereInput,
 } from "../generated/prisma/models/EventBooking.js";
-import { parseDayInIndia } from "../lib/day-in-india.js";
+import { getEndOfDayInIndia, getStartOfDayInIndia } from "../lib/day-in-india.js";
 import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
 import { eventCardSelect, readEventCards, toEventCard, type EventCard } from "./event-card.js";
@@ -16,14 +16,13 @@ type FoundEvents = { eventCards: EventCard[]; total: number };
 export type EventSearchResult = FoundEvents & { page: number; pageSize: number };
 
 const pageSize = 20;
-const dayInMs = 24 * 60 * 60 * 1000;
 const newestFirst = buildCreatedAtDescCursorOrderBy();
 
 const isOnDay = (day: string): EventBookingWhereInput => {
-  const start = parseDayInIndia("day", day);
+  const start = getStartOfDayInIndia(day);
 
   return {
-    bookingStart: { lt: new Date(start.getTime() + dayInMs) },
+    bookingStart: { lt: getEndOfDayInIndia(day) },
     // The second is for old events whose end isn't after their start.
     OR: [{ bookingEnd: { gt: start } }, { bookingStart: { gte: start } }],
   };

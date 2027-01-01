@@ -17,6 +17,7 @@ import {
   type CursorListResult,
   type CursorPageParams,
 } from "../lib/listing.js";
+import { isForeignKeyError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { ensureNextFollowup, getNextFollowupNumber, markFollowupDone } from "./next-followup.js";
 
@@ -62,10 +63,6 @@ const followupNotFoundError = () => new HttpError(404, "Followup not found.");
 const serviceProviderNotFoundError = () => new HttpError(404, "Service provider not found.");
 const customerInteractionNotFoundError = () =>
   new HttpError(404, "Customer interaction not found.");
-
-const isForeignKeyError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
-};
 
 const assertServiceProviderExists = async (tx: Prisma.TransactionClient, id: string | null): Promise<void> => {
   if (id === null) {

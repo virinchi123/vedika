@@ -46,10 +46,16 @@ export const parseIfSent = <TValue>(
   parse: (value: unknown, fieldName: string) => TValue,
 ): TValue | undefined => (body[fieldName] === undefined ? undefined : parse(body[fieldName], fieldName));
 
+export const assertChangeCount = (count: number): void => {
+  if (count > maxChanges) {
+    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
+  }
+};
+
 // The same as parseList for the changes of one request, which are limited in number.
 export const parseChanges: typeof parseList = (value, fieldName, parseItem) => {
-  if (Array.isArray(value) && value.length > maxChanges) {
-    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
+  if (Array.isArray(value)) {
+    assertChangeCount(value.length);
   }
 
   return parseList(value, fieldName, parseItem);

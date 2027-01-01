@@ -13,16 +13,11 @@ import {
   parseList,
   parseOptionalId,
 } from "../lib/crud-validation.js";
+import { parseDay, parseOptionalDateTime, parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseEventDocumentPath, parseNewEventDocumentPath } from "../stored-file/stored-file.paths.js";
 import type { EventBookingChanges } from "./event-booking-changes.service.js";
 import type { EventDetails } from "./event-booking-update.js";
-import {
-  parseEventBookingMode,
-  parseOptionalDateTime,
-  parseOptionalString,
-  parseRequiredDateOnly,
-  parseRequiredDateTime,
-} from "./event-booking.validation.js";
+import { parseEventBookingMode, parseOptionalString } from "./event-booking.validation.js";
 import type { ServiceConfigurationInput } from "./service-configuration.js";
 
 const parseDetails = (value: unknown): Partial<EventDetails> => {
@@ -42,9 +37,6 @@ const parseDetails = (value: unknown): Partial<EventDetails> => {
     referredBy: parseIfSent(details, "referredBy", parseOptionalString),
   };
 };
-
-const parseDay = (value: unknown, fieldName: string): string =>
-  parseRequiredDateOnly(value, fieldName).toISOString().slice(0, 10);
 
 const parseServiceMode = (value: unknown): EventServiceMode | null => {
   const mode = Object.values(EventServiceMode).find((each) => each === value);

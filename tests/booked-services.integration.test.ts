@@ -109,15 +109,15 @@ describe("GET /event-bookings/booked-services", () => {
     assert.equal(response.body.nextCursor, null);
   });
 
-  it("gives at most 100 events, and refuses a limit that isn't a number from 1", async () => {
+  it("gives at most 500 events, and refuses a limit that isn't a number from 1", async () => {
     const eventStatusId = (await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED" } })).id;
     await createEvent("CONFIRMED", "event", "2027-04-20");
     const event = await prisma.eventBooking.findUniqueOrThrow({ where: { id: "event" } });
     await prisma.eventBooking.createMany({
-      data: Array.from({ length: 100 }, (_item, index) => ({ ...event, id: `event-${index}`, eventStatusId })),
+      data: Array.from({ length: 500 }, (_item, index) => ({ ...event, id: `event-${index}`, eventStatusId })),
     });
 
-    assert.equal(readIds(await list({ limit: 500 })).length, 100);
+    assert.equal(readIds(await list({ limit: 501 })).length, 500);
     assert.equal(readIds(await list()).length, 20);
 
     for (const limit of ["0", "-1", "ten"]) {

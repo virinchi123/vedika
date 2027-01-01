@@ -2,6 +2,8 @@ import { HttpError } from "../auth/http-error.js";
 
 const defaultListLimit = 20;
 const maxListLimit = 100;
+/** For the lists that the app reads from the first item to the last. */
+export const wholeListMaxLimit = 500;
 
 type ParseCursorPageParamsOptions<TCursor> = {
   defaultLimit?: number;

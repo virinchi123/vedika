@@ -1596,20 +1596,21 @@ A document that was removed from this event with [PATCH /event-bookings/{id}](#p
 
 ```json
 {
-  "gcsPath": "files/booking-notes.pdf",
+  "gcsPath": "documents/uuid/pdfs/booking-notes.pdf",
   "extension": "pdf",
   "originalName": "booking-notes.pdf",
   "eventBookingId": "uuid"
 }
 ```
 
+- `gcsPath` must lie in the folder of the event in the body: it starts with `documents/{eventBookingId}/`. A voice note is saved with its interaction, so its path isn't taken here.
 - Success `201`:
 
 ```json
 {
   "file": {
     "id": "uuid",
-    "gcsPath": "files/booking-notes.pdf",
+    "gcsPath": "documents/uuid/pdfs/booking-notes.pdf",
     "extension": "pdf",
     "originalName": "booking-notes.pdf",
     "eventBookingId": "uuid",
@@ -1622,6 +1623,8 @@ A document that was removed from this event with [PATCH /event-bookings/{id}](#p
 - Success `200`: the path was already registered for this event, or its document was removed and is back. `file` is the existing one, in the same shape.
 - Common errors:
   - `400` invalid or missing `gcsPath`, `extension`, or `eventBookingId`
+  - `400` with `This file isn't a document of this event.` for a path outside the event's folder, and for a voice note
+  - `400` with `This file can't be changed.` for a call recording
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` referenced event booking not found

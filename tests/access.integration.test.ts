@@ -271,7 +271,13 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "PATCH /event-types": {
       body: { order: [records.eventType.id], update: [{ id: records.eventType.id, enabled: false }] },
     },
-    "POST /files": { body: { gcsPath: "files/new.pdf", extension: "pdf", eventBookingId: records.eventBooking.id } },
+    "POST /files": {
+      body: {
+        gcsPath: `documents/${records.eventBooking.id}/pdfs/new.pdf`,
+        extension: "pdf",
+        eventBookingId: records.eventBooking.id,
+      },
+    },
     "GET /followups": {},
     "GET /followups/:id": { id: records.followup.id },
     "POST /followups": {

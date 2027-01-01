@@ -4750,6 +4750,9 @@ components:
       properties:
         gcsPath:
           type: string
+          description: |
+            Starts with `documents/{eventBookingId}/`, with the event of this body. A voice note is saved with its
+            interaction, so a path in the folder `voice-notes` is refused.
         extension:
           type: string
         originalName:

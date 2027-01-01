@@ -49,8 +49,8 @@ export const parseDeletablePath = (value: unknown): string => {
 
 export const notADocumentOfEventError = () => new HttpError(400, "This file isn't a document of this event.");
 
-/** A document that can be removed from its event. Older ones may lie in other folders than new ones. */
-export const parseEventDocumentPath = (value: unknown, eventBookingId: string): string => {
+/** Older files may lie in other folders of the event than new ones. */
+const parsePathInEvent = (value: unknown, eventBookingId: string): { gcsPath: string; folder: string | undefined } => {
   const gcsPath = parseDeletablePath(value);
   const eventFolder = `documents/${eventBookingId}/`;
 
@@ -58,7 +58,25 @@ export const parseEventDocumentPath = (value: unknown, eventBookingId: string): 
     throw notADocumentOfEventError();
   }
 
-  if (["service-invoices/", "voice-notes/"].some((folder) => gcsPath.startsWith(eventFolder + folder))) {
+  return { gcsPath, folder: gcsPath.slice(eventFolder.length).split("/")[0] };
+};
+
+/** A file that can be registered for its event. A voice note is saved with its interaction instead. */
+export const parseEventFilePath = (value: unknown, eventBookingId: string): string => {
+  const { gcsPath, folder } = parsePathInEvent(value, eventBookingId);
+
+  if (folder === "voice-notes") {
+    throw notADocumentOfEventError();
+  }
+
+  return gcsPath;
+};
+
+/** A document that can be removed from its event. */
+export const parseEventDocumentPath = (value: unknown, eventBookingId: string): string => {
+  const { gcsPath, folder } = parsePathInEvent(value, eventBookingId);
+
+  if (folder === "service-invoices" || folder === "voice-notes") {
     throw new HttpError(400, "Vendor invoices and voice notes can't be changed here.");
   }
 

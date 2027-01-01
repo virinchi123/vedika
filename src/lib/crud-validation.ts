@@ -34,7 +34,19 @@ export const parseList = <TItem>(
   return value.map((item, index) => parseItem(item, `${fieldName}[${index}]`));
 };
 
-// The same for the changes of one request, which are limited in number.
+// Ids of other records, each once.
+export const parseIds = (value: unknown, fieldName: string): string[] => [
+  ...new Set(parseList(value, fieldName, parseId)),
+];
+
+// Undefined for what is left out, which then stays as it is.
+export const parseIfSent = <TValue>(
+  body: Record<string, unknown>,
+  fieldName: string,
+  parse: (value: unknown, fieldName: string) => TValue,
+): TValue | undefined => (body[fieldName] === undefined ? undefined : parse(body[fieldName], fieldName));
+
+// The same as parseList for the changes of one request, which are limited in number.
 export const parseChanges: typeof parseList = (value, fieldName, parseItem) => {
   if (Array.isArray(value) && value.length > maxChanges) {
     throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
@@ -69,6 +81,31 @@ export const ensureBoolean = (value: unknown, fieldName: string): boolean => {
   }
 
   return value;
+};
+
+export const parseOptionalBooleanQueryParam = (
+  value: unknown,
+  fieldName: string,
+): boolean => {
+  if (value === undefined || value === null) {
+    return false;
+  }
+
+  if (Array.isArray(value) || typeof value !== "string") {
+    throw new HttpError(400, `${fieldName} must be a boolean.`);
+  }
+
+  const normalizedValue = value.trim().toLowerCase();
+
+  if (normalizedValue === "true") {
+    return true;
+  }
+
+  if (normalizedValue === "false" || normalizedValue === "") {
+    return false;
+  }
+
+  throw new HttpError(400, `${fieldName} must be a boolean.`);
 };
 
 // PostgreSQL can't store a null character, and the others don't belong in a name or an id.

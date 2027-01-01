@@ -3,7 +3,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { describeFailure, fail, getSafeErrorCode, loadSettings } from "../lib/command-line.js";
+import { describeFailure, fail, loadSettings } from "../lib/command-line.js";
+import { getErrorCode } from "../lib/error-code.js";
 import type { PaymentDecisions } from "../payment/payment-review.js";
 
 const emptyDecisions: PaymentDecisions = { customer: [], commission: [], remove: [], totals: [] };
@@ -20,7 +21,7 @@ const writeEmptyDecisions = async (folder: string): Promise<boolean> => {
     });
     return true;
   } catch (error) {
-    if (getSafeErrorCode(error) === "EEXIST") {
+    if (getErrorCode(error) === "EEXIST") {
       return false;
     }
 
@@ -41,7 +42,7 @@ const report = async (folder: string): Promise<void> => {
 
     console.log(`Services that need a look: ${review.length}. ${written}`);
   } catch (error) {
-    fail(`Can't write to that folder (${getSafeErrorCode(error)}).`);
+    fail(`Can't write to that folder (${getErrorCode(error)}).`);
   }
 };
 
@@ -51,7 +52,7 @@ const readDecisions = async (file: string): Promise<PaymentDecisions | null> => 
   try {
     text = await readFile(file, "utf8");
   } catch (error) {
-    fail(`Can't read the decisions file (${getSafeErrorCode(error)}).`);
+    fail(`Can't read the decisions file (${getErrorCode(error)}).`);
     return null;
   }
 

@@ -4,7 +4,7 @@
 
 Introduce a synchronous, authenticated backend import that discovers call-recording objects already uploaded to Firebase Storage and creates the corresponding database metadata.
 
-The backend is a metadata importer only. It lists Cloud Storage objects and reads their object metadata; it **must never download, decode, transcode, or otherwise inspect audio bytes**.
+The importer works with metadata only. It lists Cloud Storage objects and reads their object metadata; it **must never download, decode, transcode, or otherwise inspect audio bytes**. Copying recordings from Plivo into the storage is a part of its own, described in [recording-fetch.md](./recording-fetch.md). It hands each stored file to this importer.
 
 This specification is intentionally limited to first-party call recording import. It creates one linked `PHONE_IN` or `PHONE_OUT` customer interaction for each newly imported recording, based on its folder, but does not infer event bookings, voice notes, or any other customer association.
 
@@ -22,7 +22,7 @@ This specification is intentionally limited to first-party call recording import
 ### Explicit non-goals
 
 - Uploading files from a phone, Firebase authentication setup, or Storage Rules.
-- Downloading or serving audio bytes from the backend.
+- Downloading or serving audio bytes in the importer.
 - Reconciling objects deleted from Firebase after import; importing is append-only.
 - Updating/replacing an uploaded object. The uploader promises that completed objects are immutable.
 - Automatic association of calls with an `EventBooking` or a customer. Those links will be made manually in a future feature.
@@ -60,7 +60,7 @@ call-recordings/outgoing/2026/07/20/opaque_call_42__9876543210__9123456780.WAV
 
 Rules:
 
-- `{YYYY}/{MM}/{DD}` is the `Asia/Kolkata` calendar date of the object's Firebase/Cloud Storage `timeCreated` value. The uploader guarantees this invariant.
+- `{YYYY}/{MM}/{DD}` is the `Asia/Kolkata` calendar date of the call: see "Time of the call". The uploader guarantees this invariant.
 - `{incoming|outgoing}` determines whether the imported interaction is `PHONE_IN` or `PHONE_OUT`.
 - `callId` is an opaque, non-empty identifier. It is **not** UUID-validated, even though the uploader is expected to emit UUID v4 values.
 - Preserve the exact `callId`, including case. IDs which differ only by letter case are distinct.
@@ -69,7 +69,19 @@ Rules:
 - The supported extensions are `mp3`, `m4a`, `ogg`, and `wav`. Match the extension case-insensitively and store the normalized lower-case extension.
 - The basename has no additional text before or after the three delimiter-separated fields. Objects in nested paths, with another prefix, or with another filename format are not importable.
 
-The directory date is a scan-performance partition, not the source of truth for call time. Cloud Storage's server-issued `timeCreated` determines both eligibility and the imported occurrence time.
+### Time of the call
+
+A recording can reach the storage hours after the call. The uploader then writes the start of the call on the object as the custom metadata label `recordedAt`: an ISO 8601 time with a time zone, such as `2026-12-29T18:20:00.000Z`.
+
+- With the label, the call happened at that time.
+- Without it, the call happened at Cloud Storage's server-issued `timeCreated`.
+- An object whose label can't be read as such a time is skipped with the reason `invalid_recorded_at`. It is never dated by `timeCreated` instead.
+
+This time determines both eligibility and the imported occurrence time. The directory date is a scan-performance partition, not the source of truth for call time: an object in the folder of another day is skipped with the reason `date_mismatch`. The storage event and `/sync` follow the same rules.
+
+### Length of the recording
+
+The uploader can write the length on the object as the custom metadata label `durationMs`: whole milliseconds above zero, such as `75250`. Without the label, or with one that can't be read, the call is imported with `durationMs` null. The length is never a reason to skip a recording.
 
 ## Data model changes
 
@@ -79,10 +91,11 @@ Change the model so imported calls have a caller-supplied primary key and an exp
 
 - `id`: remains `String @id`, but remove its `@default(uuid())`. The importer supplies the opaque filename `callId` exactly as the ID. There is no separate `sourceCallId` column.
 - Add `occurredAt DateTime` and index it for chronological listing.
+- `durationMs`: the length of the recording in milliseconds, or null when it isn't known.
 - Keep `createdAt` and `updatedAt` as database audit timestamps. They represent import/row lifecycle time, not call occurrence time.
 - Keep `fileId` as the imported File reference.
 - Require `customerInteractionId` to be unique, forming a one-to-one optional relation with `CustomerInteraction`.
-- For every newly imported record, create a distinct linked `PHONE_IN` or `PHONE_OUT` interaction, determined by the recording folder, with `occurredAt` equal to the recording's `timeCreated`, `ignored: false`, and no event-booking links.
+- For every newly imported record, create a distinct linked `PHONE_IN` or `PHONE_OUT` interaction, determined by the recording folder, with `occurredAt` equal to the time of the call, `ignored: false`, and no event-booking links.
 
 There are no existing CallRecord rows, so no legacy backfill is needed.
 
@@ -94,7 +107,7 @@ For each imported object, create a normal `File` row:
 - `originalName`: the object basename exactly as listed.
 - `extension`: normalized lower-case file extension.
 - `eventBookingId`: `null`.
-- `createdAt` / `updatedAt`: normal database timestamps; do not backdate them to `timeCreated`.
+- `createdAt` / `updatedAt`: normal database timestamps; do not backdate them to the time of the call.
 
 `File.gcsPath` remains globally unique and provides a second identity guard alongside `CallRecord.id`.
 
@@ -144,7 +157,7 @@ Count invariant:
 scanned = created + alreadyImported + skipped
 ```
 
-`scanned` counts only objects whose server-issued `timeCreated` is on or after the inclusive threshold. An object encountered while traversing a directory but older than the threshold is ignored and contributes to none of the counters.
+`scanned` counts only objects whose time of the call is on or after the inclusive threshold, and objects without a readable time. An object encountered while traversing a directory but older than the threshold is ignored and contributes to none of the counters.
 
 ### Existing CallRecord routes
 
@@ -160,7 +173,7 @@ Retain these read-only routes for imported data:
 
 Include `occurredAt` in their responses. The CallRecord `id` returned by these routes is the queryable opaque source call ID.
 
-List records newest-first by a stable composite ordering of `occurredAt DESC, id DESC` (or an equivalent documented deterministic ordering). Replace the current created-at-only cursor with a cursor containing both values, and index `occurredAt` accordingly. This prevents duplicates or omissions when multiple objects have the same `timeCreated`.
+List records newest-first by a stable composite ordering of `occurredAt DESC, id DESC` (or an equivalent documented deterministic ordering). Replace the current created-at-only cursor with a cursor containing both values, and index `occurredAt` accordingly. This prevents duplicates or omissions when multiple calls have the same time.
 
 ## Import algorithm
 
@@ -177,18 +190,18 @@ List records newest-first by a stable composite ordering of `occurredAt DESC, id
    ```
 
 5. Use paginated Cloud Storage listing; never buffer an entire date range with `listAll`-style behavior. Process one object at a time and maintain counters only.
-6. Obtain/use each object's server-issued `timeCreated`. Do not read the audio content.
-7. If `timeCreated` is before the threshold, ignore the object without incrementing a counter.
+6. Obtain/use each object's `recordedAt` and `durationMs` labels and server-issued `timeCreated`. Do not read the audio content.
+7. If the time of the call is before the threshold, ignore the object without incrementing a counter.
 8. Validate the full path and extract `callId`, canonical phone numbers, basename, and normalized extension.
 
-The uploader's folder-date guarantee is necessary for daily scanning efficiency. The server still uses `timeCreated`, not path date, to determine whether an encountered object is eligible and when the call occurred.
+The uploader's folder-date guarantee is necessary for daily scanning efficiency. The server still uses the time of the call, not path date, to determine whether an encountered object is eligible and when the call occurred.
 
 ### Classification before persistence
 
 For each time-eligible object:
 
-1. **Malformed/unsupported object** — invalid path, delimiter grammar, non-canonical numbers, unsupported extension, missing required metadata, or another object-specific validation failure:
-   - Log the full object path and reason.
+1. **Malformed/unsupported object** — invalid path, delimiter grammar, non-canonical numbers, unsupported extension, missing required metadata, an unreadable `recordedAt` label, or another object-specific validation failure:
+   - Log the hashed object ID and the reason.
    - Increment `skipped`.
    - Continue.
 
@@ -211,7 +224,7 @@ Each new object is imported in its own database transaction:
    - `id = callId` exactly;
    - parsed caller and receiver numbers;
    - `fileId = created File.id`;
-   - `occurredAt = object.timeCreated`.
+   - `occurredAt = the time of the call`.
 3. Commit.
 
 No partial import is valid. If the transaction is interrupted or fails, it must leave neither the File nor the CallRecord. In particular, there is no repair workflow that creates a CallRecord for a File-only row.
@@ -233,7 +246,7 @@ Do not use a global application lock. Re-running the same date range must be saf
 
 Validation failures and the two documented collision states are isolated to that object, logged, counted as `skipped`, and do not stop the scan.
 
-Logs intentionally include full Firebase paths, including phone numbers, for V1 diagnostics. This is an explicit product decision; avoid accidental logging of credentials, authorization headers, or audio content.
+Logs hold the hashed object ID and a reason code, never the object's path or a phone number. They must not hold credentials, authorization headers, or audio content either.
 
 ### System failures
 
@@ -257,7 +270,7 @@ Suggested modules:
 - `prisma/schema.prisma` and a generated migration: CallRecord changes described above.
 - `docs/api-reference.md` and `docs/openapi.yaml`: remove the manual create contract and document the sync/read contracts.
 
-Keep the storage gateway injectable. Automated tests must use a fake gateway and never access the real Firebase bucket or require real Google credentials.
+Keep the storage gateway injectable. Automated tests must use a fake gateway or a local storage server and never access the real Firebase bucket or require real Google credentials.
 
 ## Test plan
 
@@ -279,8 +292,8 @@ Keep the storage gateway injectable. Automated tests must use a fake gateway and
 
 - Prefixes are generated for every inclusive date in the range.
 - Paginated results from multiple pages/days are all processed.
-- Objects before the threshold encountered in a traversed prefix are excluded from all counters.
-- The production gateway is not used in automated tests.
+- Objects before the threshold, by the time of the call, encountered in a traversed prefix are excluded from all counters.
+- Automated tests use the production gateway only with the local storage server of `tests/fake-google-storage.ts`.
 
 ### Object parsing
 
@@ -290,7 +303,9 @@ Keep the storage gateway injectable. Automated tests must use a fake gateway and
 
 ### Persistence, retries, and errors
 
-- A new object creates exactly one File and one CallRecord in one transaction; File has null `eventBookingId` and CallRecord uses `timeCreated` for `occurredAt`.
+- A new object creates exactly one File and one CallRecord in one transaction; File has null `eventBookingId` and CallRecord uses the `recordedAt` label for `occurredAt`, or `timeCreated` without one.
+- An unreadable `recordedAt` label, and a folder of another day than the call, are skipped and logged, through the storage event and through `/sync`.
+- A usable `durationMs` label becomes the length of the call. A missing or unreadable one leaves it null and skips nothing.
 - Repeating the sync reports `alreadyImported` without extra rows.
 - Simulated concurrent unique conflicts are reclassified correctly.
 - Same ID/different path and File-only/path collision are logged and skipped without mutation.

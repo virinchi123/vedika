@@ -27,6 +27,7 @@ const paymentSelect = {
   date: true,
   serviceId: true,
   paymentProofFileId: true,
+  paymentProofFile: { select: { gcsPath: true, originalName: true } },
   kind: true,
 } satisfies PaymentSelect;
 
@@ -86,9 +87,18 @@ const serializePayment = (payment: PaymentRecord): PaymentResponse => {
   };
 };
 
-// A service package's file isn't a proof: removing it from the package would take it from the payment too.
+// A service package's file isn't a proof: removing it from the package would take it from the payment too. A document
+// that was removed isn't one either, and until the transaction ends nobody can remove this one.
 const assertProofFileIsAllowed = async (tx: Prisma.TransactionClient, id: string | null): Promise<void> => {
-  if (id !== null && (await tx.file.count({ where: { id, servicePackageId: { not: null } } })) > 0) {
+  if (id === null) {
+    return;
+  }
+
+  const [file] = await tx.$queryRaw<Array<{ servicePackageId: string | null; removedAt: Date | null }>>`
+    SELECT "servicePackageId", "removedAt" FROM "File" WHERE "id" = ${id} FOR KEY SHARE
+  `;
+
+  if (file === undefined || file.servicePackageId !== null || file.removedAt !== null) {
     throw fileNotFoundError();
   }
 };

@@ -41,6 +41,10 @@ flowchart LR
     Run -->|"Direct VPC egress<br/>TCP 5432"| DB["Compute Engine: vedika-db<br/>PostgreSQL, us-central1-a"]
     Run -->|"Secret references"| Secrets["Secret Manager<br/>DATABASE_URL + JWT_SECRET"]
     Run -->|"List call-record metadata"| Bucket["Firebase Storage bucket<br/>asia-south1"]
+    Plivo["Plivo"] -->|"Call recordings"| Run
+    Run -->|"Copy new recordings"| Bucket
+    Scheduler["Cloud Scheduler"] -->|"OIDC request"| FetchRoute["POST /call-records/events/fetch-due"]
+    FetchRoute --> Run
     Bucket -->|"object finalized"| Eventarc["Eventarc trigger<br/>asia-south1"]
     Eventarc -->|"OIDC push"| EventRoute["POST /call-records/events/storage-finalized"]
     EventRoute --> Run
@@ -51,7 +55,11 @@ flowchart LR
 The API is public at the Cloud Run IAM layer because it serves mobile clients.
 Application routes enforce their own authentication. The Eventarc route uses a
 separate Google OIDC check: both the exact audience and the Eventarc service
-account email must match.
+account email must match. The route for Cloud Scheduler checks its own audience and
+account in the same way.
+
+Plivo and Cloud Scheduler are part of this from the release that introduces the
+[recording fetch](#recording-fetch).
 
 ## Current resource inventory
 
@@ -623,6 +631,120 @@ The release that introduces payment kinds needs this order:
 7. Once the corrections are applied, tell staff that they can change and remove
    older payments again.
 
+## Edit Event
+
+The release that introduces `PATCH /event-bookings/{id}` changes three things for
+phones that still have an older version of the app:
+
+- "Followed Up" on the Follow-ups page can't book an Ala-Carte event, even when its
+  services are complete, because it sends no vendors. Book it in the new app, or on
+  the older app's Edit Details page.
+- After an Admin has changed the booking start or end, a Manager who opened the
+  event before that can't save it: "Only an Admin can change the booking start and
+  end." Open the page again and repeat the change.
+- Every new event gets a follow-up for the next day. Older versions can't mark it as
+  done, and changing the status leaves it in the list, also for a lost or cancelled
+  event. Clear its date.
+
+## Calls
+
+The release that introduces `POST /customer-interactions/{id}/event` changes how
+calls are listed, tagged and turned into events. It needs this order:
+
+1. Check that the [Edit Event](#edit-event) release is live. The new app takes a
+   single event off a call with a request of that release.
+2. Make a backup of the database and enter it in the
+   [release record](#release-record-template) as the recovery point, since
+   [none is on record](#backups-and-recovery).
+3. Run the [migrations](#database-migrations).
+4. Run `yarn calls:review-links` as the job under
+   [One event per call](#one-event-per-call). If it names calls, leave the index out
+   for now, and run the job with `--confirm` once staff have untagged them.
+5. [Promote the new revision](#promote-and-verify).
+6. Run the [fetch command](./recording-fetch.md#the-command) once, which fills in the
+   lengths of the calls that were fetched so far:
+
+   ```bash
+   node dist/commands/fetch-recordings.js --from <the day in PLIVO_FETCH_FROM> --confirm
+   ```
+
+   Never give it an earlier day: calls that came another way would be added twice.
+   In production it is a job with the server's image, service account and network,
+   its secrets and the three `PLIVO_` settings. Its log has only counts.
+7. Release the app to every phone right away.
+
+Until a phone has the new app:
+
+- Its Manual Match says nothing when a tagging is refused.
+- Its "Untag" in the list of calls takes **all** events off an old call that has
+  several.
+- Its Edit Interaction can be refused with `CALL_ALREADY_TAGGED`, when it adds an
+  event to a call that has one.
+- Its Create & Tag must not be used on a missed call: it makes the event, but the
+  call can't be tagged to it.
+
+The server before this release was tested on the migrated database. All its
+integration tests passed, except those that link two events to one call, which the
+index doesn't allow. Without the index, these passed too.
+
+## One event per call
+
+The release that introduces `PUT /customer-interactions/{id}/event-bookings/{eventBookingId}`
+lets a call belong to one event only. Its migration also makes a unique index for
+this, unless some calls have several events from before. Then it goes on without
+the index, and the server alone refuses a second event. No link is removed.
+
+Once the migrations have run, one command shows whether the index is there, and
+which calls have several events. It prints ids, and each call's direction and its day
+and time in India, never names or phone numbers. Set the values as in the
+[release procedure](#normal-release-procedure):
+
+```bash
+PROJECT_ID="<project-id>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud run jobs deploy vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --command=node \
+  --args=dist/commands/review-call-links.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+If it says that the index is there, nothing is left to do. Otherwise wait until staff
+have the app version that comes with this release. It shows each event of a call with
+its own "Untag". In an older version, "Untag" in the list of calls takes **all** events
+off the call, also the one that should stay.
+
+Give staff the direction and time of the listed calls, because the app shows no ids.
+They find each call under "Tagged", in the week of that day, and untag it from the
+wrong events until one is left. Then make the index:
+
+```bash
+gcloud run jobs execute vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/review-call-links.js,--confirm \
+  --wait
+```
+
+While a call still has several events, this changes nothing and the job fails with
+their number. It can be run again at any time. In a checkout, the command is
+`yarn calls:review-links`.
+
 ## Promote and verify
 
 If this release introduces roles, first finish steps 1 to 3 under
@@ -631,8 +753,14 @@ If this release introduces roles, first finish steps 1 to 3 under
 If this release introduces payment kinds, first finish steps 1 to 3 under
 [Payment kinds](#payment-kinds).
 
+If this release introduces the [calls changes](#calls), first finish steps 1 to 4
+there.
+
 If this release introduces the `/stored-files` requests, first give the server its
 [rights to stored files](#rights-to-stored-files).
+
+If this release introduces the [recording fetch](#recording-fetch), first look at
+the report of its command. Create the schedule only after the promotion.
 
 Promote only the explicit candidate revision:
 
@@ -691,6 +819,9 @@ gcloud run services update-traffic vedika \
 
 If this release introduces payment kinds, now continue with step 6 under
 [Payment kinds](#payment-kinds).
+
+If this release introduces the [calls changes](#calls), now continue with step 6
+there.
 
 ## Review existing payments
 
@@ -940,6 +1071,31 @@ vendor's payments without a warning. Then
 [run the payment report again](#review-existing-payments) before anyone does any
 of this.
 
+**Don't roll back past the release that introduced the `PHONE_OUT` event mode once
+an event uses it. Repair forward instead.** The previous version can't read such an
+event, or a list that contains it. If a rollback can't be avoided, nobody creates an
+event from an outgoing call until the new version is back, and before traffic moves,
+the mode of the `PHONE_OUT` events is set to `PHONE_IN` with a reviewed statement.
+The added enum value can stay.
+
+**Don't roll back past the release that introduced `Followup.completedAt` once a
+follow-up has been marked as done. Repair forward instead.** The previous version
+takes every done follow-up for an open one, and deleting it there removes it for
+good. If a rollback can't be avoided, nobody changes or deletes a follow-up date
+until the new version is back. Until then, done follow-ups show up again, and so do
+documents that were uploaded but never saved, and removed documents whose file
+couldn't be deleted.
+
+**Don't roll back past the release that introduced the [calls changes](#calls) once
+phones have the new app. Repair forward instead.** The previous version has none of
+the new requests and ignores `state`, so all three lists show the same calls, and
+tagging, suggestions, search and creating an event from a call fail. Nothing is made
+twice or without its tag, because creating has a request of its own. If a rollback
+can't be avoided, nobody works on calls until the new version is back. Before phones
+have the new app, going back is safe, because the previous version ignores the new
+columns. Only a second event for a call is then answered as a success without being
+linked, where the [index](#one-event-per-call) is there.
+
 Traffic rollback is immediate and does not rebuild:
 
 ```bash
@@ -1030,16 +1186,45 @@ gcloud pubsub topics get-iam-policy \
   --project=vedika-494214
 
 gcloud logging read \
-  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND textPayload:"[call-records/eventarc]"' \
+  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND (textPayload:"[call-records/eventarc]" OR textPayload:"[call-records] import failed")' \
   --project=vedika-494214 \
   --freshness=24h \
   --limit=100 \
   --order=desc
 ```
 
+`[call-records] import failed` can also come from the
+[recording fetch](#recording-fetch). Then `[recording-fetch] recording failed` with
+the same `objectId` usually follows it.
+
 The repository's local fixture script is ignored by Git and is not part of a
 clean checkout. Do not make production maintenance depend on that untracked
 helper until it is deliberately versioned and reviewed.
+
+## Recording fetch
+
+The server copies new call recordings from Plivo into the bucket, on a schedule and
+when someone presses Fetch Calls. [recording-fetch.md](./recording-fetch.md)
+describes the runs, the settings, the command and the log.
+
+What it needs in production:
+
+- the three `PLIVO_` settings. The password is a pinned Secret Manager reference,
+  like the other secrets
+- a service account of its own for Cloud Scheduler, and the two
+  `RECORDING_FETCH_` settings that name it and the exact route
+- one Cloud Scheduler job that sends `POST` without a body, with an OIDC token for
+  that audience, a limit of 300 seconds and one repeat
+
+Nothing else may copy the same recordings into the bucket: a call would be in
+Vedika twice.
+
+To stop it, pause the schedule. To turn it off completely, also remove all three
+`PLIVO_` settings together, because the server doesn't start with only some of
+them. Calls that were fetched stay and can be played.
+
+Before rolling back to a revision from before the recording fetch, pause the
+schedule: that revision doesn't know its request.
 
 ## Database host maintenance
 
@@ -1109,7 +1294,9 @@ The Firebase Storage bucket was verified with:
 - legacy ACLs still present
 - runtime service account restricted to a custom metadata-listing role
 
-The call-record importer reads metadata and never downloads audio. Review
+The call-record importer reads metadata and never downloads audio. Copying audio
+from Plivo into the bucket is a part of its own, the
+[recording fetch](#recording-fetch). Review
 bucket ACLs, uniform access, object lifecycle, retention, and soft-delete costs
 before changing them because Firebase client behavior may depend on the current
 configuration.
@@ -1208,7 +1395,11 @@ Current intended boundaries:
 - `vedika-runtime` runs the container and can access only the two runtime
   secrets, the bucket metadata-listing role needed by reconciliation, and, from
   the release that introduces `/stored-files`, its
-  [rights to stored files](#rights-to-stored-files).
+  [rights to stored files](#rights-to-stored-files). From the release that
+  introduces the [recording fetch](#recording-fetch), it can also read the secret
+  with Plivo's password.
+- the account of Cloud Scheduler can only call the service, and is the identity
+  expected by the scheduled fetch.
 - `eventarc-call-records` has Eventarc Event Receiver and is the identity
   expected by the ingestion route.
 - the Cloud Storage service agent publishes only to the generated Eventarc
@@ -1233,7 +1424,13 @@ Useful application log markers:
 - `[call-records/sync] completed`
 - `[call-records/sync] failed`
 - `[call-records/eventarc] finalized object processed`
-- `[call-records/eventarc] finalized object persistence failed`
+- `[call-records] recording skipped`
+- `[call-records] import failed`
+- `[recording-fetch] finished`
+- `[recording-fetch] time was up while reading`
+- `[recording-fetch] recordings skipped`
+- `[recording-fetch] recording failed`
+- `[recording-fetch] provider request failed`
 - `[http] unhandled request error`
 
 Call-record logs contain timing breakdowns and hashed object identifiers rather
@@ -1246,6 +1443,7 @@ At minimum, alert on:
 - instance startup failures
 - database connection failures
 - Eventarc push failures or growing undelivered-message age
+- failed or missing runs of the recording fetch
 - database VM stopped/unhealthy
 - disk utilization
 - PostgreSQL backup failures
@@ -1285,11 +1483,26 @@ Monitoring project separately and assign ownership.
 2. Confirm the push audience, service-account email, endpoint, and application
    environment variables are identical.
 3. Search Cloud Run logs for Eventarc authentication, validation, and
-   persistence failures.
+   persistence failures. The last are `[call-records] import failed`.
 4. Check Pub/Sub delivery metrics and retry age.
 5. Confirm the Storage service agent still publishes to the generated topic.
 6. After recovery, run the authenticated reconciliation endpoint for the
    affected date range.
+
+### New calls stop arriving from Plivo
+
+1. Look for `[recording-fetch] finished` in the logs. If it is there after each
+   scheduled time, its counts and the lines before it say what happened to the
+   recordings.
+2. If it is missing, check that the schedule isn't paused, and the status of its
+   last run. `401` means that the audience or the account differs from the
+   server's settings, and `503` that settings are missing.
+3. `provider request failed` with `401` or `403` means that Plivo refused the
+   request: check the account id and the version of the password. With another
+   status, or `null`, check whether Plivo has an outage.
+4. Runs look back 7 days, so a shorter outage is made up by the next run. After a
+   longer one, use the [command](./recording-fetch.md#the-command) for the missing
+   days.
 
 ### Deployment builds but candidate does not start
 
@@ -1410,6 +1623,7 @@ Migration execution:
 Database recovery point:
 Database secret version:
 JWT secret version:
+Plivo secret version:
 Pre-promotion checks:
 Traffic promotion time:
 Post-promotion checks:
@@ -1428,6 +1642,7 @@ Do not include secret payloads or customer data.
   application contract and trigger context
 - [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md):
   reconciliation importer contract
+- [recording-fetch.md](./recording-fetch.md): how call recordings come from Plivo
 - [api-reference.md](./api-reference.md): human-readable API reference
 - [openapi.yaml](./openapi.yaml): machine-readable public API contract
 

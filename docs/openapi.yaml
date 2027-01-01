@@ -8,13 +8,15 @@ info:
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
     that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
-    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, `PUT /event-bookings/{id}`
-    keeps the event status when `eventStatusId` is omitted, `PUT /payments/{id}` keeps an omitted `amount`, and
-    `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list.
+    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted and the linked events when
+    `eventBookingIds` is, `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted,
+    `PUT /payments/{id}` keeps an omitted `amount`, `PUT /service-packages/{id}` keeps the files that `removeFileIds`
+    doesn't list, and `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
-    read them. Everyone else gets 403. Only Admins can use the /users and /role-assignments routes, and only they can
-    change service categories and service grades.
+    read them, except for the event suggestions of a call and the search for event bookings. Everyone else gets 403.
+    Only Admins can use the /users and /role-assignments routes, and only they can change service categories, service
+    grades, and the booking start and end of a saved event.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -29,6 +31,7 @@ tags:
   - name: Event Statuses
   - name: Event Base Types
   - name: Event Types
+  - name: Event Match Window
   - name: Service Providers
   - name: Files
   - name: Stored Files
@@ -643,7 +646,8 @@ paths:
         The same request can be sent again: a path that the package already has is not added a second time, and an id in
         `removeFileIds` that no longer exists is ignored. Only the record of a file is removed, not the stored file.
 
-        A package keeps a category or grade that has been disabled, until it moves to another.
+        A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an
+        event uses it.
       security:
         - bearerAuth: []
       parameters:
@@ -701,12 +705,15 @@ paths:
                   value:
                     error: Attachment not found.
         '409':
-          description: The package would move to a disabled category or grade, another package has the name or the category and grade, or something else has a file with the same path
+          description: The package would move to another category or grade while an event uses it, or to a disabled one, another package has the name or the category and grade, or something else has a file with the same path
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
+                usedByEvent:
+                  value:
+                    error: This package is used by an event. Add a new package instead.
                 categoryDisabled:
                   value:
                     error: This service category is disabled. Choose another.
@@ -1285,6 +1292,58 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
+  /event-match-window:
+    get:
+      tags: [Event Match Window]
+      operationId: getEventMatchWindow
+      summary: Get the Event Match Window
+      description: |
+        Returns how long before or after a call a completed event may start and still be suggested for that call. There
+        is one value for everyone, `THREE_MONTHS` at first.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The window
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventMatchWindowEnvelope'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+    put:
+      tags: [Event Match Window]
+      operationId: changeEventMatchWindow
+      summary: Change the Event Match Window
+      description: Changes the window for everyone. The last change wins.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventMatchWindowRequest'
+      responses:
+        '200':
+          description: The window after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventMatchWindowEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
   /service-providers:
     get:
       tags: [Service Providers]
@@ -1313,7 +1372,10 @@ paths:
       tags: [Service Providers]
       operationId: createServiceProvider
       summary: Create service provider
-      description: Creates a service provider. Email values are normalized to lowercase and blank optional strings become null.
+      description: |
+        Creates a service provider. Email values are normalized to lowercase and blank optional strings become null.
+
+        An unknown service category gets 404, and a disabled one gets 409 with a message that names it.
       security:
         - bearerAuth: []
       requestBody:
@@ -1335,6 +1397,8 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
         '409':
           $ref: '#/components/responses/ConflictResponse'
         '413':
@@ -1347,7 +1411,11 @@ paths:
       tags: [Service Providers]
       operationId: updateServiceProvider
       summary: Replace service provider
-      description: Replaces a service provider. `name` is required and blank optional strings become null.
+      description: |
+        Replaces a service provider. `name` is required and blank optional strings become null.
+
+        Omitting `serviceCategoryIds` keeps the provider's categories. The provider can keep a category that has been
+        disabled, but can't be given one: that gets 409 with a message that names it. An unknown one gets 404.
       security:
         - bearerAuth: []
       parameters:
@@ -1451,7 +1519,7 @@ paths:
       tags: [Call Records]
       operationId: syncCallRecords
       summary: Import call recordings from Firebase Storage
-      description: Synchronously scans the configured Firebase Storage bucket's incoming and outgoing recording folders from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only. Each newly imported recording atomically creates its file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder, and its call record. Per-object persistence failures are logged and counted as skipped; the response returns aggregate import counts.
+      description: Synchronously scans the configured Firebase Storage bucket's incoming and outgoing recording folders from the inclusive `fromDate` (Asia/Kolkata) through today. The backend reads object metadata only. Each newly imported recording atomically creates its file, a linked unignored `PHONE_IN` or `PHONE_OUT` customer interaction matching its folder, and its call record. `occurredAt` is the time in the recording's `recordedAt` label, or the time it was stored if it has no such label; a recording whose label can't be read is skipped. `fromDate` is compared with this time. Per-object persistence failures are logged and counted as skipped; the response returns aggregate import counts.
       security:
         - bearerAuth: []
       requestBody:
@@ -1486,6 +1554,53 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /call-records/fetches:
+    post:
+      tags: [Call Records]
+      operationId: fetchCallRecordings
+      summary: Fetch new call recordings from Plivo
+      description: |
+        Copies the recordings of the last 7 days that aren't in Vedika yet from Plivo into the private file storage, and
+        makes their calls as `POST /call-records/sync` does. Calls of these days that are in Vedika without the length
+        of their recording get it. It never goes back further than the first day set on the server.
+
+        It stops after 20 seconds. What isn't done by then, or failed, comes with the next run. Runs can overlap: each
+        call is there once.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RecordingFetchResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/PlivoUnavailableResponse'
+        '503':
+          $ref: '#/components/responses/PlivoNotSetUpResponse'
+  /call-records/events/fetch-due:
+    post:
+      tags: [Call Records]
+      operationId: fetchDueCallRecordings
+      summary: Fetch new call recordings from Plivo on schedule
+      description: Does the same as `POST /call-records/fetches`, but stops after 240 seconds. Only Cloud Scheduler can call it, with its Google identity token. A user's access token returns 401.
+      security:
+        - googleIdentity: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RecordingFetchResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/PlivoUnavailableResponse'
+        '503':
+          $ref: '#/components/responses/PlivoNotSetUpResponse'
+
   /files:
     post:
       tags: [Files]
@@ -1498,6 +1613,11 @@ paths:
 
         The same request can be sent again: a path that is already registered for the same event answers 200 with the
         file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
+
+        A document that was removed from this event with `PATCH /event-bookings/{id}` comes back when its path is
+        registered again: it keeps its `id`, takes the new `originalName`, is listed again and can be the proof of a
+        payment. For that the file must be stored, so upload it again first. It gets the label `restoredAt`, and a
+        deletion that still belongs to the removal then leaves it alone.
       security:
         - bearerAuth: []
       requestBody:
@@ -1508,7 +1628,9 @@ paths:
               $ref: '#/components/schemas/FileRequest'
       responses:
         '200':
-          description: The path was already registered for this event. The existing file, unchanged.
+          description: |
+            The path was already registered for this event. The existing file, unchanged, or the removed document that is
+            back.
           content:
             application/json:
               schema:
@@ -1526,7 +1648,18 @@ paths:
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
-          $ref: '#/components/responses/NotFoundResponse'
+          description: The event booking doesn't exist, or the document was removed and its file isn't stored any more
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                eventBookingNotFound:
+                  value:
+                    error: Event booking not found.
+                fileNotStored:
+                  value:
+                    error: This file isn't stored any more. Upload it again.
         '409':
           description: |
             The path belongs to another event, a service package or no event, or is the file of a call recording or a
@@ -1541,13 +1674,15 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
 
   /stored-files:
     get:
       tags: [Stored Files]
       operationId: listStoredFiles
       summary: List the stored files of an event
-      description: Returns the event's files sorted by `createdAt` descending, without pagination. An event without files has an empty list.
+      description: Returns the event's files sorted by `createdAt` descending, without pagination. An event without files has an empty list. A file whose label `state` is `draft` is listed once its event was saved with it, and a document that was removed from its event isn't listed.
       security:
         - bearerAuth: []
       parameters:
@@ -1757,7 +1892,11 @@ paths:
       tags: [Stored Files]
       operationId: deleteStoredFile
       summary: Delete a stored file
-      description: Deletes one file. Call recordings can't be deleted.
+      description: |
+        Deletes one file. Call recordings can't be deleted. With `onlyIfUnsaved`, a file whose path has a file record
+        is kept. A path that was deleted that way counts as removed, so a later request can't save it: upload the file
+        again with another path. When the storage fails, the path can already count as removed. The same request then
+        answers 204 and leaves the file, which isn't listed.
       security:
         - bearerAuth: []
       requestBody:
@@ -1765,10 +1904,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/StoredFilePathRequest'
+              $ref: '#/components/schemas/StoredFileDeletionRequest'
       responses:
         '204':
-          description: The file is deleted, or was already gone
+          description: The file is deleted, was already gone, or was kept because of `onlyIfUnsaved`
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -1821,7 +1960,7 @@ paths:
 
         The feed includes followups whose `dueDate` falls inside the requested date range and event bookings whose
         `muhurat` falls inside the requested date range. Both `fromDate` and `toDate` are required and inclusive
-        across the full UTC day.
+        across the full UTC day. Followups that are done are left out unless `includeDone` is `true`.
       security:
         - bearerAuth: []
       parameters:
@@ -1841,6 +1980,12 @@ paths:
           schema:
             type: string
             format: date
+        - name: includeDone
+          in: query
+          description: With `true`, followups that are done are included. They are left out otherwise.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Paginated calendar events
@@ -1898,7 +2043,7 @@ paths:
         the payment that is stored, and nothing changes. If that payment was removed, the answer is 409.
 
         `paymentProofFileId` is optional and must reference an existing file when provided. A file of a
-        service package can't be a proof.
+        service package can't be a proof, and a document that was removed from its event can't either.
       security:
         - bearerAuth: []
       requestBody:
@@ -2206,6 +2351,8 @@ paths:
 
         The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. Otherwise the
         answer is 400.
+
+        The first followup is created with the event. It is due on the next day, counted in Asia/Kolkata.
       security:
         - bearerAuth: []
       requestBody:
@@ -2234,13 +2381,51 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
+  /event-bookings/search:
+    post:
+      tags: [Event Bookings]
+      operationId: searchEventBookings
+      summary: Find event bookings by day or customer name
+      description: |
+        Finds event bookings for tagging a call. It is a POST so that names don't stand in request logs, and it changes
+        nothing. Only an Admin or a Manager can use it.
+
+        With `day`, the one that starts first is first. With `name`, the best match is first, then the newest. Without
+        both, all event bookings are returned, the newest first. Both together get 400.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventSearchRequest'
+      responses:
+        '200':
+          description: One page of the matches. A page past the last one is empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
   /event-bookings/{id}:
     get:
       tags: [Event Bookings]
       operationId: getEventBookingById
       summary: Get event booking by id
       description: |
-        Returns a single event booking by id, including linked `serviceProviderIds` and backing `services`.
+        Returns a single event booking by id, including linked `serviceProviderIds`, backing `services`, its
+        `serviceConfiguration` and its `nextFollowup`.
 
         `serviceProviderIds` are sorted ascending by id. `services` are sorted ascending by `serviceProviderId`.
       security:
@@ -2282,6 +2467,14 @@ paths:
         only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
         it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the
         request is saved.
+
+        The event keeps its `serviceConfiguration`. A change to a status of the type `CONFIRMED` needs complete
+        services, with the providers of this request: at least one service category and a service mode, and for
+        `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider. An event that already
+        has such a status and complete services can't lose them. One without complete services can still be changed.
+
+        Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change events can send the times that
+        the event already has. A changed start or end must leave the end after the start.
       security:
         - bearerAuth: []
       parameters:
@@ -2304,14 +2497,27 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
-          $ref: '#/components/responses/ForbiddenResponse'
+          description: |
+            The user's roles don't allow this action, or the booking start or end is changed by someone who isn't an
+            Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notAuthorized:
+                  value:
+                    error: You are not authorized to perform this action.
+                onlyAdminChangesTimes:
+                  value:
+                    error: Only an Admin can change the booking start and end.
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
           description: |
-            The event can't move to that event status, the status or the event type is disabled, or providers with
-            payments are missing from `serviceProviderIds`. The message names all of those providers, in alphabetical
-            order.
+            The event can't move to that event status, the status or the event type is disabled, the event's services
+            are incomplete (with the code `SERVICES_INCOMPLETE`), or providers with payments are missing from
+            `serviceProviderIds`. The message names all of those providers, in alphabetical order.
           content:
             application/json:
               schema:
@@ -2329,6 +2535,10 @@ paths:
                 eventTypeDisabled:
                   value:
                     error: This event type is disabled. Choose another.
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
                 providersHavePayments:
                   value:
                     error: Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.
@@ -2336,11 +2546,112 @@ paths:
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+    patch:
+      tags: [Event Bookings]
+      operationId: changeEventBooking
+      summary: Save all changes of an event booking
+      description: |
+        Saves all changes of an event at once: either all of them or none. What is left out stays as it is.
+
+        The rules for the event status, the event type, the booking start and end, the providers and complete services
+        are those of `PUT /event-bookings/{id}`, and count for the event as this request leaves it.
+
+        When no followup is open and `nextFollowupDate` is left out, an event whose status has the type `PURSUIT` or
+        `CONFIRMED` gets the followup that `GET` suggests.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventBookingChangesRequest'
+      responses:
+        '200':
+          description: The event booking, as `GET /event-bookings/{id}` returns it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400':
+          description: |
+            Invalid request, a document to add that isn't stored (with the code `DOCUMENT_NOT_UPLOADED`), the proof of
+            a payment among the documents (with the code `PAYMENT_PROOF`), or a package of another service category
+            (with the code `PACKAGE_NOT_IN_CATEGORY`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                documentNotUploaded:
+                  value:
+                    error: Menu.pdf hasn't been uploaded. Add it again.
+                    code: DOCUMENT_NOT_UPLOADED
+                paymentProof:
+                  value:
+                    error: This file is the proof of a payment, so it can't be changed here.
+                    code: PAYMENT_PROOF
+                packageNotInCategory:
+                  value:
+                    error: This service package isn't in this service category.
+                    code: PACKAGE_NOT_IN_CATEGORY
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          description: |
+            The user's roles don't allow this action, or the booking start or end is changed by someone who isn't an
+            Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notAuthorized:
+                  value:
+                    error: You are not authorized to perform this action.
+                onlyAdminChangesTimes:
+                  value:
+                    error: Only an Admin can change the booking start and end.
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: |
+            The event has changed since `baseUpdatedAt` (with the code `EVENT_CHANGED`), one of the refusals of
+            `PUT /event-bookings/{id}`, a service category, package or grade that is disabled, or a document that was
+            removed before (with the code `DOCUMENT_REMOVED`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                eventChanged:
+                  value:
+                    error: Someone else has changed this event. Check it and save again.
+                    code: EVENT_CHANGED
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
+                serviceCategoryDisabled:
+                  value:
+                    error: The service category Lighting is disabled. Choose another.
+                documentRemoved:
+                  value:
+                    error: Menu.pdf was removed from this event. Add it again.
+                    code: DOCUMENT_REMOVED
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+        '502':
+          $ref: '#/components/responses/FileStorageUnavailableResponse'
     delete:
       tags: [Event Bookings]
       operationId: deleteEventBooking
       summary: Delete event booking
-      description: Deletes an event booking by id. Linked `Service` rows are deleted automatically.
+      description: Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
       security:
         - bearerAuth: []
       parameters:
@@ -2368,6 +2679,9 @@ paths:
 
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one.
         Sending the status that the event already has isn't a change, and is always accepted.
+
+        A change to a status of the type `CONFIRMED` needs complete services: at least one service category and a
+        service mode, and for `PACKAGE_DRIVEN` a package for each category, or for `ALA_CARTE` at least one provider.
       security:
         - bearerAuth: []
       parameters:
@@ -2394,7 +2708,9 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The event can't move to that event status, or the status is disabled
+          description: |
+            The event can't move to that event status, the status is disabled, or the event's services are incomplete
+            (with the code `SERVICES_INCOMPLETE`)
           content:
             application/json:
               schema:
@@ -2409,6 +2725,10 @@ paths:
                 statusDisabled:
                   value:
                     error: This event status is disabled. Choose another.
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2424,11 +2744,22 @@ paths:
 
         The list can be filtered by linked event booking, ignored state, only-unlinked records, or inclusive
         `occurredAt` calendar-date bounds in Asia/Kolkata.
+
+        `state` gives one of the three lists of calls, without walk-ins. Every call is in exactly one of them.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/LimitParam'
         - $ref: '#/components/parameters/CursorParam'
+        - name: state
+          in: query
+          description: |
+            `tagged` has the calls with an event booking, also when `ignoredOn` is set, and gives each its `events`.
+            `ignored` has those without one that are ignored, and `untagged` all others. Can be combined with
+            `fromDate` and `toDate`, but gets 400 together with `ignored`, `unlinkedOnly` or `eventBookingId`.
+          schema:
+            type: string
+            enum: [untagged, tagged, ignored]
         - name: eventBookingId
           in: query
           description: Only return interactions linked to the given event booking id.
@@ -2479,7 +2810,7 @@ paths:
       operationId: createCustomerInteraction
       summary: Create customer interaction
       description: |
-        Creates a customer interaction.
+        Creates a customer interaction, with at most one event booking.
 
         Omitted `eventBookingIds` becomes an empty array, and duplicate ids are deduplicated.
         `voiceNote` is optional and allowed only when `interactionType` is `WALK_IN`.
@@ -2506,10 +2837,51 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /customer-interactions/counts:
+    get:
+      tags: [Customer Interactions]
+      operationId: countCustomerInteractions
+      summary: Count the calls of each state
+      description: |
+        Counts the calls that `GET /customer-interactions` lists for each `state`. `untagged` counts all of them,
+        `tagged` and `ignored` only those from `fromDate` to `toDate`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: fromDate
+          in: query
+          required: true
+          description: First day, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
+        - name: toDate
+          in: query
+          required: true
+          description: Last day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: The counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallCountsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
 
   /customer-interactions/{id}:
     get:
@@ -2543,7 +2915,9 @@ paths:
       description: |
         Replaces a customer interaction.
 
-        This route replaces the full `eventBookingIds` set instead of appending to it.
+        This route replaces the full `eventBookingIds` set instead of appending to it. Omitting it keeps the set.
+        An interaction belongs to one event booking at most. One from before this rule can keep the several that it
+        has, but gets no new one. Whether it is a missed call counts as this request leaves it.
         `voiceNote` is allowed only when `interactionType` is `WALK_IN`.
         Omitting `voiceNote` preserves the existing voice note, `voiceNote: null` also preserves it,
         and `clearVoiceNote: true` removes the existing voice note.
@@ -2572,6 +2946,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2597,6 +2973,130 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
+  /customer-interactions/{id}/event-suggestions:
+    get:
+      tags: [Customer Interactions]
+      operationId: listCustomerInteractionEventSuggestions
+      summary: List the event bookings that a call may belong to
+      description: |
+        Returns the event bookings that the call is linked to, and those that have the other person's number in any of
+        their three phone numbers, however it was typed. One with a status of the type `CLOSED` is only suggested when
+        it starts within the Event Match Window before or after the call, counted in days in `Asia/Kolkata`.
+
+        Linked ones come first, also when neither the number nor the window fits. Then the one that starts nearest to
+        the call is first. At most 100 are returned.
+
+        Only an Admin or a Manager can use it, because it is part of tagging a call. A `WALK_IN` gets 400.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: The suggestions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSuggestions'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+
+  /customer-interactions/{id}/event:
+    post:
+      tags: [Customer Interactions]
+      operationId: createEventBookingForCustomerInteraction
+      summary: Create an event booking and link the call to it
+      description: |
+        Creates an event booking with its first followup, links the call to it and clears the call's `ignoredOn`. All of
+        it is saved together or not at all.
+
+        Send the same `requestId` when trying again. If it has already been used for this call, the answer is 200 with
+        the event booking that is stored, and nothing changes: a call that was unlinked since stays unlinked.
+        `customerInteraction` shows what the call is linked to now. If it was used for another call, the answer is 409.
+
+        The mode of the event booking is the direction of the call. A `mode` in the body is ignored. The rules of
+        `POST /event-bookings` for the event status, the event type and the service providers apply here too, and
+        `muhurat` is required. A `WALK_IN` gets 400.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventForCallRequest'
+      responses:
+        '200':
+          description: Already created by an earlier request with this `requestId`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventForCallEnvelope'
+        '201':
+          description: Event booking created and linked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventForCallEnvelope'
+        '400':
+          description: Invalid request payload, or an event booking or interaction that isn't allowed here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalidRequestId:
+                  value:
+                    error: requestId must be a UUID.
+                walkIn:
+                  value:
+                    error: Only a call can be tagged here.
+                noMuhurat:
+                  value:
+                    error: Choose the muhurat date and time.
+                wrongOrder:
+                  value:
+                    error: The booking must end after it starts.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: |
+            The call can't be linked (with the code `CALL_ALREADY_TAGGED` or `CALL_MISSED`), or the `requestId` was used
+            for another call (with the code `REQUEST_ID_USED`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyTagged:
+                  value:
+                    error: This call is already tagged to an event. Untag it first.
+                    code: CALL_ALREADY_TAGGED
+                missedCall:
+                  value:
+                    error: A missed call can't be tagged.
+                    code: CALL_MISSED
+                requestIdUsed:
+                  value:
+                    error: This request was already used for another call.
+                    code: REQUEST_ID_USED
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
   /customer-interactions/{id}/event-bookings:
     patch:
       tags: [Customer Interactions]
@@ -2606,6 +3106,8 @@ paths:
         Replaces the event bookings associated with an existing customer interaction.
 
         Send an empty array to remove every event-booking link. Repeated ids are deduplicated.
+        An interaction belongs to one event booking at most. One from before this rule can keep the several that it
+        has, but gets no new one. An interaction with an event booking isn't ignored any more.
       security:
         - bearerAuth: []
       parameters:
@@ -2631,17 +3133,86 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
+  /customer-interactions/{id}/event-bookings/{eventBookingId}:
+    put:
+      tags: [Customer Interactions]
+      operationId: linkCustomerInteractionEventBooking
+      summary: Link one event booking
+      description: |
+        Links a customer interaction to one event booking, and clears `ignoredOn`. The event booking's `updatedAt`
+        stays the same.
+
+        The answer is also 200 when they are linked already.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+        - name: eventBookingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The customer interaction, as `GET /customer-interactions/{id}` returns it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerInteractionEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallCannotBeTaggedResponse'
+    delete:
+      tags: [Customer Interactions]
+      operationId: removeCustomerInteractionEventBooking
+      summary: Remove one event-booking link
+      description: |
+        Removes the link between a customer interaction and one event booking. An interaction that has no other link
+        isn't ignored either after that, and is listed with `unlinkedOnly` again. The event booking's `updatedAt` stays
+        the same.
+
+        The answer is also 204 when there is no such link.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+        - name: eventBookingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
 
   /customer-interactions/{id}/ignore:
     patch:
       tags: [Customer Interactions]
       operationId: updateCustomerInteractionIgnored
       summary: Update ignored state
-      description: Updates only the ignored state. Setting `ignored` to true records the current server timestamp in Asia/Kolkata; setting it to false clears `ignoredOn`.
+      description: Updates only the ignored state. Setting `ignored` to true records the current server timestamp in Asia/Kolkata; setting it to false clears `ignoredOn`. An interaction with an event booking can't be ignored.
       security:
         - bearerAuth: []
       parameters:
@@ -2667,6 +3238,8 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          $ref: '#/components/responses/CallTaggedResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2677,7 +3250,10 @@ paths:
       tags: [Followups]
       operationId: listFollowups
       summary: List followups
-      description: Returns followups in descending created-at order using cursor pagination and exact-match filters.
+      description: |
+        Returns followups in descending created-at order using cursor pagination and exact-match filters.
+
+        Followups that are done are left out unless `includeDone` is `true`.
       security:
         - bearerAuth: []
       parameters:
@@ -2706,6 +3282,12 @@ paths:
           schema:
             type: string
             minLength: 1
+        - name: includeDone
+          in: query
+          description: With `true`, followups that are done are included. They are left out otherwise.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Paginated followups
@@ -2728,6 +3310,9 @@ paths:
 
         `BOOKING` followups require `eventBookingId`; `SERVICE` followups require `serviceProviderId`.
         `customerInteractionId` is optional for both variants.
+
+        A followup of an event gets the number that follows the last one that is done, so one that is added beside an
+        open one has the same number. The event's `updatedAt` changes too.
       security:
         - bearerAuth: []
       requestBody:
@@ -2785,7 +3370,7 @@ paths:
       tags: [Followups]
       operationId: deleteFollowup
       summary: Delete followup
-      description: Deletes a followup by id.
+      description: Deletes a followup by id, unless it is done, which answers 404. For a followup of an event, the event's `updatedAt` changes too.
       security:
         - bearerAuth: []
       parameters:
@@ -2802,6 +3387,77 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
 
+  /followups/{id}/done:
+    post:
+      tags: [Followups]
+      operationId: completeFollowup
+      summary: Mark followup done
+      description: |
+        Marks a followup of an event done, and changes the event's status when `eventStatusId` is given, with the rules
+        of `PATCH /event-bookings/{id}/status`. When a change is refused, nothing is saved.
+
+        If the event then has a status of the type `PURSUIT` or `CONFIRMED` and no other open followup, the next one is
+        created with the suggested date: two clear days after the date of this one, or today if that has passed.
+
+        A followup that is already done isn't changed again. The answer is then the event as it is, or 409 when
+        `eventStatusId` isn't the status that the event has.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FollowupCompletionRequest'
+      responses:
+        '200':
+          description: The event booking, as `GET /event-bookings/{id}` returns it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBookingDetailEnvelope'
+        '400':
+          description: The id or the body is invalid, or the followup is one of a service provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notOfAnEvent:
+                  value:
+                    error: Only a follow-up of an event can be marked done.
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: |
+            The followup is already done and the event has another status, or the status change is refused as in
+            `PATCH /event-bookings/{id}/status`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyDone:
+                  value:
+                    error: Someone else has already followed up on this event.
+                changeNotAllowed:
+                  value:
+                    error: An event can't move from Pursuit to Closed.
+                servicesIncomplete:
+                  value:
+                    error: Choose at least one vendor before booking this event.
+                    code: SERVICES_INCOMPLETE
+        '413':
+          $ref: '#/components/responses/PayloadTooLargeResponse'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaTypeResponse'
+
 components:
   headers:
     NoStore:
@@ -2814,6 +3470,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    googleIdentity:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: An identity token that Google issues to the service account of Cloud Scheduler
   parameters:
     IdParam:
       name: id
@@ -2902,6 +3563,54 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: File storage could not be reached.
+    RecordingFetchResponse:
+      description: The run ended, and these are its counts
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RecordingFetchEnvelope'
+    PlivoUnavailableResponse:
+      description: Plivo's phone numbers or its list of recordings could not be read
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Plivo could not be reached.
+    PlivoNotSetUpResponse:
+      description: The server has no settings for this fetch
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Fetching from Plivo isn't set up.
+    CallCannotBeTaggedResponse:
+      description: |
+        A new event booking for an interaction that has one already (with the code `CALL_ALREADY_TAGGED`), or for a
+        missed call (with the code `CALL_MISSED`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            alreadyTagged:
+              value:
+                error: This call is already tagged to an event. Untag it first.
+                code: CALL_ALREADY_TAGGED
+            missedCall:
+              value:
+                error: A missed call can't be tagged.
+                code: CALL_MISSED
+    CallTaggedResponse:
+      description: The interaction has an event booking, so it can't be ignored
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: This call is tagged to an event. Untag it before you ignore it.
+            code: CALL_TAGGED
     InternalServerError:
       description: Unexpected server-side persistence failure
       content:
@@ -2921,6 +3630,20 @@ components:
       properties:
         error:
           type: string
+        code:
+          type: string
+          enum:
+            - SERVICES_INCOMPLETE
+            - EVENT_CHANGED
+            - DOCUMENT_REMOVED
+            - DOCUMENT_NOT_UPLOADED
+            - PAYMENT_PROOF
+            - PACKAGE_NOT_IN_CATEGORY
+            - CALL_ALREADY_TAGGED
+            - CALL_MISSED
+            - CALL_TAGGED
+            - REQUEST_ID_USED
+          description: Only there for a refusal that has a code.
       example:
         error: Human-readable message
 
@@ -2950,7 +3673,12 @@ components:
 
     EventBookingMode:
       type: string
-      enum: [PHONE_IN, WALK_IN]
+      description: The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
+      enum: [PHONE_IN, WALK_IN, PHONE_OUT]
+
+    EventServiceMode:
+      type: string
+      enum: [ALA_CARTE, PACKAGE_DRIVEN]
 
     EventStatusType:
       type: string
@@ -3886,6 +4614,31 @@ components:
           items:
             $ref: '#/components/schemas/EventType'
 
+    EventMatchWindow:
+      type: string
+      enum: [ONE_WEEK, TWO_WEEKS, ONE_MONTH, THREE_MONTHS, SIX_MONTHS, ONE_YEAR]
+
+    EventMatchWindowRequest:
+      type: object
+      required: [window]
+      properties:
+        window:
+          $ref: '#/components/schemas/EventMatchWindow'
+
+    EventMatchWindowEnvelope:
+      type: object
+      required: [eventMatchWindow]
+      properties:
+        eventMatchWindow:
+          type: object
+          required: [window, updatedAt]
+          properties:
+            window:
+              $ref: '#/components/schemas/EventMatchWindow'
+            updatedAt:
+              type: string
+              format: date-time
+
     ServiceProviderRequest:
       type: object
       required: [name, commissionRate]
@@ -3906,10 +4659,18 @@ components:
           minimum: 0
           maximum: 100
           description: Percentage commission rate from 0 to 100 inclusive. Decimal values are allowed.
+        serviceCategoryIds:
+          type: array
+          description: |
+            The service categories that the provider works in; duplicates are ignored. Omitted becomes an empty array when
+            the provider is created, and keeps the present ones when it is replaced.
+          items:
+            type: string
+            minLength: 1
 
     ServiceProvider:
       type: object
-      required: [id, name, phoneNumber, email, commissionRate, createdAt, updatedAt]
+      required: [id, name, phoneNumber, email, commissionRate, serviceCategoryIds, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -3925,6 +4686,11 @@ components:
         commissionRate:
           type: number
           format: float
+        serviceCategoryIds:
+          type: array
+          description: The provider's service categories, disabled ones included, sorted ascending by id.
+          items:
+            type: string
         createdAt:
           type: string
           format: date-time
@@ -4044,6 +4810,18 @@ components:
             Starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. At most
             1,024 bytes, no control characters, and no part that is empty, `.` or `..`.
 
+    StoredFileDeletionRequest:
+      allOf:
+        - $ref: '#/components/schemas/StoredFilePathRequest'
+        - type: object
+          properties:
+            onlyIfUnsaved:
+              type: boolean
+              default: false
+              description: |
+                For cleaning up uploads that were never saved: deletes the file only when its path has no file record.
+                The record of a document that was removed from its event counts too.
+
     StoredFileLinkEnvelope:
       type: object
       required: [link]
@@ -4111,6 +4889,10 @@ components:
             source:
               type: string
               maxLength: 500
+            state:
+              type: string
+              enum: [draft]
+              description: For a document that is uploaded before its event is saved with it.
 
     StoredFileUploadEnvelope:
       type: object
@@ -4191,6 +4973,40 @@ components:
         skipped:
           type: integer
           minimum: 0
+
+    RecordingFetchEnvelope:
+      type: object
+      required: [fetch]
+      properties:
+        fetch:
+          $ref: '#/components/schemas/RecordingFetchResult'
+
+    RecordingFetchResult:
+      type: object
+      required: [created, alreadyImported, skipped, failed, isListRead, isComplete]
+      properties:
+        created:
+          type: integer
+          minimum: 0
+          description: New calls in Vedika
+        alreadyImported:
+          type: integer
+          minimum: 0
+          description: Calls that were there before
+        skipped:
+          type: integer
+          minimum: 0
+          description: Recordings that can't be a call in Vedika, such as calls with foreign numbers
+        failed:
+          type: integer
+          minimum: 0
+          description: Recordings that the next run tries again
+        isListRead:
+          type: boolean
+          description: Whether Plivo's list of recordings was read before the time was up. When false, all counts are 0.
+        isComplete:
+          type: boolean
+          description: False when the time was up first
 
     CallRecord:
       type: object
@@ -4282,7 +5098,7 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
-          description: A file of a service package can't be a proof.
+          description: A file of a service package can't be a proof, and a document that was removed from its event can't either.
         kind:
           type: string
           enum: [CUSTOMER, COMMISSION]
@@ -4312,7 +5128,7 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
-          description: A file of a service package can't be a proof.
+          description: A file of a service package can't be a proof, and a document that was removed from its event can't either.
 
     Payment:
       type: object
@@ -4339,6 +5155,17 @@ components:
         paymentProofFileId:
           type: string
           nullable: true
+        paymentProofFile:
+          type: object
+          nullable: true
+          description: Where the proof file is stored and its name, or `null` when the payment has no proof.
+          required: [gcsPath, originalName]
+          properties:
+            gcsPath:
+              type: string
+            originalName:
+              type: string
+              nullable: true
         kind:
           $ref: '#/components/schemas/PaymentKind'
 
@@ -4517,6 +5344,113 @@ components:
                 type: string
                 minLength: 1
 
+    EventBookingChangesRequest:
+      type: object
+      description: What is left out stays as it is.
+      required: [baseUpdatedAt]
+      properties:
+        baseUpdatedAt:
+          type: string
+          format: date-time
+          description: The event's `updatedAt` when the changes were begun.
+        details:
+          type: object
+          properties:
+            mode:
+              $ref: '#/components/schemas/EventBookingMode'
+            eventStatusId:
+              type: string
+              minLength: 1
+            eventTypeId:
+              type: string
+              minLength: 1
+            bookingStart:
+              type: string
+              format: date-time
+            bookingEnd:
+              type: string
+              format: date-time
+            muhurat:
+              type: string
+              format: date-time
+              nullable: true
+            customerName:
+              type: string
+              minLength: 1
+            phoneNumber1:
+              type: string
+              minLength: 1
+            phoneNumber2:
+              type: string
+              nullable: true
+            phoneNumber3:
+              type: string
+              nullable: true
+            referredBy:
+              type: string
+              nullable: true
+        nextFollowupDate:
+          type: string
+          format: date
+        serviceProviderIds:
+          type: array
+          description: Replaces all linked providers.
+          items:
+            type: string
+            minLength: 1
+        serviceConfiguration:
+          type: object
+          description: Replaces the service mode and all categories.
+          required: [mode, categories]
+          properties:
+            mode:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/EventServiceMode'
+            categories:
+              type: array
+              description: A category can be listed only once.
+              items:
+                type: object
+                required: [serviceCategoryId]
+                properties:
+                  serviceCategoryId:
+                    type: string
+                    minLength: 1
+                  servicePackageId:
+                    type: string
+                    nullable: true
+                    description: Only in the mode `PACKAGE_DRIVEN`.
+        documents:
+          type: object
+          description: |
+            Every path must be under `documents/{id}/`. Vendor invoices, voice notes and the proof of a payment can't be
+            changed here.
+          properties:
+            add:
+              type: array
+              maxItems: 100
+              description: |
+                Files that are already uploaded with `POST /stored-files/uploads`. They must be PDF,
+                JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+              items:
+                type: object
+                required: [gcsPath, originalName]
+                properties:
+                  gcsPath:
+                    type: string
+                  originalName:
+                    type: string
+                    minLength: 1
+            removePaths:
+              type: array
+              maxItems: 100
+              description: |
+                These documents aren't listed any more, and their files are deleted, unless they were uploaded or
+                registered again in the meantime.
+              items:
+                type: string
+
     EventBookingStatusPatchRequest:
       type: object
       required: [eventStatusId]
@@ -4629,7 +5563,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/EventBooking'
         - type: object
-          required: [serviceProviderIds, services]
+          required: [serviceProviderIds, services, serviceConfiguration, nextFollowup]
           properties:
             serviceProviderIds:
               type: array
@@ -4641,6 +5575,83 @@ components:
               description: Backing service rows sorted ascending by `serviceProviderId`.
               items:
                 $ref: '#/components/schemas/EventBookingService'
+            serviceConfiguration:
+              $ref: '#/components/schemas/EventServiceConfiguration'
+            nextFollowup:
+              $ref: '#/components/schemas/NextFollowup'
+
+    NextFollowup:
+      type: object
+      description: |
+        The earliest open followup of the event. Without one it is a suggestion that isn't stored: the day after the
+        event was created, or two clear days after the last followup that is done, but never a day in the past. Days
+        are counted in Asia/Kolkata.
+      required: [id, number, dueDate, ruleDate, isSuggested]
+      properties:
+        id:
+          type: string
+          nullable: true
+          description: Is `null` for a suggestion.
+        number:
+          type: integer
+          minimum: 1
+        dueDate:
+          type: string
+          format: date
+        ruleDate:
+          type: string
+          format: date
+          description: |
+            The day that this rule gives for the followup, also when that is in the past or another day was chosen.
+        isSuggested:
+          type: boolean
+
+    EventServiceConfiguration:
+      type: object
+      description: The service categories that apply to the event, by name, and how they are offered.
+      required: [mode, categories]
+      properties:
+        mode:
+          nullable: true
+          description: Is `null` until a mode is chosen.
+          allOf:
+            - $ref: '#/components/schemas/EventServiceMode'
+        categories:
+          type: array
+          items:
+            type: object
+            required: [serviceCategory, servicePackage]
+            properties:
+              serviceCategory:
+                type: object
+                required: [id, name, enabled]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  enabled:
+                    type: boolean
+              servicePackage:
+                type: object
+                nullable: true
+                description: Is `null` when none is chosen, and always in the mode `ALA_CARTE`.
+                required: [id, name, enabled, serviceGrade]
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  enabled:
+                    type: boolean
+                  serviceGrade:
+                    type: object
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
 
     EventBookingEnvelope:
       type: object
@@ -4696,7 +5707,7 @@ components:
           format: date-time
         eventBookingIds:
           type: array
-          description: Optional array of event-booking ids. Omitted becomes an empty array.
+          description: Complete replacement set of event-booking ids. Omitting it keeps the present ones, and an empty array removes them all.
           items:
             type: string
             minLength: 1
@@ -4732,6 +5743,71 @@ components:
         ignored:
           type: boolean
 
+    EventForCallRequest:
+      type: object
+      required:
+        [
+          requestId,
+          eventStatusId,
+          eventTypeId,
+          bookingStart,
+          bookingEnd,
+          muhurat,
+          customerName,
+          phoneNumber1
+        ]
+      properties:
+        requestId:
+          type: string
+          format: uuid
+          description: An id that the caller chooses for this event booking, and sends again when it tries again.
+        eventStatusId:
+          type: string
+          minLength: 1
+        eventTypeId:
+          type: string
+          minLength: 1
+        bookingStart:
+          type: string
+          format: date-time
+        bookingEnd:
+          type: string
+          format: date-time
+          description: After `bookingStart`.
+        muhurat:
+          type: string
+          format: date-time
+        customerName:
+          type: string
+          minLength: 1
+        phoneNumber1:
+          type: string
+          minLength: 1
+        phoneNumber2:
+          type: string
+          nullable: true
+        phoneNumber3:
+          type: string
+          nullable: true
+        referredBy:
+          type: string
+          nullable: true
+        serviceProviderIds:
+          type: array
+          description: Omitted or empty means no linked providers.
+          items:
+            type: string
+            minLength: 1
+
+    EventForCallEnvelope:
+      type: object
+      required: [eventBooking, customerInteraction]
+      properties:
+        eventBooking:
+          $ref: '#/components/schemas/EventBooking'
+        customerInteraction:
+          $ref: '#/components/schemas/CustomerInteraction'
+
     CustomerInteractionEventBookingsPatchRequest:
       type: object
       required: [eventBookingIds]
@@ -4745,7 +5821,7 @@ components:
 
     CustomerInteraction:
       type: object
-      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, gcsPath, voiceNoteGcsPath, voiceNoteId]
+      required: [id, createdAt, updatedAt, interactionType, occurredAt, ignoredOn, eventBookingIds, callerNumber, receiverNumber, gcsPath, recordingDurationMs, voiceNoteGcsPath, voiceNoteId]
       properties:
         id:
           type: string
@@ -4769,10 +5845,23 @@ components:
           type: array
           items:
             type: string
+        callerNumber:
+          type: string
+          nullable: true
+          description: Number that called, from the linked call record, if present.
+        receiverNumber:
+          type: string
+          nullable: true
+          description: Number that was called, from the linked call record, if present.
         gcsPath:
           type: string
           nullable: true
           description: GCS path of the audio file attached to the linked call record, if present.
+        recordingDurationMs:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Length of the call's recording in milliseconds, if known.
         voiceNoteGcsPath:
           type: string
           nullable: true
@@ -4788,6 +5877,101 @@ components:
         customerInteraction:
           $ref: '#/components/schemas/CustomerInteraction'
 
+    EventCard:
+      type: object
+      description: What staff see of an event booking when they look for the one that a call belongs to.
+      required: [id, eventType, customerName, eventStatus, bookingStart, callCount]
+      properties:
+        id:
+          type: string
+        eventType:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+        customerName:
+          type: string
+        eventStatus:
+          type: object
+          required: [id, name, type]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            type:
+              $ref: '#/components/schemas/EventStatusType'
+        bookingStart:
+          type: string
+          format: date-time
+        callCount:
+          type: integer
+          description: The number of calls linked to the event booking, without its walk-ins.
+
+    EventSuggestions:
+      type: object
+      required: [otherNumber, eventCards, hasMore]
+      properties:
+        otherNumber:
+          type: string
+          nullable: true
+          description: |
+            The receiver of a `PHONE_OUT` call, and the caller of any other. Is `null` when the call has no call record.
+        eventCards:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/EventCard'
+        hasMore:
+          type: boolean
+          description: Whether there are more than the 100 that are returned.
+
+    EventSearchRequest:
+      type: object
+      description: Either `day` or `name`, or neither for all event bookings.
+      properties:
+        day:
+          type: string
+          format: date
+          description: |
+            A day in `Asia/Kolkata`. Finds every event booking whose time includes a part of it. One that ends at
+            midnight isn't found on the day that starts then. One whose end isn't after its start is found on its start
+            day.
+        name:
+          type: string
+          maxLength: 60
+          description: |
+            Finds whole, partial and misspelt customer names. Every word must match a word of the customer's name, in
+            any order. Other spellings of the same sound, such as `Laxmi` and `Lakshmi`, count as equal, and so do names
+            with and without a space. A part from the middle of a name needs 3 letters. Fewer are found only where a
+            word begins, such as `kv` in `K V Rao`. A word can have one fault from 4 letters on, and two from 8. The
+            name needs at least one letter or digit.
+        page:
+          type: integer
+          minimum: 1
+          default: 1
+
+    EventSearchResult:
+      type: object
+      required: [eventCards, page, pageSize, total]
+      properties:
+        eventCards:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/EventCard'
+        page:
+          type: integer
+        pageSize:
+          type: integer
+          enum: [20]
+        total:
+          type: integer
+          description: The number of matches on all pages.
+
     CustomerInteractionListEnvelope:
       type: object
       required: [customerInteractions, pageInfo]
@@ -4795,9 +5979,62 @@ components:
         customerInteractions:
           type: array
           items:
-            $ref: '#/components/schemas/CustomerInteraction'
+            $ref: '#/components/schemas/ListedCustomerInteraction'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
+
+    ListedCustomerInteraction:
+      allOf:
+        - $ref: '#/components/schemas/CustomerInteraction'
+        - type: object
+          properties:
+            events:
+              type: array
+              description: |
+                Only with `state=tagged`. The event bookings of the call, sorted by `bookingStart`, then id. A call has
+                several only from before it could belong to one at most.
+              items:
+                $ref: '#/components/schemas/CallEvent'
+
+    CallEvent:
+      type: object
+      required: [id, customerName, bookingStart, eventStatus]
+      properties:
+        id:
+          type: string
+        customerName:
+          type: string
+        bookingStart:
+          type: string
+          format: date-time
+        eventStatus:
+          type: object
+          required: [id, name, type]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            type:
+              $ref: '#/components/schemas/EventStatusType'
+
+    CallCountsEnvelope:
+      type: object
+      required: [counts]
+      properties:
+        counts:
+          type: object
+          required: [untagged, tagged, ignored]
+          properties:
+            untagged:
+              type: integer
+              description: All untagged calls, whatever their day.
+            tagged:
+              type: integer
+              description: The tagged calls of the requested days.
+            ignored:
+              type: integer
+              description: The ignored calls of the requested days.
 
     FollowupBaseRequest:
       type: object
@@ -4867,7 +6104,9 @@ components:
           description,
           eventBookingId,
           serviceProviderId,
-          customerInteractionId
+          customerInteractionId,
+          number,
+          completedAt
         ]
       properties:
         id:
@@ -4895,6 +6134,26 @@ components:
         customerInteractionId:
           type: string
           nullable: true
+
+        number:
+          type: integer
+          nullable: true
+          description: |
+            Counts the followups of an event, from 1. Is `null` for followups of a service provider, and for open ones
+            from before there were numbers.
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the followup was marked done. Is `null` while it is open.
+
+    FollowupCompletionRequest:
+      type: object
+      properties:
+        eventStatusId:
+          type: string
+          minLength: 1
+          description: The event's new status. When it is omitted, the event keeps the status that it has.
 
     FollowupEnvelope:
       type: object

@@ -17,6 +17,9 @@ export type StoredObject = StoredFile & {
   hasDownloadToken: boolean;
 };
 
+/** Another one after each upload and each change of the labels. */
+export type ObjectVersion = Pick<StoredObject, "generation" | "metageneration">;
+
 /** The stored files by path. File bytes must never cross this boundary: only links to them do. */
 export interface StoredFileStorage {
   list(prefix: string): Promise<StoredObject[]>;
@@ -31,7 +34,7 @@ export interface StoredFileStorage {
     contentType: string;
     sizeInBytes: number;
     labels: Record<string, string>;
-    replaces: Pick<StoredObject, "generation" | "metageneration"> | null;
+    replaces: ObjectVersion | null;
     expiresAt: Date;
   }): Promise<{ url: string; headers: Record<string, string> }>;
   /**
@@ -44,8 +47,8 @@ export interface StoredFileStorage {
     ifMetageneration: string,
   ): Promise<"saved" | "changed meanwhile">;
   removeDownloadToken(gcsPath: string): Promise<void>;
-  /** Also succeeds if the file is already gone. */
-  remove(gcsPath: string): Promise<void>;
+  /** Also succeeds if the file is already gone. With a version, it fails when the file has another one by then. */
+  remove(gcsPath: string, ifUnchangedSince?: ObjectVersion): Promise<void>;
 }
 
 const toStoredObject = ({ name, metadata }: File): StoredObject => ({
@@ -60,17 +63,6 @@ const toStoredObject = ({ name, metadata }: File): StoredObject => ({
 });
 
 const isApiError = (error: unknown, code: number): boolean => error instanceof ApiError && error.code === code;
-
-/** The status or system error code. The error's message can contain a path, and so a phone number, or a link. */
-export const getStorageErrorCode = (error: unknown): number | string => {
-  const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
-
-  if (typeof code === "number" || (typeof code === "string" && /^E[A-Z0-9_]+$/.test(code))) {
-    return code;
-  }
-
-  return typeof status === "number" ? status : "unclassified";
-};
 
 export class GoogleStoredFileStorage implements StoredFileStorage {
   constructor(private storage?: Storage) {}
@@ -155,7 +147,12 @@ export class GoogleStoredFileStorage implements StoredFileStorage {
     await this.bucket.file(gcsPath).setMetadata({ metadata: { [downloadTokenLabelName]: null } });
   }
 
-  async remove(gcsPath: string): Promise<void> {
-    await this.bucket.file(gcsPath).delete({ ignoreNotFound: true });
+  async remove(gcsPath: string, ifUnchangedSince?: ObjectVersion): Promise<void> {
+    // The library would send undefined as an empty condition.
+    const conditions = ifUnchangedSince && {
+      ifGenerationMatch: ifUnchangedSince.generation,
+      ifMetagenerationMatch: ifUnchangedSince.metageneration,
+    };
+    await this.bucket.file(gcsPath).delete({ ignoreNotFound: true, ...conditions });
   }
 }

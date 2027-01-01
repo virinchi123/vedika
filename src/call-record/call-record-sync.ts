@@ -5,7 +5,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import { prisma } from "../lib/prisma.js";
-import type { CallRecordStorage, CallRecordingObject } from "./call-record-storage.js";
+import { getOccurredAt, type CallRecordStorage, type CallRecordingObject } from "./call-record-storage.js";
 
 export const callRecordTimeZone = "Asia/Kolkata";
 export const callRecordUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1000;
@@ -40,6 +40,7 @@ type ParsedCallRecording = {
   receiverNumber: string;
   extension: string;
   interactionType: CustomerInteractionType;
+  occurredAt: Date;
   originalName: string;
 };
 
@@ -48,6 +49,7 @@ type Classification = "alreadyImported" | "skipped" | "create";
 type CallRecordingSkipReasonCode =
   | "missing_object_name"
   | "missing_time_created"
+  | "invalid_recorded_at"
   | "invalid_path"
   | "invalid_call_id"
   | "unsupported_extension"
@@ -229,8 +231,12 @@ const parseCallRecording = (object: CallRecordingObject): ParsedCallRecording =>
     throw new CallRecordingValidationError("missing_object_name");
   }
 
-  if (object.timeCreated === null) {
-    throw new CallRecordingValidationError("missing_time_created");
+  const occurredAt = getOccurredAt(object);
+
+  if (occurredAt === null) {
+    throw new CallRecordingValidationError(
+      object.recordedAt === null ? "missing_time_created" : "invalid_recorded_at",
+    );
   }
 
   const match = callRecordingPathPattern.exec(object.path);
@@ -254,7 +260,7 @@ const parseCallRecording = (object: CallRecordingObject): ParsedCallRecording =>
     throw new CallRecordingValidationError("unsupported_extension");
   }
 
-  const objectDate = getCallRecordCalendarDate(object.timeCreated);
+  const objectDate = getCallRecordCalendarDate(occurredAt);
 
   if (`${year}-${month}-${day}` !== formatCalendarDate(objectDate)) {
     throw new CallRecordingValidationError("date_mismatch");
@@ -269,6 +275,7 @@ const parseCallRecording = (object: CallRecordingObject): ParsedCallRecording =>
       interactionTypeByRecordingDirection[
         direction as keyof typeof interactionTypeByRecordingDirection
       ],
+    occurredAt,
     originalName: object.path.slice(object.path.lastIndexOf("/") + 1),
   };
 };
@@ -279,32 +286,34 @@ const classifyObject = async (
   timings: SyncTimings,
 ): Promise<Classification> =>
   measure(timings, "classification", async () => {
-    const callRecord = await measure(timings, "callRecordLookup", () =>
-      prisma.callRecord.findUnique({
-        where: { id: callId },
-        select: { file: { select: { gcsPath: true } } },
-      }),
-    );
+    const findCallRecord = () =>
+      measure(timings, "callRecordLookup", () =>
+        prisma.callRecord.findUnique({
+          where: { id: callId },
+          select: { file: { select: { gcsPath: true } } },
+        }),
+      );
+    let callRecord = await findCallRecord();
 
-    if (callRecord !== null) {
-      if (callRecord.file?.gcsPath === path) {
-        return "alreadyImported";
+    if (callRecord === null) {
+      const file = await measure(timings, "fileLookup", () =>
+        prisma.file.findUnique({ where: { gcsPath: path }, select: { id: true } }),
+      );
+
+      if (file === null) {
+        return "create";
       }
 
-      logSkippedObject(path, "call_id_conflict");
-      return "skipped";
+      // Another import can have saved both since the first look-up.
+      callRecord = await findCallRecord();
     }
 
-    const file = await measure(timings, "fileLookup", () =>
-      prisma.file.findUnique({ where: { gcsPath: path }, select: { id: true } }),
-    );
-
-    if (file !== null) {
-      logSkippedObject(path, "orphaned_file");
-      return "skipped";
+    if (callRecord?.file?.gcsPath === path) {
+      return "alreadyImported";
     }
 
-    return "create";
+    logSkippedObject(path, callRecord === null ? "orphaned_file" : "call_id_conflict");
+    return "skipped";
   });
 
 const isUniqueConstraintError = (error: unknown): boolean =>
@@ -330,12 +339,8 @@ const importObject = async (
     throw new Error("Cannot import a call recording without a path.");
   }
 
-  if (object.timeCreated === null) {
-    throw new Error("Cannot import a call recording without timeCreated.");
-  }
-
   const path = object.path;
-  const occurredAt = object.timeCreated;
+  const { occurredAt } = parsed;
 
   const initialClassification = await classifyObject(parsed.callId, path, timings);
 
@@ -374,6 +379,7 @@ const importObject = async (
               id: parsed.callId,
               callerNumber: parsed.callerNumber,
               receiverNumber: parsed.receiverNumber,
+              durationMs: object.durationMs,
               fileId: file.id,
               customerInteractionId: customerInteraction.id,
               occurredAt,
@@ -458,7 +464,7 @@ export const importFinalizedCallRecording = async (
     }
   } catch (error) {
     console.error(
-      "[call-records/eventarc] finalized object persistence failed",
+      "[call-records] import failed",
       JSON.stringify({
         objectId: getCallRecordingObjectLogId(object.path),
         errorCode: "persistence_failure",
@@ -519,7 +525,8 @@ export const syncCallRecords = async (
 
           listed += 1;
           const object = next.value;
-          if (object.timeCreated !== null && object.timeCreated < threshold) {
+          const occurredAt = getOccurredAt(object);
+          if (occurredAt !== null && occurredAt < threshold) {
             beforeThreshold += 1;
             continue;
           }

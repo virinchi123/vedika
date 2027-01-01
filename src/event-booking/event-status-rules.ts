@@ -2,6 +2,7 @@ import { HttpError } from "../auth/http-error.js";
 import { newEventStatusType, nextStatusTypes } from "../event-status/event-status-transitions.js";
 import { eventStatusTypeLabels } from "../event-status/event-status-types.js";
 import type { EventStatusType, Prisma } from "../generated/prisma/client.js";
+import { areServicesComplete } from "./service-configuration.js";
 
 type LockedEventStatus = { id: string; type: EventStatusType; enabled: boolean };
 
@@ -65,4 +66,22 @@ export const assertStatusChangeAllowed = async (
   }
 
   assertEnabled(next, 409);
+};
+
+// Whether assertServicesComplete has to accept what a save stores. Ask before the save changes anything: an event that
+// was confirmed without complete services stays editable, but one that has them can't lose them.
+export const mustHaveCompleteServices = async (
+  tx: Prisma.TransactionClient,
+  eventBookingId: string,
+  currentStatusId: string,
+  nextStatusId: string,
+): Promise<boolean> => {
+  // Not locked, because a status never changes its type.
+  const confirmedStatuses = await tx.eventStatus.findMany({
+    where: { id: { in: [currentStatusId, nextStatusId] }, type: "CONFIRMED" },
+    select: { id: true },
+  });
+  const isConfirmed = (statusId: string): boolean => confirmedStatuses.some(({ id }) => id === statusId);
+
+  return isConfirmed(nextStatusId) && (!isConfirmed(currentStatusId) || areServicesComplete(tx, eventBookingId));
 };

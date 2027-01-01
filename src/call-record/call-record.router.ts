@@ -1,15 +1,17 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { performance } from "node:perf_hooks";
 
+import { requireGoogleCaller } from "../auth/google-identity.middleware.js";
+import { appConfig } from "../config/app.js";
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
+import { recordingFetchRouter } from "../recording-fetch/recording-fetch.router.js";
 import {
   getCallRecordById,
   importFinalizedCallRecord,
   listCallRecords,
   syncImportedCallRecords,
 } from "./call-record.service.js";
-import { requireCallRecordEventarcAuth } from "./call-record-event-auth.middleware.js";
 import { parseStorageFinalizedEvent } from "./call-record-event.validation.js";
 import { getCallRecordingObjectLogId } from "./call-record-sync.js";
 import {
@@ -31,11 +33,29 @@ const authenticatedCallRecordRouter = createCrudRouter({
   },
 });
 
+const requireEventarcCaller = requireGoogleCaller({
+  name: "Eventarc",
+  notConfiguredMessage: "Call-record Eventarc ingestion is not configured.",
+  getCaller: () => ({
+    audience: appConfig.callRecordEventarcAudience,
+    serviceAccountEmail: appConfig.callRecordEventarcServiceAccountEmail,
+  }),
+});
+
+const requireTimedEventarcCaller: RequestHandler = (request, response, next) => {
+  const startedAt = performance.now();
+  response.locals.callRecordEventarcStartedAt = startedAt;
+  void requireEventarcCaller(request, response, (error?: unknown) => {
+    response.locals.callRecordEventarcAuthDurationMs = performance.now() - startedAt;
+    next(error);
+  });
+};
+
 export const callRecordRouter = Router();
 
 callRecordRouter.post(
   "/events/storage-finalized",
-  requireCallRecordEventarcAuth,
+  requireTimedEventarcCaller,
   asyncHandler(async (request, response) => {
     const parsingStartedAt = performance.now();
     const object = parseStorageFinalizedEvent(request.header("ce-type"), request.body);
@@ -89,6 +109,7 @@ callRecordRouter.post(
   }),
 );
 
+callRecordRouter.use(recordingFetchRouter);
 callRecordRouter.use(authenticatedCallRecordRouter);
 
 authenticatedCallRecordRouter.post(

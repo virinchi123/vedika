@@ -11,6 +11,7 @@ import {
 } from "../lib/listing.js";
 import { createCreatedAtCrudService } from "../lib/crud-service.js";
 import { prisma } from "../lib/prisma.js";
+import { getCategoryChoice, lockCategoryChoices } from "../service-category/category-choice.js";
 
 const serviceProviderSelect = {
   id: true,
@@ -18,6 +19,7 @@ const serviceProviderSelect = {
   phoneNumber: true,
   email: true,
   commissionRate: true,
+  serviceCategories: { select: { serviceCategoryId: true } },
   createdAt: true,
   updatedAt: true,
 } satisfies ServiceProviderSelect;
@@ -27,13 +29,18 @@ export type ServiceProviderPayload = {
   phoneNumber: string | null;
   email: string | null;
   commissionRate: number;
+  serviceCategoryIds?: string[]; // Left out: a new provider has none, and a saved one keeps its own.
 };
 
 export type ServiceProviderListCursor = CreatedAtCursor;
 
-export type ServiceProviderResponse = ServiceProviderGetPayload<{
+type ServiceProviderRecord = ServiceProviderGetPayload<{
   select: typeof serviceProviderSelect;
 }>;
+
+export type ServiceProviderResponse = Omit<ServiceProviderRecord, "serviceCategories"> & {
+  serviceCategoryIds: string[];
+};
 
 export type ListServiceProvidersInput = CursorPageParams<ServiceProviderListCursor>;
 export type ListServiceProvidersResponse = CursorListResult<ServiceProviderResponse>;
@@ -43,21 +50,81 @@ const serviceProviderConflictMessages = {
   name: "A service provider with that name already exists.",
 } as const;
 
-const serviceProviderCrud = createCreatedAtCrudService<
-  ServiceProviderPayload,
-  typeof serviceProviderSelect,
-  ServiceProviderResponse
->({
-  delegate: prisma.serviceProvider,
-  select: serviceProviderSelect,
-  notFoundMessage: "Service provider not found.",
-  uniqueConstraintMessages: serviceProviderConflictMessages,
+const createServiceProviderCrud = (delegate: Prisma.TransactionClient["serviceProvider"]) =>
+  createCreatedAtCrudService<
+    Omit<ServiceProviderPayload, "serviceCategoryIds">,
+    typeof serviceProviderSelect,
+    ServiceProviderRecord
+  >({
+    delegate,
+    select: serviceProviderSelect,
+    notFoundMessage: "Service provider not found.",
+    uniqueConstraintMessages: serviceProviderConflictMessages,
+  });
+
+const serviceProviderCrud = createServiceProviderCrud(prisma.serviceProvider);
+
+const serializeServiceProvider = ({
+  serviceCategories,
+  ...serviceProvider
+}: ServiceProviderRecord): ServiceProviderResponse => ({
+  ...serviceProvider,
+  serviceCategoryIds: serviceCategories.map(({ serviceCategoryId }) => serviceCategoryId).sort(),
 });
 
-export const createServiceProvider = serviceProviderCrud.create;
-export const listServiceProviders: (input: ListServiceProvidersInput) => Promise<ListServiceProvidersResponse> =
-  serviceProviderCrud.list;
-export const updateServiceProvider = serviceProviderCrud.update;
+// The provider was written in this transaction, so its categories don't change until that ends.
+const saveCategories = async (
+  tx: Prisma.TransactionClient,
+  serviceProvider: ServiceProviderRecord,
+  serviceCategoryIds: string[],
+): Promise<ServiceProviderRecord> => {
+  const { id: serviceProviderId, serviceCategories: saved } = serviceProvider;
+  const newIds = serviceCategoryIds.filter((id) => !saved.some(({ serviceCategoryId }) => serviceCategoryId === id));
+  const categoryById = await lockCategoryChoices(tx, newIds);
+
+  await tx.serviceProviderCategory.deleteMany({
+    where: { serviceProviderId, serviceCategoryId: { notIn: serviceCategoryIds } },
+  });
+  await tx.serviceProviderCategory.createMany({
+    data: newIds.map((id) => ({
+      serviceProviderId,
+      serviceCategoryId: getCategoryChoice(categoryById, id, false).id,
+    })),
+  });
+
+  return { ...serviceProvider, serviceCategories: serviceCategoryIds.map((id) => ({ serviceCategoryId: id })) };
+};
+
+export const createServiceProvider = ({
+  serviceCategoryIds = [],
+  ...data
+}: ServiceProviderPayload): Promise<ServiceProviderResponse> =>
+  prisma.$transaction(async (tx) => {
+    const serviceProvider = await createServiceProviderCrud(tx.serviceProvider).create(data);
+
+    return serializeServiceProvider(await saveCategories(tx, serviceProvider, serviceCategoryIds));
+  });
+
+export const listServiceProviders = async (input: ListServiceProvidersInput): Promise<ListServiceProvidersResponse> => {
+  const { items, pageInfo } = await serviceProviderCrud.list(input);
+
+  return { items: items.map(serializeServiceProvider), pageInfo };
+};
+
+export const updateServiceProvider = (
+  id: string,
+  { serviceCategoryIds, ...data }: ServiceProviderPayload,
+): Promise<ServiceProviderResponse> =>
+  prisma.$transaction(async (tx) => {
+    const serviceProvider = await createServiceProviderCrud(tx.serviceProvider).update(id, data);
+
+    return serializeServiceProvider(
+      serviceCategoryIds === undefined
+        ? serviceProvider
+        : await saveCategories(tx, serviceProvider, serviceCategoryIds),
+    );
+  });
+
 export const deleteServiceProvider = async (id: string): Promise<void> => {
   try {
     await serviceProviderCrud.remove(id);

@@ -1,5 +1,6 @@
 // What the commands in src/commands share. It must not import the settings: see loadSettings.
 import { isHttpError } from "../auth/http-error.js";
+import { getErrorCode } from "./error-code.js";
 
 export const fail = (message: string): void => {
   console.error(message);
@@ -17,19 +18,12 @@ export const loadSettings = async (): Promise<boolean> => {
   }
 };
 
-// The code of a system or database error. Their own text can contain names, numbers and addresses.
-export const getSafeErrorCode = (error: unknown): string => {
-  const code = error instanceof Error && "code" in error ? String(error.code) : "";
-
-  return /^(P\d{4}|E[A-Z]+)$/.test(code) ? code : "no code";
-};
-
 export const describeFailure = (error: unknown, otherTimeoutReason: string): string => {
   if (isHttpError(error)) {
     return error.message;
   }
 
-  const code = getSafeErrorCode(error);
+  const code = getErrorCode(error);
 
   // Prisma's transaction timeout: no connection in time, or a long wait for a lock.
   if (code === "P2028") {

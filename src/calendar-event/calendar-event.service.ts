@@ -37,6 +37,7 @@ export type CalendarEventCursor = {
 export type ListCalendarEventsInput = CursorPageParams<CalendarEventCursor> & {
   fromDate: Date;
   toDate: Date;
+  includeDone: boolean;
 };
 
 export type ListCalendarEventsResponse = CursorListResult<CalendarEventResponse>;
@@ -232,6 +233,7 @@ export const listCalendarEvents = async ({
   cursor,
   fromDate,
   toDate,
+  includeDone,
 }: ListCalendarEventsInput): Promise<ListCalendarEventsResponse> => {
   const followupWhereConditions: Prisma.FollowupWhereInput[] = [
     {
@@ -249,6 +251,10 @@ export const listCalendarEvents = async ({
 
   if (followupCursorWhere !== undefined) {
     followupWhereConditions.push(followupCursorWhere);
+  }
+
+  if (!includeDone) {
+    followupWhereConditions.push({ completedAt: null });
   }
 
   const eventBookingWhereConditions: Prisma.EventBookingWhereInput[] = [

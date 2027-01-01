@@ -2,7 +2,7 @@ import type { KeyObject } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { Storage } from "@google-cloud/storage";
+import { CRC32C, Storage } from "@google-cloud/storage";
 
 export type FakeStorageObject = {
   body: Buffer;
@@ -18,12 +18,16 @@ type NewFakeStorageObject = Partial<Omit<FakeStorageObject, "body">> & { body?: 
 
 export type FakeGoogleStorage = {
   url: string;
-  /** Requests to the storage API. Requests to signed links aren't recorded. */
+  /** Requests to the storage API, for an upload without the content. Requests to signed links aren't recorded. */
   apiRequests: { method: string; url: URL; body: string }[];
   addObject(bucket: string, name: string, object?: NewFakeStorageObject): FakeStorageObject;
   getObject(bucket: string, name: string): FakeStorageObject | undefined;
   /** With a method, the next request with that method. */
   failNextApiRequest(statusCode: number, method?: string): void;
+  /** Reads nothing of the next upload to the storage API until `release` is called. `started` ends when it arrives. */
+  holdNextUpload(): { started: Promise<void>; release: () => void };
+  /** Closes the connection of the next upload to the storage API without reading it or answering. */
+  closeNextUpload(): void;
   /** Forgets all files and recorded requests. */
   reset(): void;
   close(): Promise<void>;
@@ -45,6 +49,32 @@ const readBody = async (request: IncomingMessage): Promise<Buffer> => {
   }
 
   return Buffer.concat(chunks);
+};
+
+/** The two parts of an upload in one request: the description of the file as JSON, then its content. */
+const readUploadParts = (request: IncomingMessage, body: Buffer): { description: string; content: Buffer } => {
+  const boundary = /^multipart\/related; boundary=(.+)$/.exec(request.headers["content-type"] ?? "")?.[1];
+  const separator = `\r\n--${boundary}`;
+  const blankLine = "\r\n\r\n";
+  const descriptionStart = body.indexOf(blankLine) + blankLine.length;
+  const descriptionEnd = body.indexOf(separator, descriptionStart);
+  const contentStart = body.indexOf(blankLine, descriptionEnd) + blankLine.length;
+  const contentEnd = body.lastIndexOf(`${separator}--`);
+
+  if (contentEnd < contentStart) {
+    throw new RequestError(400, "The upload isn't complete.");
+  }
+
+  return {
+    description: body.subarray(descriptionStart, descriptionEnd).toString(),
+    content: body.subarray(contentStart, contentEnd),
+  };
+};
+
+const getChecksum = (body: Buffer): string => {
+  const checksum = new CRC32C();
+  checksum.update(body);
+  return checksum.toString();
 };
 
 const sendJson = (response: ServerResponse, statusCode: number, value: unknown): void => {
@@ -145,6 +175,8 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
   const buckets = new Map<string, Map<string, FakeStorageObject>>();
   const apiRequests: FakeGoogleStorage["apiRequests"] = [];
   let nextFailure: { statusCode: number; method?: string } | null = null;
+  let nextHold: { start: () => void; released: Promise<void> } | null = null;
+  let closesNextUpload = false;
   let lastGeneration = Date.now() * 1_000;
 
   const getObject = (bucket: string, name: string) => buckets.get(bucket)?.get(name);
@@ -188,13 +220,16 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     };
   };
 
-  const updateObject = (object: FakeStorageObject, url: URL, body: string): void => {
-    const expected = url.searchParams.get("ifMetagenerationMatch");
+  const assertUnchanged = ({ generation, metageneration }: FakeStorageObject, url: URL): void => {
+    const expectedGeneration = url.searchParams.get("ifGenerationMatch") ?? generation;
+    const expectedMetageneration = url.searchParams.get("ifMetagenerationMatch") ?? metageneration;
 
-    if (expected !== null && expected !== object.metageneration) {
+    if (expectedGeneration !== generation || expectedMetageneration !== metageneration) {
       throw new RequestError(412, "The object was changed.");
     }
+  };
 
+  const updateObject = (object: FakeStorageObject, url: URL, body: string): void => {
     const { metadata = {} } = JSON.parse(body) as { metadata?: Record<string, string | null> };
 
     for (const [name, value] of Object.entries(metadata)) {
@@ -208,9 +243,7 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     object.metageneration = String(Number(object.metageneration) + 1);
   };
 
-  const handleApiRequest = async (request: IncomingMessage, response: ServerResponse, url: URL, path: string) => {
-    const method = request.method ?? "";
-    const body = (await readBody(request)).toString();
+  const recordApiRequest = (method: string, url: URL, body: string): void => {
     apiRequests.push({ method, url, body });
 
     if (nextFailure !== null && (nextFailure.method ?? method) === method) {
@@ -218,6 +251,44 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
       nextFailure = null;
       throw new RequestError(statusCode, "The request was refused.");
     }
+  };
+
+  const handleApiUpload = async (request: IncomingMessage, response: ServerResponse, url: URL, bucket: string) => {
+    const hold = nextHold;
+    nextHold = null;
+    hold?.start();
+    await hold?.released;
+
+    if (closesNextUpload) {
+      closesNextUpload = false;
+      return request.destroy();
+    }
+
+    const { description, content } = readUploadParts(request, await readBody(request));
+    recordApiRequest(request.method ?? "", url, description);
+
+    const name = url.searchParams.get("name");
+    const generation = url.searchParams.get("ifGenerationMatch");
+
+    if (request.method !== "POST" || url.searchParams.get("uploadType") !== "multipart" || !name) {
+      throw new RequestError(400, "Only uploads in one request are supported.");
+    }
+
+    if (generation !== null && generation !== (getObject(bucket, name)?.generation ?? "0")) {
+      throw new RequestError(412, "The object was changed.");
+    }
+
+    const { contentType, cacheControl, metadata } = JSON.parse(description) as NewFakeStorageObject;
+    const object = addObject(bucket, name, { body: content, contentType, cacheControl, metadata });
+
+    // The library deletes the file again when the checksum isn't that of what it sent.
+    return sendJson(response, 200, { ...serializeObject(bucket, name, object), crc32c: getChecksum(object.body) });
+  };
+
+  const handleApiRequest = async (request: IncomingMessage, response: ServerResponse, url: URL, path: string) => {
+    const method = request.method ?? "";
+    const body = (await readBody(request)).toString();
+    recordApiRequest(method, url, body);
 
     const [bucket = "", , name] = path.split("/").map(decodeURIComponent);
 
@@ -226,6 +297,8 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     }
 
     const object = requireObject(bucket, name ?? "");
+
+    assertUnchanged(object, url);
 
     if (method === "DELETE") {
       buckets.get(bucket)?.delete(name ?? "");
@@ -293,6 +366,12 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      const uploadBucket = /^\/upload\/storage\/v1\/b\/([^/]+)\/o$/.exec(url.pathname)?.[1];
+
+      if (uploadBucket !== undefined) {
+        return await handleApiUpload(request, response, url, decodeURIComponent(uploadBucket));
+      }
+
       const apiPath = /^(?:\/storage\/v1)?\/b\/(.+)$/.exec(url.pathname)?.[1];
 
       await (apiPath === undefined
@@ -317,10 +396,23 @@ export const startFakeGoogleStorage = async (port: number): Promise<FakeGoogleSt
     failNextApiRequest: (statusCode, method) => {
       nextFailure = { statusCode, method };
     },
+    holdNextUpload: () => {
+      let start = () => {};
+      let release = () => {};
+      const started = new Promise<void>((resolve) => (start = resolve));
+      const released = new Promise<void>((resolve) => (release = resolve));
+      nextHold = { start, released };
+      return { started, release };
+    },
+    closeNextUpload: () => {
+      closesNextUpload = true;
+    },
     reset: () => {
       buckets.clear();
       apiRequests.length = 0;
       nextFailure = null;
+      nextHold = null;
+      closesNextUpload = false;
     },
     close: () =>
       new Promise((resolve, reject) => {

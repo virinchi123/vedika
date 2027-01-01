@@ -6,6 +6,7 @@ import { EventBookingMode } from "../src/generated/prisma/enums.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
+  bookable,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
   waitForBlockedStatement,
@@ -795,6 +796,51 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     assert.equal(response.body.error, "Invalid or missing access token.");
   });
 
+  it("creates, returns and updates an event booking made from an outgoing call", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const payload = buildEventBookingPayload(references, { mode: EventBookingMode.PHONE_OUT });
+
+    const createResponse = await api
+      .post("/event-bookings")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send(payload);
+
+    assert.equal(createResponse.status, 201, createResponse.body.error);
+    assert.equal(createResponse.body.eventBooking.mode, "PHONE_OUT");
+
+    const eventBookingId = createResponse.body.eventBooking.id;
+    const readModes = async () => {
+      const byIdResponse = await api
+        .get(`/event-bookings/${eventBookingId}`)
+        .set("Authorization", `Bearer ${accessToken}`);
+      const listResponse = await api
+        .get("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      assert.equal(byIdResponse.status, 200);
+      assert.equal(listResponse.status, 200);
+
+      return {
+        byId: byIdResponse.body.eventBooking.mode,
+        list: listResponse.body.eventBookings.map((item: { id: string; mode: string }) => [item.id, item.mode]),
+      };
+    };
+    const expectedModes = { byId: "PHONE_OUT", list: [[eventBookingId, "PHONE_OUT"]] };
+
+    assert.deepEqual(await readModes(), expectedModes);
+
+    const updateResponse = await api
+      .put(`/event-bookings/${eventBookingId}`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ ...payload, customerName: "Ananya Rao" });
+
+    assert.equal(updateResponse.status, 200, updateResponse.body.error);
+    assert.equal(updateResponse.body.eventBooking.customerName, "Ananya Rao");
+    assert.equal(updateResponse.body.eventBooking.mode, "PHONE_OUT");
+    assert.deepEqual(await readModes(), expectedModes);
+  });
+
   it("rejects invalid booking mode values", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
@@ -809,7 +855,7 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       );
 
     assert.equal(response.status, 400);
-    assert.equal(response.body.error, "mode must be one of PHONE_IN, WALK_IN.");
+    assert.equal(response.body.error, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT.");
   });
 
   it("rejects invalid datetime values", async () => {
@@ -907,6 +953,7 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     const replacementProviderOne = await createServiceProviderRecord(`Provider ${crypto.randomUUID()}`);
     const replacementProviderTwo = await createServiceProviderRecord(`Provider ${crypto.randomUUID()}`);
     const existingEventBooking = await createEventBookingRecord(originalReferences);
+    await bookable(existingEventBooking.id);
     await prisma.eventBooking.update({
       where: {
         id: existingEventBooking.id,
@@ -1305,6 +1352,7 @@ describe("event status rules", { skip: !eventBookingTableExists }, () => {
         (id: string) => changeStatus(accessToken, id, eventStatusId),
       ]) {
         const { id } = await createEventBookingRecord(references);
+        await bookable(id);
         const response = await send(id);
 
         assert.equal(response.status, 200, response.text);
@@ -1428,6 +1476,7 @@ describe("changing only an event's status", { skip: !eventBookingTableExists }, 
     await prisma.service.create({
       data: { serviceProviderId: catering.id, eventBookingId: id, contractedAmount: "45000.00" },
     });
+    await bookable(id);
     const before = await readEvent(id);
 
     const response = await changeStatus(accessToken, id, nextStatus.id);
@@ -1435,7 +1484,7 @@ describe("changing only an event's status", { skip: !eventBookingTableExists }, 
     assert.equal(response.status, 200, response.text);
     const after = await readEvent(id);
     assert.deepEqual(after, { ...before, eventStatusId: nextStatus.id, updatedAt: after.updatedAt });
-    const { serviceProviders, services, ...eventBooking } = after;
+    const { serviceProviders, services, serviceMode, requestId, requestCallId, ...eventBooking } = after;
     assert.deepEqual(response.body, { eventBooking: JSON.parse(JSON.stringify(eventBooking)) });
   });
 
@@ -1591,6 +1640,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
     const references = await createReferences("CONFIRMED");
     const disabled = await createEventStatus("PURSUIT", false);
     const { id } = await createEventBookingRecord(references, { eventStatusId: disabled.id });
+    await bookable(id);
 
     const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
 
@@ -1641,11 +1691,12 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
     assert.equal((await readEvent(id)).eventStatusId, references.eventStatus.id);
   });
 
-  it("don't stop a follow-up from being added while the event's status changes", async () => {
+  it("don't stop a file from being added while the event's status changes", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
     const nextStatus = await createEventStatus("CONFIRMED");
     const { id } = await createEventBookingRecord(references);
+    await bookable(id);
     let pending: ReturnType<typeof updateEvent> | undefined;
 
     await prisma.$transaction(async (transactionClient) => {
@@ -1653,9 +1704,7 @@ describe("disabled event statuses", { skip: !eventBookingTableExists }, () => {
       pending = updateEvent(accessToken, id, buildEventBookingPayload(references, { eventStatusId: nextStatus.id }));
       await waitForBlockedStatement(lockStatuses);
       // Not part of this transaction: it would wait here if the update locked the event more strongly than needed.
-      await prisma.followup.create({
-        data: { type: "BOOKING", dueDate: new Date("2026-04-21T10:00:00.000Z"), eventBookingId: id },
-      });
+      await prisma.file.create({ data: { gcsPath: "files/new.pdf", extension: "pdf", eventBookingId: id } });
     });
 
     const response = await pending!;

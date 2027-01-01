@@ -4,7 +4,12 @@ import type {
 } from "../generated/prisma/models/EventBooking.js";
 import { Prisma } from "../generated/prisma/client.js";
 import type { EventBookingMode } from "../generated/prisma/enums.js";
-import { HttpError } from "../auth/http-error.js";
+import {
+  createSuggestedFollowup,
+  getNextFollowup,
+  nextFollowupSelect,
+  type NextFollowup,
+} from "../followup/next-followup.js";
 import {
   buildCreatedAtDescCursorOrderBy,
   buildCreatedAtDescCursorWhere,
@@ -15,11 +20,19 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
-import { lockServicesPaidTotals } from "../payment/paid-totals.js";
-import { assertStatusChangeAllowed, assertStatusForNewEvent } from "./event-status-rules.js";
-import { assertTypeChangeAllowed, assertTypeForNewEvent } from "./event-type-rules.js";
+import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } from "./event-booking-lock.js";
+import { updateLockedEventBooking } from "./event-booking-update.js";
+import { assertServiceProvidersExist, saveWithServiceProviders, syncServices } from "./event-service-providers.js";
+import { assertStatusForNewEvent } from "./event-status-rules.js";
+import { assertTimesAllowed } from "./event-time-rules.js";
+import { assertTypeForNewEvent } from "./event-type-rules.js";
+import {
+  serializeServiceConfiguration,
+  serviceConfigurationSelect,
+  type ServiceConfigurationResponse,
+} from "./service-configuration.js";
 
-const eventBookingSelect = {
+export const eventBookingSelect = {
   id: true,
   createdAt: true,
   updatedAt: true,
@@ -42,6 +55,8 @@ type EventBookingRecord = EventBookingGetPayload<{
 
 const eventBookingDetailSelect = {
   ...eventBookingSelect,
+  ...serviceConfigurationSelect,
+  ...nextFollowupSelect,
   serviceProviders: {
     select: {
       id: true,
@@ -93,9 +108,11 @@ export type EventBookingUpdatePayload = Omit<EventBookingPayload, "eventStatusId
 export type EventBookingResponse = EventBookingRecord;
 export type EventBookingDetailResponse = Omit<
   EventBookingDetailRecord,
-  "serviceProviders" | "services"
+  "serviceProviders" | "services" | "followups" | keyof typeof serviceConfigurationSelect
 > & {
   serviceProviderIds: string[];
+  serviceConfiguration: ServiceConfigurationResponse;
+  nextFollowup: NextFollowup;
   services: Array<{
     id: string;
     serviceProviderId: string;
@@ -115,9 +132,6 @@ export type ListEventBookingsInput = CursorPageParams<EventBookingListCursor> & 
 };
 export type ListEventBookingsResponse = CursorListResult<EventBookingResponse>;
 
-const serviceProviderNotFoundError = () => new HttpError(404, "Service provider not found.");
-const eventBookingNotFoundError = () => new HttpError(404, "Event booking not found.");
-
 const serializeDecimal = (value: Prisma.Decimal | null): string | null => {
   return value === null ? null : value.toFixed(2);
 };
@@ -125,11 +139,13 @@ const serializeDecimal = (value: Prisma.Decimal | null): string | null => {
 const serializeEventBookingDetail = (
   eventBooking: EventBookingDetailRecord,
 ): EventBookingDetailResponse => {
-  const { serviceProviders, services, ...eventBookingData } = eventBooking;
+  const { serviceProviders, services, serviceMode, serviceCategories, followups, ...eventBookingData } = eventBooking;
 
   return {
     ...eventBookingData,
     serviceProviderIds: serviceProviders.map((serviceProvider) => serviceProvider.id),
+    serviceConfiguration: serializeServiceConfiguration({ serviceMode, serviceCategories }),
+    nextFollowup: getNextFollowup({ createdAt: eventBooking.createdAt, followups }),
     services: services.map((service) => ({
       id: service.id,
       serviceProviderId: service.serviceProviderId,
@@ -140,132 +156,6 @@ const serializeEventBookingDetail = (
       commissionPaidAmount: serializeDecimal(service.commissionPaidAmount),
     })),
   };
-};
-
-const assertServiceProvidersExist = async (
-  tx: Prisma.TransactionClient,
-  serviceProviderIds: string[],
-): Promise<void> => {
-  if (serviceProviderIds.length === 0) {
-    return;
-  }
-
-  const serviceProviders = await tx.serviceProvider.findMany({
-    where: {
-      id: {
-        in: serviceProviderIds,
-      },
-    },
-    select: {
-      id: true,
-    },
-  });
-
-  if (serviceProviders.length !== serviceProviderIds.length) {
-    throw serviceProviderNotFoundError();
-  }
-};
-
-// Only service providers can have disappeared: the event's status and type are locked, or the event has them already.
-const findMissingReferenceError = async (serviceProviderIds: string[]): Promise<HttpError | null> => {
-  const count = await prisma.serviceProvider.count({ where: { id: { in: serviceProviderIds } } });
-
-  return count === serviceProviderIds.length ? null : serviceProviderNotFoundError();
-};
-
-const isForeignKeyError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
-};
-
-const buildServiceRows = (
-  eventBookingId: string,
-  serviceProviderIds: string[],
-): Array<{
-  eventBookingId: string;
-  serviceProviderId: string;
-  contractedAmount: null;
-  customerPaidAmount: null;
-  grossCommission: null;
-  deduction: null;
-  commissionPaidAmount: null;
-}> => {
-  return serviceProviderIds.map((serviceProviderId) => ({
-    eventBookingId,
-    serviceProviderId,
-    contractedAmount: null,
-    customerPaidAmount: null,
-    grossCommission: null,
-    deduction: null,
-    commissionPaidAmount: null,
-  }));
-};
-
-// Until the transaction ends, payments for these services wait. That can't end in a deadlock: a payment locks only its
-// own service, and never the event.
-const assertServicesCanGo = async (tx: Prisma.TransactionClient, serviceIds: string[]): Promise<void> => {
-  await lockServicesPaidTotals(tx, serviceIds);
-  // A query of its own, because the one that locks doesn't see payments that were saved while it waited.
-  const servicesWithPayments = await tx.service.findMany({
-    where: { id: { in: serviceIds }, payments: { some: { removedAt: null } } },
-    select: { serviceProvider: { select: { name: true } } },
-  });
-
-  if (servicesWithPayments.length > 0) {
-    const names = servicesWithPayments
-      .map(({ serviceProvider }) => serviceProvider.name)
-      .sort((left, right) => left.localeCompare(right, "en"))
-      .join(", ");
-
-    throw new HttpError(
-      409,
-      `${names} can't be taken off this event, because payments are recorded for them.`,
-    );
-  }
-};
-
-const syncServicesForEventBooking = async (
-  tx: Prisma.TransactionClient,
-  eventBookingId: string,
-  serviceProviderIds: string[],
-): Promise<void> => {
-  const existingServices = await tx.service.findMany({
-    where: {
-      eventBookingId,
-    },
-    select: {
-      id: true,
-      serviceProviderId: true,
-    },
-  });
-
-  const nextProviderIds = new Set(serviceProviderIds);
-  const existingProviderIds = new Set(
-    existingServices.map((service) => service.serviceProviderId),
-  );
-
-  const providerIdsToCreate = serviceProviderIds.filter(
-    (serviceProviderId) => !existingProviderIds.has(serviceProviderId),
-  );
-  const serviceIdsToDelete = existingServices
-    .filter((service) => !nextProviderIds.has(service.serviceProviderId))
-    .map((service) => service.id);
-
-  if (providerIdsToCreate.length > 0) {
-    await tx.service.createMany({
-      data: buildServiceRows(eventBookingId, providerIdsToCreate),
-    });
-  }
-
-  if (serviceIdsToDelete.length > 0) {
-    await assertServicesCanGo(tx, serviceIdsToDelete);
-    await tx.service.deleteMany({
-      where: {
-        id: {
-          in: serviceIdsToDelete,
-        },
-      },
-    });
-  }
 };
 
 export const listEventBookings = async ({
@@ -347,8 +237,9 @@ export const listEventBookings = async ({
 
 export const getEventBookingById = async (
   id: string,
+  client: Prisma.TransactionClient = prisma,
 ): Promise<EventBookingDetailResponse> => {
-  const eventBooking = await prisma.eventBooking.findUnique({
+  const eventBooking = await client.eventBooking.findUnique({
     where: {
       id,
     },
@@ -362,175 +253,55 @@ export const getEventBookingById = async (
   return serializeEventBookingDetail(eventBooking);
 };
 
-export const createEventBooking = async (
-  data: EventBookingPayload,
-): Promise<EventBookingResponse> => {
-  const { serviceProviderIds, ...eventBookingData } = data;
-
-  try {
-    return await prisma.$transaction(async (tx) => {
-      await assertStatusForNewEvent(tx, data.eventStatusId);
-      await assertTypeForNewEvent(tx, data.eventTypeId);
-      await assertServiceProvidersExist(tx, serviceProviderIds);
-
-      const eventBooking = await tx.eventBooking.create({
-        data: {
-          ...eventBookingData,
-          serviceProviders: {
-            connect: serviceProviderIds.map((id) => ({ id })),
-          },
-        },
-        select: eventBookingSelect,
-      });
-
-      if (serviceProviderIds.length > 0) {
-        await tx.service.createMany({
-          data: buildServiceRows(eventBooking.id, serviceProviderIds),
-        });
-      }
-
-      return eventBooking;
-    });
-  } catch (error) {
-    if (isForeignKeyError(error)) {
-      throw (await findMissingReferenceError(serviceProviderIds)) ?? error;
-    }
-
-    throw error;
-  }
-};
-
-// Until the transaction ends, other changes to this event wait, but payments and follow-ups for it can still be added.
-const lockEventBooking = async (
+/** Makes the event with its services and its first follow-up. Needs a transaction of saveWithServiceProviders. */
+export const createEventBookingWithin = async (
   tx: Prisma.TransactionClient,
-  id: string,
-): Promise<{ eventStatusId: string; eventTypeId: string }> => {
-  const [eventBooking] = await tx.$queryRaw<Array<{ eventStatusId: string; eventTypeId: string }>>`
-    SELECT "eventStatusId", "eventTypeId" FROM "EventBooking" WHERE "id" = ${id} FOR NO KEY UPDATE
-  `;
+  { serviceProviderIds, ...details }: EventBookingPayload & { requestId?: string; requestCallId?: string },
+): Promise<EventBookingResponse> => {
+  await assertStatusForNewEvent(tx, details.eventStatusId);
+  await assertTypeForNewEvent(tx, details.eventTypeId);
+  await assertServiceProvidersExist(tx, serviceProviderIds);
 
-  if (eventBooking === undefined) {
-    throw eventBookingNotFoundError();
-  }
+  const eventBooking = await tx.eventBooking.create({
+    data: { ...details, serviceProviders: { connect: serviceProviderIds.map((id) => ({ id })) } },
+    select: eventBookingSelect,
+  });
+  await syncServices(tx, eventBooking.id, serviceProviderIds);
+  await createSuggestedFollowup(tx, eventBooking.id);
 
   return eventBooking;
 };
 
-export const changeEventBookingStatus = (
-  id: string,
-  eventStatusId: string,
-): Promise<EventBookingResponse> =>
+export const createEventBooking = (payload: EventBookingPayload): Promise<EventBookingResponse> =>
+  saveWithServiceProviders(payload.serviceProviderIds, (tx) => createEventBookingWithin(tx, payload));
+
+const readEventBooking = (tx: Prisma.TransactionClient, id: string): Promise<EventBookingResponse> =>
+  tx.eventBooking.findUniqueOrThrow({ where: { id }, select: eventBookingSelect });
+
+export const changeEventBookingStatus = (id: string, eventStatusId: string): Promise<EventBookingResponse> =>
   prisma.$transaction(async (tx) => {
     const current = await lockEventBooking(tx, id);
-    await assertStatusChangeAllowed(tx, current.eventStatusId, eventStatusId);
+    await updateLockedEventBooking(tx, id, current, { details: { eventStatusId } });
 
-    return tx.eventBooking.update({
-      where: { id },
-      data: { eventStatusId },
-      select: eventBookingSelect,
-    });
+    return readEventBooking(tx, id);
   });
 
-export const updateEventBooking = async (
+export const updateEventBooking = (
   id: string,
-  data: EventBookingUpdatePayload,
-): Promise<EventBookingResponse> => {
-  const { serviceProviderIds, ...eventBookingData } = data;
+  { serviceProviderIds, ...details }: EventBookingUpdatePayload,
+  { mayChangeTimes }: { mayChangeTimes: boolean },
+): Promise<EventBookingResponse> =>
+  saveWithServiceProviders(serviceProviderIds, async (tx) => {
+    const current = await lockEventBookingForSave(tx, id);
+    assertTimesAllowed(current, details, mayChangeTimes);
+    await updateLockedEventBooking(tx, id, current, { details, serviceProviderIds });
 
-  try {
-    return await prisma.$transaction(async (tx) => {
-      const current = await lockEventBooking(tx, id);
+    return readEventBooking(tx, id);
+  });
 
-      if (data.eventStatusId !== undefined) {
-        await assertStatusChangeAllowed(tx, current.eventStatusId, data.eventStatusId);
-      }
-
-      await assertTypeChangeAllowed(tx, current.eventTypeId, data.eventTypeId);
-      await assertServiceProvidersExist(tx, serviceProviderIds);
-
-      const existingEventBooking = await tx.eventBooking.findUniqueOrThrow({
-        where: {
-          id,
-        },
-        select: {
-          serviceProviders: {
-            select: {
-              id: true,
-            },
-          },
-          services: {
-            select: {
-              serviceProviderId: true,
-            },
-          },
-        },
-      });
-
-      const updatedEventBooking = await tx.eventBooking.update({
-        where: {
-          id,
-        },
-        data: {
-          ...eventBookingData,
-          serviceProviders: {
-            set: serviceProviderIds.map((providerId) => ({ id: providerId })),
-          },
-        },
-        select: eventBookingSelect,
-      });
-
-      const currentProviderIds = new Set(
-        existingEventBooking.serviceProviders.map((provider) => provider.id),
-      );
-      const currentServiceProviderIds = new Set(
-        existingEventBooking.services.map((service) => service.serviceProviderId),
-      );
-      const nextProviderIds = new Set(serviceProviderIds);
-      const needsServiceSync =
-        serviceProviderIds.some((serviceProviderId) => !currentProviderIds.has(serviceProviderId)) ||
-        serviceProviderIds.some((serviceProviderId) => !currentServiceProviderIds.has(serviceProviderId)) ||
-        existingEventBooking.services.some(
-          (service) => !nextProviderIds.has(service.serviceProviderId),
-        );
-
-      if (needsServiceSync) {
-        await syncServicesForEventBooking(tx, id, serviceProviderIds);
-      }
-
-      return updatedEventBooking;
-    });
-  } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2025"
-    ) {
-      // The event is locked, so only a service provider can have disappeared.
-      throw serviceProviderNotFoundError();
-    }
-
-    if (isForeignKeyError(error)) {
-      throw (await findMissingReferenceError(serviceProviderIds)) ?? error;
-    }
-
-    throw error;
-  }
-};
-
-export const deleteEventBooking = async (id: string): Promise<void> => {
-  try {
-    await prisma.eventBooking.delete({
-      where: {
-        id,
-      },
-    });
-  } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2025"
-    ) {
-      throw eventBookingNotFoundError();
-    }
-
-    throw error;
-  }
-};
+export const deleteEventBooking = (id: string): Promise<void> =>
+  prisma.$transaction(async (tx) => {
+    await lockEventBooking(tx, id);
+    await tx.followup.deleteMany({ where: { eventBookingId: id } });
+    await tx.eventBooking.delete({ where: { id } });
+  });

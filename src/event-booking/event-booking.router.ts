@@ -1,5 +1,10 @@
+import type { Request } from "express";
+
+import { isAllowed } from "../access/permissions.js";
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
+import { changeEventBooking } from "./event-booking-changes.service.js";
+import { parseEventBookingChangesInput } from "./event-booking-changes.validation.js";
 import {
   changeEventBookingStatus,
   createEventBooking,
@@ -13,8 +18,10 @@ import {
   parseCreateEventBookingInput,
   parseEventBookingId,
   parseListEventBookingsInput,
+  parseSearchEventsInput,
   parseUpdateEventBookingInput,
 } from "./event-booking.validation.js";
+import { searchEvents } from "./event-search.js";
 
 export const eventBookingRouter = createCrudRouter({
   list: {
@@ -26,12 +33,6 @@ export const eventBookingRouter = createCrudRouter({
     responseKey: "eventBooking",
     parseInput: parseCreateEventBookingInput,
     handler: createEventBooking,
-  },
-  update: {
-    responseKey: "eventBooking",
-    parseId: parseEventBookingId,
-    parseInput: parseUpdateEventBookingInput,
-    handler: updateEventBooking,
   },
   delete: {
     parseId: parseEventBookingId,
@@ -45,6 +46,47 @@ eventBookingRouter.get(
     const eventBooking = await getEventBookingById(
       parseEventBookingId(request.params.id),
     );
+
+    response.status(200).json({
+      eventBooking,
+    });
+  }),
+);
+
+// A POST, so that customers' names don't stand in request logs.
+eventBookingRouter.post(
+  "/search",
+  asyncHandler(async (request, response) => {
+    response.status(200).json(await searchEvents(parseSearchEventsInput(request.body)));
+  }),
+);
+
+const getSaveOptions = (request: Request) => ({
+  mayChangeTimes: isAllowed(request.user?.roles ?? [], "event.changeTimes"),
+});
+
+// Added here because some of what they change needs a permission of its own.
+eventBookingRouter.put(
+  "/:id",
+  asyncHandler(async (request, response) => {
+    const eventBooking = await updateEventBooking(
+      parseEventBookingId(request.params.id),
+      parseUpdateEventBookingInput(request.body),
+      getSaveOptions(request),
+    );
+
+    response.status(200).json({
+      eventBooking,
+    });
+  }),
+);
+
+eventBookingRouter.patch(
+  "/:id",
+  asyncHandler(async (request, response) => {
+    const id = parseEventBookingId(request.params.id);
+    const changes = parseEventBookingChangesInput(request.body, id);
+    const eventBooking = await changeEventBooking(id, changes, getSaveOptions(request));
 
     response.status(200).json({
       eventBooking,

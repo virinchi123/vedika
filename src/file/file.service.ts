@@ -1,6 +1,9 @@
 import { HttpError } from "../auth/http-error.js";
+import type { FileSelect } from "../generated/prisma/models/File.js";
 import { prisma } from "../lib/prisma.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
+import { keepStoredFile } from "../stored-file/stored-file.service.js";
+import { fileUseSelect, isDocumentOfEvent } from "./event-documents.js";
 
 const fileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",
@@ -45,22 +48,41 @@ const assertEventBookingExists = async (eventBookingId: string): Promise<void> =
   }
 };
 
+const fileResponseSelect = {
+  id: true,
+  gcsPath: true,
+  extension: true,
+  originalName: true,
+  eventBookingId: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies FileSelect;
+
+// Older apps upload a document to the same path when they try again, and then rely on it being listed.
+const bringBackRemovedFile = async ({ gcsPath, originalName }: CreateFileInput): Promise<FileResponse> => {
+  // The deletion that follows a removal can still be on its way.
+  if (!(await keepStoredFile(gcsPath))) {
+    throw new HttpError(404, "This file isn't stored any more. Upload it again.");
+  }
+
+  return prisma.file.update({
+    where: { gcsPath },
+    data: { removedAt: null, originalName },
+    select: fileResponseSelect,
+  });
+};
+
 // Null when the path is free. Refuses a path whose file isn't a document of this event.
-const findRegisteredFile = async ({ gcsPath, eventBookingId }: CreateFileInput): Promise<FileResponse | null> => {
+const reuseRegisteredFile = async (data: CreateFileInput): Promise<FileResponse | null> => {
+  const { gcsPath, eventBookingId } = data;
   const registered = await prisma.file.findUnique({
     where: {
       gcsPath,
     },
     select: {
-      id: true,
-      gcsPath: true,
-      extension: true,
-      originalName: true,
-      eventBookingId: true,
-      createdAt: true,
-      updatedAt: true,
-      servicePackageId: true,
-      _count: { select: { callRecords: true, voiceNotes: true } },
+      ...fileUseSelect,
+      ...fileResponseSelect,
+      removedAt: true,
     },
   });
 
@@ -68,25 +90,20 @@ const findRegisteredFile = async ({ gcsPath, eventBookingId }: CreateFileInput):
     return null;
   }
 
-  const { servicePackageId, _count: uses, ...file } = registered;
-
-  if (
-    file.eventBookingId !== eventBookingId ||
-    servicePackageId !== null ||
-    uses.callRecords > 0 ||
-    uses.voiceNotes > 0
-  ) {
+  if (!isDocumentOfEvent(registered, eventBookingId)) {
     throw fileConflictError();
   }
 
-  return file;
+  const { servicePackageId: _servicePackageId, _count, removedAt, ...file } = registered;
+
+  return removedAt === null ? file : bringBackRemovedFile(data);
 };
 
-/** A path that is already registered for the same event gives the file that is there, unchanged. */
+/** A path that is already registered for the same event gives the file that is there. Only a removed one changes. */
 export const createFile = async (data: CreateFileInput): Promise<{ file: FileResponse; isNew: boolean }> => {
   await assertEventBookingExists(data.eventBookingId);
 
-  const registeredFile = await findRegisteredFile(data);
+  const registeredFile = await reuseRegisteredFile(data);
 
   if (registeredFile !== null) {
     return { file: registeredFile, isNew: false };
@@ -118,7 +135,7 @@ export const createFile = async (data: CreateFileInput): Promise<{ file: FileRes
     `;
   } catch (error) {
     // The same path may have been registered since the check above.
-    const fileRegisteredMeanwhile = await findRegisteredFile(data);
+    const fileRegisteredMeanwhile = await reuseRegisteredFile(data);
 
     if (fileRegisteredMeanwhile !== null) {
       return { file: fileRegisteredMeanwhile, isNew: false };

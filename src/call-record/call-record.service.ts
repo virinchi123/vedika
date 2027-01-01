@@ -77,6 +77,35 @@ export const importFinalizedCallRecord = (
   object: CallRecordingObject,
 ): Promise<FinalizedCallRecordImportOutcome> => importFinalizedCallRecording(object);
 
+/** Only where the length is missing. Finds the calls by the stored path of their recording. */
+export const fillInMissingDurations = async (
+  recordings: { path: string; durationMs: number | null }[],
+): Promise<void> => {
+  const known = recordings.filter(({ durationMs }) => durationMs !== null);
+
+  if (known.length === 0) {
+    return;
+  }
+
+  // Locked by id, so that two runs at the same time wait for each other. The time is in UTC, as Prisma writes it.
+  await prisma.$executeRaw`
+    WITH missing AS (
+      SELECT "CallRecord"."id", known."durationMs"
+      FROM unnest(${known.map(({ path }) => path)}::text[], ${known.map(({ durationMs }) => durationMs)}::int[])
+        AS known("path", "durationMs")
+      JOIN "File" ON "File"."gcsPath" = known."path"
+      JOIN "CallRecord" ON "CallRecord"."fileId" = "File"."id"
+      WHERE "CallRecord"."durationMs" IS NULL
+      ORDER BY "CallRecord"."id"
+      FOR NO KEY UPDATE OF "CallRecord"
+    )
+    UPDATE "CallRecord"
+    SET "durationMs" = missing."durationMs", "updatedAt" = now() AT TIME ZONE 'UTC'
+    FROM missing
+    WHERE "CallRecord"."id" = missing."id"
+  `;
+};
+
 export const getCallRecordById = async (id: string): Promise<CallRecordResponse> => {
   const callRecord = await prisma.callRecord.findUnique({
     where: {

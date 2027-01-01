@@ -4,6 +4,8 @@ import {
   ensureObject,
   ensureRequiredString,
   parseId,
+  parseIds,
+  parseIfSent,
 } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
@@ -12,8 +14,11 @@ import type {
   EventBookingUpdatePayload,
   ListEventBookingsInput,
 } from "./event-booking.service.js";
+import type { EventForCallPayload } from "./event-for-call.js";
+import type { EventSearchInput } from "./event-search.js";
+import { hasLetterOrDigit } from "./name-match.js";
 
-const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
+export const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
   const stringValue = ensureRequiredString(value, fieldName);
   const date = new Date(stringValue);
 
@@ -24,7 +29,7 @@ const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
   return date;
 };
 
-const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null => {
+export const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null => {
   if (value === undefined || value === null) {
     return null;
   }
@@ -48,7 +53,7 @@ const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null =
   return date;
 };
 
-const parseOptionalString = (value: unknown, fieldName: string): string | null => {
+export const parseOptionalString = (value: unknown, fieldName: string): string | null => {
   if (value === undefined || value === null) {
     return null;
   }
@@ -63,7 +68,7 @@ const parseOptionalString = (value: unknown, fieldName: string): string | null =
 
 const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 
-const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
+export const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
   const stringValue = ensureRequiredString(value, fieldName);
 
   if (!dateOnlyPattern.test(stringValue)) {
@@ -115,23 +120,11 @@ const endOfUtcDay = (value: Date): Date => {
   ));
 };
 
-const parseServiceProviderIds = (value: unknown): string[] => {
-  if (value === undefined) {
-    return [];
-  }
-
-  if (!Array.isArray(value)) {
-    throw new HttpError(400, "serviceProviderIds must be an array.");
-  }
-
-  return [...new Set(value.map((item, index) => parseId(item, `serviceProviderIds[${index}]`)))];
-};
-
-const parseEventBookingMode = (value: unknown): EventBookingMode => {
+export const parseEventBookingMode = (value: unknown): EventBookingMode => {
   const mode = ensureRequiredString(value, "mode");
 
   if (!Object.values(EventBookingMode).includes(mode as EventBookingMode)) {
-    throw new HttpError(400, "mode must be one of PHONE_IN, WALK_IN.");
+    throw new HttpError(400, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT.");
   }
 
   return mode as EventBookingMode;
@@ -142,19 +135,18 @@ const parseRequiredServiceProviderIds = (value: unknown): string[] => {
     throw new HttpError(400, "serviceProviderIds is required.");
   }
 
-  return parseServiceProviderIds(value);
+  return parseIds(value, "serviceProviderIds");
 };
 
 const parseEventStatusId = (value: unknown): string => {
   return parseId(value, "eventStatusId");
 };
 
-// The fields that create and update read in the same way.
+// The fields that all requests to save an event read in the same way.
 const parseCommonFields = (
   payload: Record<string, unknown>,
-): Omit<EventBookingPayload, "eventStatusId" | "serviceProviderIds"> => {
+): Omit<EventBookingPayload, "mode" | "eventStatusId" | "serviceProviderIds"> => {
   return {
-    mode: parseEventBookingMode(payload.mode),
     eventTypeId: parseId(payload.eventTypeId, "eventTypeId"),
     bookingStart: parseRequiredDateTime(payload.bookingStart, "bookingStart"),
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
@@ -201,13 +193,40 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
   };
 };
 
+const parseNewEventFields = (payload: Record<string, unknown>): Omit<EventBookingPayload, "mode"> => {
+  return {
+    ...parseCommonFields(payload),
+    eventStatusId: parseEventStatusId(payload.eventStatusId),
+    serviceProviderIds: parseIds(payload.serviceProviderIds, "serviceProviderIds"),
+  };
+};
+
 export const parseCreateEventBookingInput = (value: unknown): EventBookingPayload => {
   const payload = ensureObject(value, "body");
 
   return {
-    ...parseCommonFields(payload),
-    eventStatusId: parseEventStatusId(payload.eventStatusId),
-    serviceProviderIds: parseServiceProviderIds(payload.serviceProviderIds),
+    mode: parseEventBookingMode(payload.mode),
+    ...parseNewEventFields(payload),
+  };
+};
+
+const uuidPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const parseRequestId = (value: unknown): string => {
+  if (typeof value !== "string" || !uuidPattern.test(value)) {
+    throw new HttpError(400, "requestId must be a UUID.");
+  }
+
+  return value.toLowerCase();
+};
+
+// Without a mode: the event gets that of the call.
+export const parseCreateEventForCallInput = (value: unknown): EventForCallPayload => {
+  const payload = ensureObject(value, "body");
+
+  return {
+    requestId: parseRequestId(payload.requestId),
+    ...parseNewEventFields(payload),
   };
 };
 
@@ -215,6 +234,7 @@ export const parseUpdateEventBookingInput = (value: unknown): EventBookingUpdate
   const payload = ensureObject(value, "body");
 
   return {
+    mode: parseEventBookingMode(payload.mode),
     ...parseCommonFields(payload),
     eventStatusId: payload.eventStatusId === undefined ? undefined : parseEventStatusId(payload.eventStatusId),
     serviceProviderIds: parseRequiredServiceProviderIds(payload.serviceProviderIds),
@@ -223,4 +243,49 @@ export const parseUpdateEventBookingInput = (value: unknown): EventBookingUpdate
 
 export const parseChangeEventBookingStatusInput = (value: unknown): string => {
   return parseEventStatusId(ensureObject(value, "body").eventStatusId);
+};
+
+const maxSearchNameLength = 60;
+
+const parseDay = (value: unknown, fieldName: string): string =>
+  parseRequiredDateOnly(value, fieldName).toISOString().slice(0, 10);
+
+const parseSearchName = (value: unknown, fieldName: string): string => {
+  if (typeof value !== "string") {
+    throw new HttpError(400, `${fieldName} must be a string.`);
+  }
+
+  const name = value.trim();
+
+  if (name.length > maxSearchNameLength) {
+    throw new HttpError(400, `The name must be ${maxSearchNameLength} characters or fewer.`);
+  }
+
+  if (!hasLetterOrDigit(name)) {
+    throw new HttpError(400, "The name needs at least one letter or digit.");
+  }
+
+  return name;
+};
+
+const parsePage = (value: unknown, fieldName: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HttpError(400, `${fieldName} must be a whole number from 1.`);
+  }
+
+  return value;
+};
+
+export const parseSearchEventsInput = (value: unknown): EventSearchInput => {
+  const body = ensureObject(value, "body");
+
+  if (body.day !== undefined && body.name !== undefined) {
+    throw new HttpError(400, "Search by day or by name, not by both.");
+  }
+
+  return {
+    day: parseIfSent(body, "day", parseDay),
+    name: parseIfSent(body, "name", parseSearchName),
+    page: parseIfSent(body, "page", parsePage) ?? 1,
+  };
 };

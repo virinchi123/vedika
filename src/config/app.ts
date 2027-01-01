@@ -14,4 +14,8 @@ export const appConfig = {
   phoneWhitelistRateLimitMaxRequests: 10,
   callRecordEventarcAudience: runtimeConfig.callRecordEvents.audience,
   callRecordEventarcServiceAccountEmail: runtimeConfig.callRecordEvents.serviceAccountEmail,
+  /** Null when fetching from Plivo isn't set up. */
+  plivo: runtimeConfig.plivo,
+  recordingFetchAudience: runtimeConfig.recordingFetch.audience,
+  recordingFetchServiceAccountEmail: runtimeConfig.recordingFetch.serviceAccountEmail,
 } as const;

@@ -1,7 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
-import { ensureObject, parseId } from "../lib/crud-validation.js";
+import { ensureBoolean, ensureObject, parseId } from "../lib/crud-validation.js";
 import { parsePackageFileSize, parseSizeInBytes } from "../service-package/package-files.js";
-import { packLabels } from "./stored-file.labels.js";
+import { draftState, packLabels } from "./stored-file.labels.js";
 import { isEventBookingId, parseDeletablePath, parseReadablePath, parseUploadPath } from "./stored-file.paths.js";
 import type { VoiceNoteBinding } from "./voice-note-binding.js";
 
@@ -16,6 +16,8 @@ export type StoredFileUploadInput = {
   sizeInBytes: number;
   labels: Record<string, string>;
 };
+
+export type StoredFileDeletionInput = { gcsPath: string; onlyIfUnsaved: boolean };
 
 export type VoiceNoteBindingInput = VoiceNoteBinding & { gcsPath: string };
 
@@ -32,6 +34,7 @@ const uploadLabelNames = [
   "operationId",
   "ownerUserId",
   "source",
+  "state",
 ];
 
 export const parseStoredFileListInput = (value: unknown): StoredFileListInput => {
@@ -50,7 +53,14 @@ export const parseStoredFileListInput = (value: unknown): StoredFileListInput =>
 
 export const parseReadInput = (value: unknown): string => parseReadablePath(ensureObject(value, "body").gcsPath);
 
-export const parseDeleteInput = (value: unknown): string => parseDeletablePath(ensureObject(value, "body").gcsPath);
+export const parseDeleteInput = (value: unknown): StoredFileDeletionInput => {
+  const { gcsPath, onlyIfUnsaved } = ensureObject(value, "body");
+
+  return {
+    gcsPath: parseDeletablePath(gcsPath),
+    onlyIfUnsaved: onlyIfUnsaved === undefined ? false : ensureBoolean(onlyIfUnsaved, "onlyIfUnsaved"),
+  };
+};
 
 const parseFileSize = (value: unknown): number => {
   const sizeInBytes = parseSizeInBytes(value);
@@ -92,6 +102,10 @@ const parseUploadLabels = (value: unknown, eventBookingId: string | null): Recor
 
   if ((labels.eventBookingId ?? null) !== eventBookingId) {
     throw new HttpError(400, "eventBookingId must be the event in gcsPath.");
+  }
+
+  if (labels.state !== undefined && labels.state !== draftState) {
+    throw new HttpError(400, `state must be ${draftState}.`);
   }
 
   if (packLabels(labels).length > maxPackedLabelBytes) {

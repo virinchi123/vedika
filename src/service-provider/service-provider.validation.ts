@@ -1,6 +1,6 @@
 import { normalizeEmailAddress, parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
-import { createCrudValidators, ensureRequiredString } from "../lib/crud-validation.js";
+import { createCrudValidators, ensureRequiredString, parseIds, parseIfSent } from "../lib/crud-validation.js";
 import { parseCreatedAtCursor } from "../lib/listing.js";
 import type {
   ListServiceProvidersInput,
@@ -31,6 +31,7 @@ const parseServiceProviderPayload = (payload: Record<string, unknown>) => {
     }),
     email: parseOptionalEmail(payload.email),
     commissionRate: parseRequiredCommissionRate(payload.commissionRate),
+    serviceCategoryIds: parseIfSent(payload, "serviceCategoryIds", parseIds),
   };
 };
 

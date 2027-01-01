@@ -8,6 +8,7 @@ import {appConfig} from "./config/app.js";
 import {customerInteractionRouter} from "./customer-interaction/customer-interaction.router.js";
 import {eventBaseTypeRouter} from "./event-base-type/event-base-type.router.js";
 import {eventBookingRouter} from "./event-booking/event-booking.router.js";
+import {eventMatchWindowRouter} from "./event-match-window/event-match-window.router.js";
 import {eventStatusRouter} from "./event-status/event-status.router.js";
 import {eventTypeRouter} from "./event-type/event-type.router.js";
 import {fileRouter} from "./file/file.router.js";
@@ -143,6 +144,7 @@ app.use("/calendar-events", calendarEventRouter);
 app.use("/call-records", callRecordRouter);
 app.use("/customer-interactions", customerInteractionRouter);
 app.use("/event-base-types", eventBaseTypeRouter);
+app.use("/event-match-window", eventMatchWindowRouter);
 app.use("/event-statuses", eventStatusRouter);
 app.use("/event-types", eventTypeRouter);
 app.use("/files", fileRouter);
@@ -161,6 +163,7 @@ app.use((error: unknown, request: express.Request, response: express.Response, _
     if (isHttpError(error)) {
         response.status(error.statusCode).json({
             error: error.message,
+            code: error.code, // JSON leaves it out when there is none.
         });
         return;
     }

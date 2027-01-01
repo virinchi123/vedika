@@ -1638,7 +1638,7 @@ The recordings, documents and voice notes themselves, which are reached by their
 
 A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. It has at most 1,024 bytes, no control characters, and no part that is empty, `.` or `..`. A path always travels in the request body, so reading or deleting one file is a `POST` too.
 
-`contentType` is `null` when the storage doesn't know it. `labels` holds the texts that were stored with the file, such as `originalName`.
+`contentType` is `null` when the storage doesn't know it. `labels` holds the texts that were stored with the file, such as `originalName`. In `GET /stored-files`, `originalName` is the name in the file's record if it has one, which [PATCH /event-bookings/{id}](#patch-event-bookingsid) can change. `POST /stored-files/details` always gives the name of the upload.
 
 ### GET /stored-files
 
@@ -2712,6 +2712,12 @@ Saves all changes of an event at once: either all of them or none. What is left 
         "originalName": "Menu.pdf"
       }
     ],
+    "rename": [
+      {
+        "gcsPath": "documents/uuid/images/stage.jpg",
+        "originalName": "Stage from the front.jpg"
+      }
+    ],
     "removePaths": ["documents/uuid/pdfs/old-menu.pdf"]
   }
 }
@@ -2722,7 +2728,8 @@ Saves all changes of an event at once: either all of them or none. What is left 
 - `nextFollowupDate` is the day of the next followup, as `YYYY-MM-DD`. Without it, an event whose status has the type `PURSUIT` or `CONFIRMED` gets the followup that `GET` suggests, unless one is open.
 - `serviceProviderIds` replaces all linked providers, with the rules of `PUT /event-bookings/{id}`.
 - `serviceConfiguration` replaces the service mode, which can be `null`, and all categories. A package can only be chosen in the mode `PACKAGE_DRIVEN`. Disabled categories and packages can only be kept.
-- `documents` adds files that were uploaded with `POST /stored-files/uploads`, and removes others. Every path must be under `documents/{id}/`, at most `100` in each list. A removed document isn't listed any more, and its file is deleted, unless it was uploaded or registered again in the meantime. Documents to add must be PDF, JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+- `documents` adds files that were uploaded with `POST /stored-files/uploads`, renames documents of the event, and removes others. Every path must be under `documents/{id}/`, at most `100` in each list. A removed document isn't listed any more, and its file is deleted, unless it was uploaded or registered again in the meantime. Documents to add must be PDF, JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+- `documents.rename` gives documents a new `originalName`, which [GET /stored-files](#get-stored-files) then lists. The rules for the name are those of `documents.add`, and it must have the same file extension as the present name, in capitals or not. Without an `originalName`, the present name is the last part of `gcsPath`. A path can be renamed only once in a request, and not removed in the same one. A document that the event doesn't have any more is skipped, as it is in `removePaths`.
 - Success `200`: the event booking, in the same shape as the `GET /event-bookings/{id}` response
 - Common errors:
   - `400` invalid values, dates or payload shape
@@ -2730,6 +2737,8 @@ Saves all changes of an event at once: either all of them or none. What is left 
   - `400` with `Each service category can be changed only once.` or `Packages can only be chosen in Package Driven mode.`
   - `400` with the code `PACKAGE_NOT_IN_CATEGORY` and `This service package isn't in this service category.`
   - `400` with the code `DOCUMENT_NOT_UPLOADED` and a message such as `Menu.pdf hasn't been uploaded. Add it again.`, when a document to add isn't stored
+  - `400` with `Each document can be changed only once.`, when a path is in `rename` twice, or also in `removePaths`
+  - `400` with a message such as `The new name of Menu.pdf must keep its file extension.`
   - `400` with `This file isn't a document of this event.` or `Vendor invoices and voice notes can't be changed here.`
   - `400` with the code `PAYMENT_PROOF` and `This file is the proof of a payment, so it can't be changed here.`
   - `401` missing or invalid bearer token

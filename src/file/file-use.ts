@@ -10,12 +10,13 @@ export const fileUseSelect = {
 const lockedFileSelect = {
   ...fileUseSelect,
   gcsPath: true,
+  originalName: true,
   removedAt: true,
   payments: { where: { removedAt: null }, select: { id: true }, take: 1 },
 } satisfies FileSelect;
 
 type FileUse = FileGetPayload<{ select: typeof fileUseSelect }>;
-type LockedFile = FileGetPayload<{ select: typeof lockedFileSelect }>;
+export type LockedFile = FileGetPayload<{ select: typeof lockedFileSelect }>;
 
 /** A file can also belong to another event, a service package, a call recording or a voice note. */
 export const isDocumentOfEvent = (file: FileUse, eventBookingId: string): boolean =>

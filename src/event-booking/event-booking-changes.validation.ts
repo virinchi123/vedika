@@ -1,5 +1,4 @@
 import { HttpError } from "../auth/http-error.js";
-import type { EventDocumentChanges } from "../file/event-documents.js";
 import { EventServiceMode } from "../generated/prisma/enums.js";
 import {
   assertNoControlCharacters,
@@ -67,19 +66,38 @@ const parseServiceConfiguration = (value: unknown): ServiceConfigurationInput =>
   return { mode, categories };
 };
 
-const parseDocuments = (value: unknown, eventBookingId: string): EventDocumentChanges => {
-  const { add, removePaths } = ensureObject(value, "documents");
+const parseDocumentName = (value: unknown): string => {
+  const originalName = ensureRequiredString(value, "originalName");
+  assertNoControlCharacters(originalName, "originalName");
 
-  return {
-    add: parseChanges(add, "add", (item, itemName) => {
-      const document = ensureObject(item, itemName);
-      const originalName = ensureRequiredString(document.originalName, "originalName");
-      assertNoControlCharacters(originalName, "originalName");
+  return originalName;
+};
 
-      return { ...parseNewEventDocumentPath(document.gcsPath, eventBookingId), originalName };
-    }),
-    removePaths: parseChanges(removePaths, "removePaths", (path) => parseEventDocumentPath(path, eventBookingId)),
-  };
+const parseDocuments = (value: unknown, eventBookingId: string): EventBookingChanges["documents"] => {
+  const documents = ensureObject(value, "documents");
+  const add = parseChanges(documents.add, "add", (item, itemName) => {
+    const { gcsPath, originalName } = ensureObject(item, itemName);
+
+    return {
+      originalName: parseDocumentName(originalName),
+      ...parseNewEventDocumentPath(gcsPath, eventBookingId),
+    };
+  });
+  const rename = parseChanges(documents.rename, "rename", (item, itemName) => {
+    const { gcsPath, originalName } = ensureObject(item, itemName);
+
+    return {
+      originalName: parseDocumentName(originalName),
+      gcsPath: parseEventDocumentPath(gcsPath, eventBookingId),
+    };
+  });
+  const removePaths = parseChanges(documents.removePaths, "removePaths", (path) =>
+    parseEventDocumentPath(path, eventBookingId),
+  );
+  // Only for the names: a path can be removed twice.
+  assertNoRepeats([...rename.map(({ gcsPath }) => gcsPath), ...new Set(removePaths)], "document");
+
+  return { add, rename, removePaths };
 };
 
 export const parseEventBookingChangesInput = (value: unknown, eventBookingId: string): EventBookingChanges => {

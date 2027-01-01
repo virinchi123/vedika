@@ -2622,8 +2622,8 @@ paths:
         '400':
           description: |
             Invalid request, a document to add that isn't stored (with the code `DOCUMENT_NOT_UPLOADED`), the proof of
-            a payment among the documents (with the code `PAYMENT_PROOF`), or a package of another service category
-            (with the code `PACKAGE_NOT_IN_CATEGORY`)
+            a payment among the documents (with the code `PAYMENT_PROOF`), a new name with another file extension, or a
+            package of another service category (with the code `PACKAGE_NOT_IN_CATEGORY`)
           content:
             application/json:
               schema:
@@ -2637,6 +2637,9 @@ paths:
                   value:
                     error: This file is the proof of a payment, so it can't be changed here.
                     code: PAYMENT_PROOF
+                extensionChanged:
+                  value:
+                    error: The new name of Menu.pdf must keep its file extension.
                 packageNotInCategory:
                   value:
                     error: This service package isn't in this service category.
@@ -4852,7 +4855,10 @@ components:
           format: date-time
         labels:
           type: object
-          description: Texts that were stored with the file, such as `originalName`.
+          description: |
+            Texts that were stored with the file, such as `originalName`. In `GET /stored-files`, `originalName` is the
+            name in the file's record if it has one, which `PATCH /event-bookings/{id}` can change.
+            `POST /stored-files/details` always gives the name of the upload.
           additionalProperties:
             type: string
 
@@ -5507,6 +5513,22 @@ components:
               description: |
                 Files that are already uploaded with `POST /stored-files/uploads`. They must be PDF,
                 JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+              items:
+                type: object
+                required: [gcsPath, originalName]
+                properties:
+                  gcsPath:
+                    type: string
+                  originalName:
+                    type: string
+                    minLength: 1
+            rename:
+              type: array
+              maxItems: 100
+              description: |
+                New names for documents of the event, which `GET /stored-files` then lists. The file extension must stay
+                the same, in capitals or not. A path can be renamed only once, and not be in `removePaths` too. A
+                document that the event doesn't have any more is skipped.
               items:
                 type: object
                 required: [gcsPath, originalName]

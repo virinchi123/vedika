@@ -7,6 +7,7 @@ import {
   parseId,
   parseOptionalId,
 } from "../lib/crud-validation.js";
+import { parseDateOnly } from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import { decimalPattern } from "../lib/money.js";
 import { assertAmountFits, type PaidTotalKind } from "./paid-totals.js";
@@ -17,7 +18,6 @@ import type {
   PaymentUpdatePayload,
 } from "./payment.service.js";
 
-const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
 const requestIdPattern = /^[A-Za-z0-9-]{8,100}$/;
 
 const parsePaymentMode = (value: unknown): PaymentMode => {
@@ -62,30 +62,6 @@ const parseRequestId = (value: unknown): string => {
   }
 
   return value;
-};
-
-const parseDateOnly = (value: unknown, fieldName: string): Date => {
-  const stringValue = ensureRequiredString(value, fieldName);
-
-  if (!dateOnlyPattern.test(stringValue)) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  const [yearString, monthString, dayString] = stringValue.split("-");
-  const year = Number(yearString);
-  const month = Number(monthString);
-  const day = Number(dayString);
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  return date;
 };
 
 const parsePaymentDetails = (payload: Record<string, unknown>) => ({

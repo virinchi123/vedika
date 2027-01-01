@@ -49,10 +49,12 @@ const createEventBookingRecord = async () => {
   });
 };
 
-const createFileRecord = async () => {
+const newPath = (eventBookingId: string) => `documents/${eventBookingId}/pdfs/${crypto.randomUUID()}.pdf`;
+
+const createFileRecord = async (gcsPath: string) => {
   return prisma.file.create({
     data: {
-      gcsPath: `files/${crypto.randomUUID()}.pdf`,
+      gcsPath,
       extension: "pdf",
       originalName: "booking-notes.pdf",
     },
@@ -69,7 +71,7 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
     const eventBooking = await createEventBookingRecord();
 
     const response = await api.post("/files").send({
-      gcsPath: `files/${crypto.randomUUID()}.pdf`,
+      gcsPath: newPath(eventBooking.id),
       extension: "pdf",
       originalName: "booking-notes.pdf",
       eventBookingId: eventBooking.id,
@@ -87,7 +89,7 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
       .post("/files")
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
-        gcsPath: `files/${crypto.randomUUID()}.pdf`,
+        gcsPath: newPath(eventBooking.id),
         extension: "pdf",
         originalName: "booking-notes.pdf",
         eventBookingId: eventBooking.id,
@@ -127,15 +129,16 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
 
   it("returns 404 when creating a file with a missing event booking", async () => {
     const accessToken = await registerAndAuthenticate();
+    const eventBookingId = crypto.randomUUID();
 
     const response = await api
       .post("/files")
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
-        gcsPath: `files/${crypto.randomUUID()}.pdf`,
+        gcsPath: newPath(eventBookingId),
         extension: "pdf",
         originalName: "booking-notes.pdf",
-        eventBookingId: crypto.randomUUID(),
+        eventBookingId,
       });
 
     assert.equal(response.status, 404);
@@ -149,7 +152,7 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
       .post("/files")
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
-        gcsPath: `files/${crypto.randomUUID()}.pdf`,
+        gcsPath: newPath("event-1"),
         extension: "pdf",
         originalName: "booking-notes.pdf",
       });
@@ -183,7 +186,7 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
       .post("/files")
       .set("Authorization", `Bearer ${accessToken}`)
       .send({
-        gcsPath: `files/${crypto.randomUUID()}.pdf`,
+        gcsPath: newPath(eventBooking.id),
         originalName: "booking-notes.pdf",
         eventBookingId: eventBooking.id,
       });
@@ -192,10 +195,31 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
     assert.equal(response.body.error, "extension must be a string.");
   });
 
+  it("returns 400 when a text has control characters", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord();
+    const file = {
+      gcsPath: newPath(eventBooking.id),
+      extension: "pdf",
+      originalName: "booking-notes.pdf",
+      eventBookingId: eventBooking.id,
+    };
+
+    for (const field of ["gcsPath", "extension", "originalName"]) {
+      const response = await api
+        .post("/files")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ ...file, [field]: "a\0b" });
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: `${field} must not contain control characters.` });
+    }
+  });
+
   it("returns 409 when creating a file with a duplicate gcsPath", async () => {
     const accessToken = await registerAndAuthenticate();
     const eventBooking = await createEventBookingRecord();
-    const existingFile = await createFileRecord();
+    const existingFile = await createFileRecord(newPath(eventBooking.id));
 
     const response = await api
       .post("/files")
@@ -258,6 +282,46 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
     assert.deepEqual([repeated.status, repeated.body], [200, first.body]);
   });
 
+  it("takes only paths of files that the event can have", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id: eventBookingId } = await createEventBookingRecord();
+    const { id: otherEventId } = await createEventBookingRecord();
+    const notOfEvent = "This file isn't a document of this event.";
+
+    for (const [gcsPath, error] of [
+      [`documents/${otherEventId}/pdfs/a.pdf`, notOfEvent],
+      ["documents/service-packages/a.pdf", notOfEvent],
+      [`walk-ins/${eventBookingId}/a.m4a`, notOfEvent],
+      [`documents/${eventBookingId}/voice-notes/a.m4a`, notOfEvent],
+      ["call-recordings/incoming/2026/12/29/call-1__9876543210__9123456780.mp3", "This file can't be changed."],
+      [`documents/${eventBookingId}/../${otherEventId}/a.pdf`, "gcsPath is invalid."],
+      ["files/a.pdf", "gcsPath is invalid."],
+    ] as const) {
+      const response = await registerFile(accessToken, { gcsPath, extension: "pdf", eventBookingId });
+
+      assert.deepEqual([response.status, response.body], [400, { error }], gcsPath);
+    }
+
+    assert.equal(await prisma.file.count(), 0);
+  });
+
+  it("registers documents, payment proofs and vendor invoices of any type", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id: eventBookingId } = await createEventBookingRecord();
+
+    for (const [folder, extension] of [
+      ["pdfs", "pdf"],
+      ["images", "gif"],
+      ["files", "bin"],
+      ["payment-proofs", "jpg"],
+      ["service-invoices", "pdf"],
+    ]) {
+      const gcsPath = `documents/${eventBookingId}/${folder}/key-1.${extension}`;
+
+      assert.equal((await registerFile(accessToken, { gcsPath, extension, eventBookingId })).status, 201, folder);
+    }
+  });
+
   it("returns 409 when the path belongs to something other than a document of this event", async () => {
     const accessToken = await registerAndAuthenticate();
     const { id: eventBookingId } = await createEventBookingRecord();
@@ -302,7 +366,7 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
         },
       },
     } satisfies Record<string, Partial<Prisma.FileCreateInput & Prisma.FileUncheckedCreateInput>>)) {
-      const gcsPath = `files/${crypto.randomUUID()}.pdf`;
+      const gcsPath = newPath(eventBookingId);
       await prisma.file.create({ data: { gcsPath, extension: "pdf", ...data } });
 
       const response = await registerFile(accessToken, { gcsPath, extension: "pdf", eventBookingId });
@@ -317,33 +381,24 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
 
   it("saves one file when the same path is sent twice at the same moment", async () => {
     const accessToken = await registerAndAuthenticate();
-    const [first, second] = [await createEventBookingRecord(), await createEventBookingRecord()];
+    const { id: eventBookingId } = await createEventBookingRecord();
+    const gcsPath = newPath(eventBookingId);
+    const { pending } = await prisma.$transaction(async (transactionClient) => {
+      // Holds back inserts but not reads, so both requests find the path free.
+      await transactionClient.$executeRaw`LOCK TABLE "File" IN SHARE MODE`;
+      const pending = [1, 2].map(() =>
+        // Calling then() is what sends it.
+        registerFile(accessToken, { gcsPath, extension: "pdf", eventBookingId }).then((response) => response),
+      );
+      await waitForBlockedStatement('INSERT INTO "File"', 2);
 
-    for (const [eventBookingIds, statuses] of [
-      [[first.id, first.id], [200, 201]],
-      [[first.id, second.id], [201, 409]],
-    ] as const) {
-      const gcsPath = `files/${crypto.randomUUID()}.pdf`;
-      const { pending } = await prisma.$transaction(async (transactionClient) => {
-        // Holds back inserts but not reads, so both requests find the path free.
-        await transactionClient.$executeRaw`LOCK TABLE "File" IN SHARE MODE`;
-        const pending = eventBookingIds.map((eventBookingId) =>
-          // Calling then() is what sends it.
-          registerFile(accessToken, { gcsPath, extension: "pdf", eventBookingId }).then((response) => response),
-        );
-        await waitForBlockedStatement('INSERT INTO "File"', 2);
+      return { pending };
+    });
+    const answers = await Promise.all(pending);
+    const stored = await prisma.file.findMany({ where: { gcsPath }, select: { id: true } });
 
-        return { pending };
-      });
-      const answers = await Promise.all(pending);
-      const [stored, ...others] = await prisma.file.findMany({ where: { gcsPath }, select: { id: true } });
-
-      assert.deepEqual(answers.map(({ status }) => status).sort(), statuses);
-      assert.deepEqual(others, []);
-
-      for (const { status, body } of answers.filter(({ status }) => status !== 409)) {
-        assert.equal(body.file.id, stored?.id, String(status));
-      }
-    }
+    assert.deepEqual(answers.map(({ status }) => status).sort(), [200, 201]);
+    assert.equal(stored.length, 1);
+    assert.deepEqual(answers.map(({ body }) => body.file.id), [stored[0]!.id, stored[0]!.id]);
   });
 });

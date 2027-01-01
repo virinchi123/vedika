@@ -2,6 +2,18 @@ import { Prisma } from "../generated/prisma/client.js";
 
 type UniqueConstraintMessages = Readonly<Record<string, string>>;
 
+const hasCode = (error: unknown, code: string): error is Prisma.PrismaClientKnownRequestError =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
+
+export const isUniqueConstraintError = (error: unknown): error is Prisma.PrismaClientKnownRequestError =>
+  hasCode(error, "P2002");
+
+/** A record points to one that doesn't exist, or the one to delete is still used. */
+export const isForeignKeyError = (error: unknown): boolean => hasCode(error, "P2003");
+
+/** The record to change or delete, or one to connect, doesn't exist. */
+export const isMissingRecordError = (error: unknown): boolean => hasCode(error, "P2025");
+
 const asRecord = (value: unknown): Record<string, unknown> | null => {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 };
@@ -38,7 +50,7 @@ const toUniqueConstraintKey = (fields: readonly string[]): string | null => {
 };
 
 export const getUniqueConstraintKey = (error: unknown): string | null => {
-  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
+  if (!isUniqueConstraintError(error)) {
     return null;
   }
 

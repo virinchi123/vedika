@@ -134,7 +134,7 @@ describe("creating an event for a call", () => {
     const disabledStatus = await createStatus("PURSUIT", { enabled: false });
     const confirmedStatus = await createStatus("CONFIRMED");
     const noMuhurat = "Choose the muhurat date and time.";
-    const wrongOrder = "The booking must end after it starts.";
+    const wrongOrder = "The booking end must be after the start.";
 
     for (const [answer, status, body] of [
       [await create(crypto.randomUUID()), 404, { error: "Customer interaction not found." }],

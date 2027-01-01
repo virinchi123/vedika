@@ -1,67 +1,46 @@
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
-import type { FileGetPayload, FileSelect } from "../generated/prisma/models/File.js";
 import { notADocumentOfEventError, readExtension } from "../stored-file/stored-file.paths.js";
+import { isDocumentOfEvent, isPaymentProof, lockFiles } from "./file-use.js";
+import { isListedWithoutRecord, renameDocuments, type DocumentRename } from "./rename-documents.js";
 
 export type EventDocumentChanges = {
   add: { gcsPath: string; extension: string; originalName: string }[];
+  rename: DocumentRename[];
   removePaths: string[];
 };
 
-export const fileUseSelect = {
-  eventBookingId: true,
-  servicePackageId: true,
-  _count: { select: { callRecords: true, voiceNotes: true } },
-} satisfies FileSelect;
-
-type FileUse = FileGetPayload<{ select: typeof fileUseSelect }>;
-
-/** A file can also belong to another event, a service package, a call recording or a voice note. */
-export const isDocumentOfEvent = (file: FileUse, eventBookingId: string): boolean =>
-  file.eventBookingId === eventBookingId &&
-  file.servicePackageId === null &&
-  file._count.callRecords === 0 &&
-  file._count.voiceNotes === 0;
-
 /**
- * Attaches documents that are already stored, and marks others as removed. Delete the objects of those only once the
- * transaction has ended. The same changes can be saved again.
+ * Attaches documents that are already stored, renames others, and marks others as removed. Delete the objects of the
+ * removed ones only once the transaction has ended. The same changes can be saved again.
  */
 export const saveEventDocuments = async (
   tx: Prisma.TransactionClient,
   eventBookingId: string,
-  { add, removePaths }: EventDocumentChanges,
+  { add, rename, removePaths }: EventDocumentChanges,
 ): Promise<void> => {
-  const paths = [...add.map(({ gcsPath }) => gcsPath), ...removePaths];
+  const paths = [...[...add, ...rename].map(({ gcsPath }) => gcsPath), ...removePaths];
 
   if (paths.length === 0) {
     return;
   }
 
-  // Every document in the storage is listed unless its row says that it was removed, so those that go need one too.
-  const removed = removePaths.map((gcsPath) => ({ gcsPath, extension: readExtension(gcsPath) }));
+  // Every document in the storage is listed unless its row says that it was removed, so those that go need one too. So do
+  // those that get a name.
+  const listed = [...rename.filter(isListedWithoutRecord).map(({ gcsPath }) => gcsPath), ...removePaths];
+  const recorded = listed.map((gcsPath) => ({ gcsPath, extension: readExtension(gcsPath) }));
   await tx.file.createMany({
-    data: [...add, ...removed].map((file) => ({ ...file, eventBookingId })),
+    data: [...add, ...recorded].map((file) => ({ ...file, eventBookingId })),
     skipDuplicates: true,
   });
 
-  // Waits for payments that are being saved with one of these files as their proof, and lets later ones wait.
-  await tx.$queryRaw`SELECT "id" FROM "File" WHERE "gcsPath" = ANY(${paths}) ORDER BY "id" FOR UPDATE`;
-  const files = await tx.file.findMany({
-    where: { gcsPath: { in: paths } },
-    select: {
-      ...fileUseSelect,
-      gcsPath: true,
-      removedAt: true,
-      payments: { where: { removedAt: null }, select: { id: true }, take: 1 },
-    },
-  });
+  const files = await lockFiles(tx, paths);
 
   if (files.some((file) => !isDocumentOfEvent(file, eventBookingId))) {
     throw notADocumentOfEventError();
   }
 
-  if (files.some(({ payments }) => payments.length > 0)) {
+  if (files.some(isPaymentProof)) {
     throw new HttpError(400, "This file is the proof of a payment, so it can't be changed here.", "PAYMENT_PROOF");
   }
 
@@ -77,6 +56,7 @@ export const saveEventDocuments = async (
     );
   }
 
+  await renameDocuments(tx, files, rename);
   await tx.file.updateMany({
     where: { gcsPath: { in: removePaths }, removedAt: null },
     data: { removedAt: new Date() },

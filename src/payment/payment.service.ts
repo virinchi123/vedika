@@ -14,7 +14,7 @@ import {
   type CursorListResult,
   type CursorPageParams,
 } from "../lib/listing.js";
-import { getUniqueConstraintKey } from "../lib/prisma-errors.js";
+import { getUniqueConstraintKey, isForeignKeyError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { addToPaidTotal, lockServicePaidTotals, type PaidTotalKind } from "./paid-totals.js";
 
@@ -66,10 +66,6 @@ export type ListPaymentsResponse = CursorListResult<PaymentResponse>;
 
 const paymentNotFoundError = () => new HttpError(404, "Payment not found.");
 const fileNotFoundError = () => new HttpError(404, "File not found.");
-
-const isForeignKeyError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003";
-};
 
 const serializeAmount = (value: Prisma.Decimal): string => {
   return value.toFixed(2);

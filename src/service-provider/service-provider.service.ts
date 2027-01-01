@@ -10,6 +10,7 @@ import {
   type CursorPageParams,
 } from "../lib/listing.js";
 import { createCreatedAtCrudService } from "../lib/crud-service.js";
+import { isForeignKeyError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { getCategoryChoice, lockCategoryChoices } from "../service-category/category-choice.js";
 
@@ -129,10 +130,7 @@ export const deleteServiceProvider = async (id: string): Promise<void> => {
   try {
     await serviceProviderCrud.remove(id);
   } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2003"
-    ) {
+    if (isForeignKeyError(error)) {
       throw new HttpError(
         409,
         "Cannot delete service provider while services reference it.",

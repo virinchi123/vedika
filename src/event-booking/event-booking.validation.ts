@@ -6,8 +6,17 @@ import {
   parseId,
   parseIds,
   parseIfSent,
+  parseOptionalText,
+  parseRequiredText,
 } from "../lib/crud-validation.js";
+import {
+  parseDay,
+  parseOptionalDateTime,
+  parseOptionalDayRange,
+  parseRequiredDateTime,
+} from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { bookingStartPaging, type ListBookedServicesInput } from "./booked-services.js";
 import type {
   EventBookingListCursor,
   EventBookingPayload,
@@ -18,106 +27,8 @@ import type { EventForCallPayload } from "./event-for-call.js";
 import type { EventSearchInput } from "./event-search.js";
 import { hasLetterOrDigit } from "./name-match.js";
 
-export const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
-  const stringValue = ensureRequiredString(value, fieldName);
-  const date = new Date(stringValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
-
-export const parseOptionalDateTime = (value: unknown, fieldName: string): Date | null => {
-  if (value === undefined || value === null) {
-    return null;
-  }
-
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (normalizedValue === "") {
-    return null;
-  }
-
-  const date = new Date(normalizedValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
-
-export const parseOptionalString = (value: unknown, fieldName: string): string | null => {
-  if (value === undefined || value === null) {
-    return null;
-  }
-
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a string.`);
-  }
-
-  const normalizedValue = value.trim();
-  return normalizedValue === "" ? null : normalizedValue;
-};
-
-const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
-
-export const parseRequiredDateOnly = (value: unknown, fieldName: string): Date => {
-  const stringValue = ensureRequiredString(value, fieldName);
-
-  if (!dateOnlyPattern.test(stringValue)) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  const [yearString, monthString, dayString] = stringValue.split("-");
-  const year = Number(yearString);
-  const month = Number(monthString);
-  const day = Number(dayString);
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  return date;
-};
-
 const parseEventBookingListCursor = (value: string): EventBookingListCursor => {
   return parseCreatedAtCursor(value);
-};
-
-const startOfUtcDay = (value: Date): Date => {
-  return new Date(Date.UTC(
-    value.getUTCFullYear(),
-    value.getUTCMonth(),
-    value.getUTCDate(),
-    0,
-    0,
-    0,
-    0,
-  ));
-};
-
-const endOfUtcDay = (value: Date): Date => {
-  return new Date(Date.UTC(
-    value.getUTCFullYear(),
-    value.getUTCMonth(),
-    value.getUTCDate(),
-    23,
-    59,
-    59,
-    999,
-  ));
 };
 
 export const parseEventBookingMode = (value: unknown): EventBookingMode => {
@@ -151,11 +62,11 @@ const parseCommonFields = (
     bookingStart: parseRequiredDateTime(payload.bookingStart, "bookingStart"),
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
     muhurat: parseOptionalDateTime(payload.muhurat, "muhurat"),
-    customerName: ensureRequiredString(payload.customerName, "customerName"),
-    phoneNumber1: ensureRequiredString(payload.phoneNumber1, "phoneNumber1"),
-    phoneNumber2: parseOptionalString(payload.phoneNumber2, "phoneNumber2"),
-    phoneNumber3: parseOptionalString(payload.phoneNumber3, "phoneNumber3"),
-    referredBy: parseOptionalString(payload.referredBy, "referredBy"),
+    customerName: parseRequiredText(payload.customerName, "customerName"),
+    phoneNumber1: parseRequiredText(payload.phoneNumber1, "phoneNumber1"),
+    phoneNumber2: parseOptionalText(payload.phoneNumber2, "phoneNumber2"),
+    phoneNumber3: parseOptionalText(payload.phoneNumber3, "phoneNumber3"),
+    referredBy: parseOptionalText(payload.referredBy, "referredBy"),
   };
 };
 
@@ -169,29 +80,16 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
     parseCursor: parseEventBookingListCursor,
   });
 
-  const fromDateValue = query.fromDate === undefined
-    ? null
-    : parseRequiredDateOnly(query.fromDate, "fromDate");
-  const toDateValue = query.toDate === undefined
-    ? null
-    : parseRequiredDateOnly(query.toDate, "toDate");
-
-  if (
-    fromDateValue !== null &&
-    toDateValue !== null &&
-    fromDateValue.getTime() > toDateValue.getTime()
-  ) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
-  }
-
   return {
     ...pageParams,
-    name: parseOptionalString(query.name, "name"),
-    fromDate: fromDateValue === null ? null : startOfUtcDay(fromDateValue),
-    toDate: toDateValue === null ? null : endOfUtcDay(toDateValue),
-    phoneNumber: parseOptionalString(query.phoneNumber, "phoneNumber"),
+    name: parseOptionalText(query.name, "name"),
+    ...parseOptionalDayRange(query),
+    phoneNumber: parseOptionalText(query.phoneNumber, "phoneNumber"),
   };
 };
+
+export const parseListBookedServicesInput = (value: unknown): ListBookedServicesInput =>
+  parseCursorPageParams(value, { parseCursor: bookingStartPaging.parseCursor });
 
 const parseNewEventFields = (payload: Record<string, unknown>): Omit<EventBookingPayload, "mode"> => {
   return {
@@ -246,9 +144,6 @@ export const parseChangeEventBookingStatusInput = (value: unknown): string => {
 };
 
 const maxSearchNameLength = 60;
-
-const parseDay = (value: unknown, fieldName: string): string =>
-  parseRequiredDateOnly(value, fieldName).toISOString().slice(0, 10);
 
 const parseSearchName = (value: unknown, fieldName: string): string => {
   if (typeof value !== "string") {

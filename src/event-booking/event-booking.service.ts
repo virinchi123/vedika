@@ -22,9 +22,16 @@ import {
 import { prisma } from "../lib/prisma.js";
 import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } from "./event-booking-lock.js";
 import { updateLockedEventBooking } from "./event-booking-update.js";
-import { assertServiceProvidersExist, saveWithServiceProviders, syncServices } from "./event-service-providers.js";
+import { isBetween } from "./event-days.js";
+import {
+  assertEventHasNoPayments,
+  assertServiceProvidersExist,
+  saveWithServiceProviders,
+  syncServices,
+} from "./event-service-providers.js";
+import { eventServicesSelect, serializeEventServices, type EventServicesResponse } from "./event-services.js";
 import { assertStatusForNewEvent } from "./event-status-rules.js";
-import { assertTimesAllowed } from "./event-time-rules.js";
+import { assertEndsAfterStart, assertTimesAllowed } from "./event-time-rules.js";
 import { assertTypeForNewEvent } from "./event-type-rules.js";
 import {
   serializeServiceConfiguration,
@@ -57,28 +64,7 @@ const eventBookingDetailSelect = {
   ...eventBookingSelect,
   ...serviceConfigurationSelect,
   ...nextFollowupSelect,
-  serviceProviders: {
-    select: {
-      id: true,
-    },
-    orderBy: {
-      id: "asc",
-    },
-  },
-  services: {
-    select: {
-      id: true,
-      serviceProviderId: true,
-      contractedAmount: true,
-      customerPaidAmount: true,
-      grossCommission: true,
-      deduction: true,
-      commissionPaidAmount: true,
-    },
-    orderBy: {
-      serviceProviderId: "asc",
-    },
-  },
+  ...eventServicesSelect,
 } satisfies EventBookingSelect;
 
 type EventBookingDetailRecord = EventBookingGetPayload<{
@@ -108,33 +94,21 @@ export type EventBookingUpdatePayload = Omit<EventBookingPayload, "eventStatusId
 export type EventBookingResponse = EventBookingRecord;
 export type EventBookingDetailResponse = Omit<
   EventBookingDetailRecord,
-  "serviceProviders" | "services" | "followups" | keyof typeof serviceConfigurationSelect
-> & {
-  serviceProviderIds: string[];
-  serviceConfiguration: ServiceConfigurationResponse;
-  nextFollowup: NextFollowup;
-  services: Array<{
-    id: string;
-    serviceProviderId: string;
-    contractedAmount: string | null;
-    customerPaidAmount: string | null;
-    grossCommission: string | null;
-    deduction: string | null;
-    commissionPaidAmount: string | null;
-  }>;
-};
+  keyof typeof eventServicesSelect | "followups" | keyof typeof serviceConfigurationSelect
+> &
+  EventServicesResponse & {
+    serviceConfiguration: ServiceConfigurationResponse;
+    nextFollowup: NextFollowup;
+  };
 export type EventBookingListCursor = CreatedAtCursor;
 export type ListEventBookingsInput = CursorPageParams<EventBookingListCursor> & {
   name: string | null;
-  fromDate: Date | null;
-  toDate: Date | null;
+  /** The list has the events that have a part in this time. */
+  from: Date | null;
+  before: Date | null;
   phoneNumber: string | null;
 };
 export type ListEventBookingsResponse = CursorListResult<EventBookingResponse>;
-
-const serializeDecimal = (value: Prisma.Decimal | null): string | null => {
-  return value === null ? null : value.toFixed(2);
-};
 
 const serializeEventBookingDetail = (
   eventBooking: EventBookingDetailRecord,
@@ -143,18 +117,9 @@ const serializeEventBookingDetail = (
 
   return {
     ...eventBookingData,
-    serviceProviderIds: serviceProviders.map((serviceProvider) => serviceProvider.id),
+    ...serializeEventServices({ serviceProviders, services }),
     serviceConfiguration: serializeServiceConfiguration({ serviceMode, serviceCategories }),
     nextFollowup: getNextFollowup({ createdAt: eventBooking.createdAt, followups }),
-    services: services.map((service) => ({
-      id: service.id,
-      serviceProviderId: service.serviceProviderId,
-      contractedAmount: serializeDecimal(service.contractedAmount),
-      customerPaidAmount: serializeDecimal(service.customerPaidAmount),
-      grossCommission: serializeDecimal(service.grossCommission),
-      deduction: serializeDecimal(service.deduction),
-      commissionPaidAmount: serializeDecimal(service.commissionPaidAmount),
-    })),
   };
 };
 
@@ -162,11 +127,11 @@ export const listEventBookings = async ({
   limit,
   cursor,
   name,
-  fromDate,
-  toDate,
+  from,
+  before,
   phoneNumber,
 }: ListEventBookingsInput): Promise<ListEventBookingsResponse> => {
-  const whereConditions: Prisma.EventBookingWhereInput[] = [];
+  const whereConditions: Prisma.EventBookingWhereInput[] = [isBetween({ from, before })];
   const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
@@ -198,31 +163,8 @@ export const listEventBookings = async ({
     });
   }
 
-  if (fromDate !== null) {
-    whereConditions.push({
-      bookingEnd: {
-        gte: fromDate,
-      },
-    });
-  }
-
-  if (toDate !== null) {
-    whereConditions.push({
-      bookingStart: {
-        lte: toDate,
-      },
-    });
-  }
-
   const eventBookings = await prisma.eventBooking.findMany({
-    where:
-      whereConditions.length === 0
-        ? undefined
-        : whereConditions.length === 1
-          ? whereConditions[0]
-          : {
-              AND: whereConditions,
-            },
+    where: { AND: whereConditions },
     orderBy: buildCreatedAtDescCursorOrderBy(),
     take: limit + 1,
     select: eventBookingSelect,
@@ -258,6 +200,7 @@ export const createEventBookingWithin = async (
   tx: Prisma.TransactionClient,
   { serviceProviderIds, ...details }: EventBookingPayload & { requestId?: string; requestCallId?: string },
 ): Promise<EventBookingResponse> => {
+  assertEndsAfterStart(details);
   await assertStatusForNewEvent(tx, details.eventStatusId);
   await assertTypeForNewEvent(tx, details.eventTypeId);
   await assertServiceProvidersExist(tx, serviceProviderIds);
@@ -302,6 +245,7 @@ export const updateEventBooking = (
 export const deleteEventBooking = (id: string): Promise<void> =>
   prisma.$transaction(async (tx) => {
     await lockEventBooking(tx, id);
+    await assertEventHasNoPayments(tx, id);
     await tx.followup.deleteMany({ where: { eventBookingId: id } });
     await tx.eventBooking.delete({ where: { id } });
   });

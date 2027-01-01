@@ -117,6 +117,24 @@ describe("calendar event routes", { skip: !calendarEventDependenciesExist }, () 
     assert.equal(response.body.error, "Invalid or missing access token.");
   });
 
+  it("lists an event at 1:30 AM in India on that day, not on the day before", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references, { muhurat: new Date("2026-04-11T01:30:00+05:30") });
+
+    const listDay = async (day: string) => {
+      const response = await api
+        .get("/calendar-events")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .query({ fromDate: day, toDate: day });
+      assert.equal(response.status, 200);
+      return response.body.events.map(({ objectId }: { objectId: string }) => objectId);
+    };
+
+    assert.deepEqual(await listDay("2026-04-10"), []);
+    assert.deepEqual(await listDay("2026-04-11"), [id]);
+  });
+
   it("requires fromDate", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -245,22 +263,22 @@ describe("calendar event routes", { skip: !calendarEventDependenciesExist }, () 
     assert.deepEqual(response.body.events, []);
   });
 
-  it("treats both range boundaries as inclusive across the full UTC day", async () => {
+  it("treats both range boundaries as inclusive across the full day in India", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
     const lowerBoundaryFollowup = await createFollowupRecord({
       references,
-      dueDate: new Date("2026-04-10T00:00:00.000Z"),
+      dueDate: new Date("2026-04-10T00:00:00.000+05:30"),
     });
     const upperBoundaryEventBooking = await createEventBookingRecord(references, {
-      muhurat: new Date("2026-04-12T23:59:59.999Z"),
+      muhurat: new Date("2026-04-12T23:59:59.999+05:30"),
     });
     await createFollowupRecord({
       references,
-      dueDate: new Date("2026-04-09T23:59:59.999Z"),
+      dueDate: new Date("2026-04-09T23:59:59.999+05:30"),
     });
     await createEventBookingRecord(references, {
-      muhurat: new Date("2026-04-13T00:00:00.000Z"),
+      muhurat: new Date("2026-04-13T00:00:00.000+05:30"),
     });
 
     const response = await api

@@ -423,15 +423,15 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       createdAt: new Date("2026-04-01T00:00:00.000Z"),
       customerName: "Overlap Start",
       phoneNumber1: "7000000002",
-      bookingStart: new Date("2026-04-09T23:00:00.000Z"),
-      bookingEnd: new Date("2026-04-10T02:00:00.000Z"),
+      bookingStart: new Date("2026-04-09T23:00:00.000+05:30"),
+      bookingEnd: new Date("2026-04-10T02:00:00.000+05:30"),
     });
     const overlapsEndBoundary = await createEventBookingRecord(references, {
       createdAt: new Date("2026-04-03T00:00:00.000Z"),
       customerName: "Overlap End",
       phoneNumber1: "7000000003",
-      bookingStart: new Date("2026-04-12T22:00:00.000Z"),
-      bookingEnd: new Date("2026-04-13T02:00:00.000Z"),
+      bookingStart: new Date("2026-04-12T22:00:00.000+05:30"),
+      bookingEnd: new Date("2026-04-13T02:00:00.000+05:30"),
     });
     await createEventBookingRecord(references, {
       createdAt: new Date("2026-04-04T00:00:00.000Z"),
@@ -469,7 +469,7 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       customerName: "Ends Before From Date",
       phoneNumber1: "7100000002",
       bookingStart: new Date("2026-04-08T10:00:00.000Z"),
-      bookingEnd: new Date("2026-04-09T23:59:59.000Z"),
+      bookingEnd: new Date("2026-04-09T23:59:59.000+05:30"),
     });
 
     const response = await api
@@ -490,13 +490,13 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     const matchingBooking = await createEventBookingRecord(references, {
       customerName: "Starts Before To Date Ends After",
       phoneNumber1: "7200000001",
-      bookingStart: new Date("2026-04-12T23:59:59.000Z"),
+      bookingStart: new Date("2026-04-12T23:59:59.000+05:30"),
       bookingEnd: new Date("2026-04-13T03:00:00.000Z"),
     });
     await createEventBookingRecord(references, {
       customerName: "Starts After To Date",
       phoneNumber1: "7200000002",
-      bookingStart: new Date("2026-04-13T00:00:00.000Z"),
+      bookingStart: new Date("2026-04-13T00:00:00.000+05:30"),
       bookingEnd: new Date("2026-04-13T02:00:00.000Z"),
     });
 
@@ -510,6 +510,36 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       response.body.eventBookings.map((eventBooking: { id: string }) => eventBooking.id),
       [matchingBooking.id],
     );
+  });
+
+  it("lists an event on its days in India", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const createEvent = (customerName: string, start: string, end: string) =>
+      createEventBookingRecord(references, {
+        customerName,
+        bookingStart: new Date(`${start}:00+05:30`),
+        bookingEnd: new Date(`${end}:00+05:30`),
+      });
+    await createEvent("Early morning", "2026-04-20T01:30", "2026-04-20T04:00");
+    await createEvent("Until midnight", "2026-04-19T18:00", "2026-04-20T00:00");
+    await createEvent("Overnight", "2026-04-20T22:00", "2026-04-21T02:00");
+    // From before the end had to be after the start.
+    await createEvent("Ends first", "2026-04-21T10:00", "2026-04-18T10:00");
+
+    const listDays = async (fromDate: string, toDate: string) => {
+      const response = await api
+        .get("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .query({ fromDate, toDate });
+      assert.equal(response.status, 200);
+      return response.body.eventBookings.map(({ customerName }: { customerName: string }) => customerName).sort();
+    };
+
+    assert.deepEqual(await listDays("2026-04-19", "2026-04-19"), ["Until midnight"]);
+    assert.deepEqual(await listDays("2026-04-20", "2026-04-20"), ["Early morning", "Overnight"]);
+    assert.deepEqual(await listDays("2026-04-21", "2026-04-21"), ["Ends first", "Overnight"]);
+    assert.deepEqual(await listDays("2026-04-22", "2026-04-22"), []);
   });
 
   it("validates list date filters", async () => {
@@ -878,6 +908,64 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     );
   });
 
+  it("refuses a new event that doesn't end after it starts", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+
+    for (const bookingEnd of ["2026-03-20T12:00:00.000Z", "2026-04-20T10:00:00.000Z"]) {
+      const response = await api
+        .post("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildEventBookingPayload(references, { bookingStart: "2026-04-20T10:00:00.000Z", bookingEnd }));
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: "The booking end must be after the start." });
+    }
+
+    assert.equal(await prisma.eventBooking.count(), 0);
+  });
+
+  it("refuses control characters in the text of an event, except tabs and line breaks", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    const before = await prisma.eventBooking.findMany();
+    const save = (method: "post" | "put", url: string, changes: EventBookingPayloadOverrides) =>
+      api[method](url)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildEventBookingPayload(references, { serviceProviderIds: [], ...changes }));
+
+    for (const field of ["customerName", "phoneNumber1", "phoneNumber2", "phoneNumber3", "referredBy"] as const) {
+      for (const response of [
+        await save("post", "/event-bookings", { [field]: "98\u000076" }),
+        await save("put", `/event-bookings/${id}`, { [field]: "98\u001b76" }),
+      ]) {
+        assert.equal(response.status, 400);
+        assert.deepEqual(response.body, { error: `${field} must not contain control characters.` });
+      }
+    }
+    assert.deepEqual(await prisma.eventBooking.findMany(), before);
+
+    // A name that was pasted from a spreadsheet, which apps send back when something else changes.
+    const response = await save("put", `/event-bookings/${id}`, { customerName: "Priya\tSharma\n& family" });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.eventBooking.customerName, "Priya\tSharma\n& family");
+  });
+
+  it("refuses control characters in the filters of the list", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    for (const filter of ["name", "phoneNumber"]) {
+      const response = await api
+        .get("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .query({ [filter]: "98\u000076" });
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: `${filter} must not contain control characters.` });
+    }
+  });
+
   it("rejects missing required fields on create", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();
@@ -969,10 +1057,8 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
         serviceProviderId: originalProvider.id,
         eventBookingId: existingEventBooking.id,
         contractedAmount: new Prisma.Decimal("5000.00"),
-        customerPaidAmount: new Prisma.Decimal("4900.00"),
         grossCommission: new Prisma.Decimal("500.00"),
         deduction: new Prisma.Decimal("25.00"),
-        commissionPaidAmount: new Prisma.Decimal("475.00"),
       },
     });
 
@@ -1870,7 +1956,14 @@ describe("event types on events", { skip: !eventBookingTableExists }, () => {
 describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
   type PaymentRow = { kind: PaymentKind; removedAt?: Date };
 
-  const createVendor = async (eventBookingId: string, name: string, payments: PaymentRow[] = []) => {
+  type Totals = { customerPaidAmount?: string; commissionPaidAmount?: string };
+
+  const createVendor = async (
+    eventBookingId: string,
+    name: string,
+    payments: PaymentRow[] = [],
+    totals: Totals = {},
+  ) => {
     const vendor = await createServiceProviderRecord(name);
     await prisma.eventBooking.update({
       where: { id: eventBookingId },
@@ -1880,6 +1973,7 @@ describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
       data: {
         serviceProviderId: vendor.id,
         eventBookingId,
+        ...totals,
         payments: {
           create: payments.map((payment) => ({
             mode: "CASH",
@@ -1896,6 +1990,9 @@ describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
 
   const stayMessage = (names: string) =>
     `${names} can't be taken off this event, because payments are recorded for them.`;
+  const deleteEvent = (accessToken: string, id: string) =>
+    api.delete(`/event-bookings/${id}`).set("Authorization", `Bearer ${accessToken}`);
+  const deleteMessage = "An event with payments can't be deleted.";
 
   for (const kind of ["CUSTOMER", "COMMISSION", "UNSORTED"] as const) {
     it(`keeps a vendor that has payments: ${kind}`, async () => {
@@ -1917,6 +2014,74 @@ describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
       assert.deepEqual(await readEvent(id), before);
     });
   }
+
+  // A total can be older than the payments that it would consist of.
+  for (const totals of [{ customerPaidAmount: "7000.00" }, { commissionPaidAmount: "300.00" }]) {
+    it(`keeps a vendor and its event for a total without payments: ${Object.keys(totals)[0]}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const references = await createReferences();
+      const { id } = await createEventBookingRecord(references);
+      await createVendor(id, "Lights", [], totals);
+      const before = await readEvent(id);
+
+      assertRefused(
+        await updateEvent(accessToken, id, buildEventBookingPayload(references)),
+        409,
+        stayMessage("Lights"),
+      );
+      assertRefused(await deleteEvent(accessToken, id), 409, deleteMessage);
+      assert.deepEqual(await readEvent(id), before);
+    });
+  }
+
+  it("lets a vendor and its event go when the totals are 0 and all payments were removed", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const removed = [{ kind: "CUSTOMER", removedAt: new Date("2026-04-13") }] satisfies PaymentRow[];
+    const zero = { customerPaidAmount: "0.00", commissionPaidAmount: "0.00" };
+    const { id } = await createEventBookingRecord(references);
+    await createVendor(id, "Lights", removed, zero);
+    const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
+    assert.equal(response.status, 200, response.text);
+    await createVendor(id, "Music", removed, zero);
+
+    assert.equal((await deleteEvent(accessToken, id)).status, 204);
+    assert.equal(await prisma.eventBooking.count(), 0);
+  });
+
+  it("keeps an event for the payments of one of its vendors, with its follow-ups", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id } = await createEventBookingRecord(await createReferences());
+    await createVendor(id, "Flowers");
+    await createVendor(id, "Lights", [{ kind: "UNSORTED" }]);
+    await prisma.followup.create({
+      data: { type: "BOOKING", dueDate: new Date("2026-04-12"), number: 1, eventBookingId: id },
+    });
+    const before = await readEvent(id);
+
+    assertRefused(await deleteEvent(accessToken, id), 409, deleteMessage);
+    assert.deepEqual(await readEvent(id), before);
+    assert.equal(await prisma.followup.count(), 1);
+  });
+
+  it("keeps an event whose payment is still being saved when it is deleted", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id } = await createEventBookingRecord(await createReferences());
+    const { serviceId } = await createVendor(id, "Lights");
+    let pending: Promise<Awaited<ReturnType<typeof deleteEvent>>> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.payment.create({
+        data: { mode: "CASH", amount: "100.00", date: new Date("2026-04-12"), kind: "CUSTOMER", serviceId },
+      });
+      // Calling then() is what sends it.
+      pending = deleteEvent(accessToken, id).then((response) => response);
+      await waitForBlockedStatement(lockServices);
+    });
+
+    assertRefused(await pending!, 409, deleteMessage);
+    assert.equal(await prisma.payment.count({ where: { serviceId } }), 1);
+  });
 
   it("names every vendor that has to stay", async () => {
     const accessToken = await registerAndAuthenticate();

@@ -1,6 +1,5 @@
 import { HttpError } from "../auth/http-error.js";
-import { parseOptionalString } from "../auth/auth.validation.js";
-import { ensureBoolean, ensureObject, parseId, parseList } from "../lib/crud-validation.js";
+import { ensureBoolean, ensureObject, parseId, parseList, parseOptionalText } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
 import { decimalPattern, largestAmount } from "../lib/money.js";
 import { parseNewPackageFile, type PackageFileChanges } from "./package-files.js";
@@ -24,19 +23,10 @@ const parsePrice = (value: unknown, fieldName: string): string => {
 };
 
 const parseComments = (value: unknown): string | null => {
-  const comments = parseOptionalString(value, { fieldName: "comments" });
+  const comments = parseOptionalText(value, "comments");
 
-  if (comments === null) {
-    return null;
-  }
-
-  if (comments.length > maxCommentsLength) {
+  if (comments !== null && comments.length > maxCommentsLength) {
     throw new HttpError(400, `comments must be ${maxCommentsLength} characters or fewer.`);
-  }
-
-  // Every control character except tabs and line breaks.
-  if (/[^\P{Cc}\t\r\n]/u.test(comments)) {
-    throw new HttpError(400, "comments must not contain control characters.");
   }
 
   return comments;

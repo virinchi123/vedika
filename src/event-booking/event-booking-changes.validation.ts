@@ -1,5 +1,4 @@
 import { HttpError } from "../auth/http-error.js";
-import type { EventDocumentChanges } from "../file/event-documents.js";
 import { EventServiceMode } from "../generated/prisma/enums.js";
 import {
   assertNoControlCharacters,
@@ -12,17 +11,14 @@ import {
   parseIfSent,
   parseList,
   parseOptionalId,
+  parseOptionalText,
+  parseRequiredText,
 } from "../lib/crud-validation.js";
+import { parseDay, parseOptionalDateTime, parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseEventDocumentPath, parseNewEventDocumentPath } from "../stored-file/stored-file.paths.js";
 import type { EventBookingChanges } from "./event-booking-changes.service.js";
 import type { EventDetails } from "./event-booking-update.js";
-import {
-  parseEventBookingMode,
-  parseOptionalDateTime,
-  parseOptionalString,
-  parseRequiredDateOnly,
-  parseRequiredDateTime,
-} from "./event-booking.validation.js";
+import { parseEventBookingMode } from "./event-booking.validation.js";
 import type { ServiceConfigurationInput } from "./service-configuration.js";
 
 const parseDetails = (value: unknown): Partial<EventDetails> => {
@@ -35,16 +31,13 @@ const parseDetails = (value: unknown): Partial<EventDetails> => {
     bookingStart: parseIfSent(details, "bookingStart", parseRequiredDateTime),
     bookingEnd: parseIfSent(details, "bookingEnd", parseRequiredDateTime),
     muhurat: parseIfSent(details, "muhurat", parseOptionalDateTime),
-    customerName: parseIfSent(details, "customerName", ensureRequiredString),
-    phoneNumber1: parseIfSent(details, "phoneNumber1", ensureRequiredString),
-    phoneNumber2: parseIfSent(details, "phoneNumber2", parseOptionalString),
-    phoneNumber3: parseIfSent(details, "phoneNumber3", parseOptionalString),
-    referredBy: parseIfSent(details, "referredBy", parseOptionalString),
+    customerName: parseIfSent(details, "customerName", parseRequiredText),
+    phoneNumber1: parseIfSent(details, "phoneNumber1", parseRequiredText),
+    phoneNumber2: parseIfSent(details, "phoneNumber2", parseOptionalText),
+    phoneNumber3: parseIfSent(details, "phoneNumber3", parseOptionalText),
+    referredBy: parseIfSent(details, "referredBy", parseOptionalText),
   };
 };
-
-const parseDay = (value: unknown, fieldName: string): string =>
-  parseRequiredDateOnly(value, fieldName).toISOString().slice(0, 10);
 
 const parseServiceMode = (value: unknown): EventServiceMode | null => {
   const mode = Object.values(EventServiceMode).find((each) => each === value);
@@ -73,19 +66,38 @@ const parseServiceConfiguration = (value: unknown): ServiceConfigurationInput =>
   return { mode, categories };
 };
 
-const parseDocuments = (value: unknown, eventBookingId: string): EventDocumentChanges => {
-  const { add, removePaths } = ensureObject(value, "documents");
+const parseDocumentName = (value: unknown): string => {
+  const originalName = ensureRequiredString(value, "originalName");
+  assertNoControlCharacters(originalName, "originalName");
 
-  return {
-    add: parseChanges(add, "add", (item, itemName) => {
-      const document = ensureObject(item, itemName);
-      const originalName = ensureRequiredString(document.originalName, "originalName");
-      assertNoControlCharacters(originalName, "originalName");
+  return originalName;
+};
 
-      return { ...parseNewEventDocumentPath(document.gcsPath, eventBookingId), originalName };
-    }),
-    removePaths: parseChanges(removePaths, "removePaths", (path) => parseEventDocumentPath(path, eventBookingId)),
-  };
+const parseDocuments = (value: unknown, eventBookingId: string): EventBookingChanges["documents"] => {
+  const documents = ensureObject(value, "documents");
+  const add = parseChanges(documents.add, "add", (item, itemName) => {
+    const { gcsPath, originalName } = ensureObject(item, itemName);
+
+    return {
+      originalName: parseDocumentName(originalName),
+      ...parseNewEventDocumentPath(gcsPath, eventBookingId),
+    };
+  });
+  const rename = parseChanges(documents.rename, "rename", (item, itemName) => {
+    const { gcsPath, originalName } = ensureObject(item, itemName);
+
+    return {
+      originalName: parseDocumentName(originalName),
+      gcsPath: parseEventDocumentPath(gcsPath, eventBookingId),
+    };
+  });
+  const removePaths = parseChanges(documents.removePaths, "removePaths", (path) =>
+    parseEventDocumentPath(path, eventBookingId),
+  );
+  // Only for the names: a path can be removed twice.
+  assertNoRepeats([...rename.map(({ gcsPath }) => gcsPath), ...new Set(removePaths)], "document");
+
+  return { add, rename, removePaths };
 };
 
 export const parseEventBookingChangesInput = (value: unknown, eventBookingId: string): EventBookingChanges => {

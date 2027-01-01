@@ -893,8 +893,8 @@ describe("a package's file elsewhere", () => {
 
     assertRefused(
       await send("post", "/files", accessToken, { gcsPath: files[0]!.gcsPath, extension: "pdf", eventBookingId }),
-      409,
-      pathTaken,
+      400,
+      "This file isn't a document of this event.",
     );
 
     for (const [method, url] of [

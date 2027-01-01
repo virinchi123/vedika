@@ -46,10 +46,16 @@ export const parseIfSent = <TValue>(
   parse: (value: unknown, fieldName: string) => TValue,
 ): TValue | undefined => (body[fieldName] === undefined ? undefined : parse(body[fieldName], fieldName));
 
+export const assertChangeCount = (count: number): void => {
+  if (count > maxChanges) {
+    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
+  }
+};
+
 // The same as parseList for the changes of one request, which are limited in number.
 export const parseChanges: typeof parseList = (value, fieldName, parseItem) => {
-  if (Array.isArray(value) && value.length > maxChanges) {
-    throw new HttpError(400, `At most ${maxChanges} changes can be saved at once.`);
+  if (Array.isArray(value)) {
+    assertChangeCount(value.length);
   }
 
   return parseList(value, fieldName, parseItem);
@@ -114,6 +120,20 @@ export const assertNoControlCharacters = (value: string, fieldName: string): voi
     throw new HttpError(400, `${fieldName} must not contain control characters.`);
   }
 };
+
+/** Text that people write or paste, so it can have tabs and line breaks. */
+export const parseRequiredText = (value: unknown, fieldName: string): string => {
+  const text = ensureRequiredString(value, fieldName);
+  assertNoControlCharacters(text.replace(/[\t\r\n]/g, ""), fieldName);
+
+  return text;
+};
+
+/** The same, with null when it is left out or blank. */
+export const parseOptionalText = (value: unknown, fieldName: string): string | null =>
+  value === undefined || value === null || (typeof value === "string" && !value.trim())
+    ? null
+    : parseRequiredText(value, fieldName);
 
 export const parseId = (value: unknown, fieldName: string): string => {
   const id = ensureRequiredString(value, fieldName);

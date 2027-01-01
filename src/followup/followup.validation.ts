@@ -1,4 +1,3 @@
-import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { FollowupType } from "../generated/prisma/enums.js";
 import {
@@ -7,33 +6,15 @@ import {
   parseId,
   parseOptionalBooleanQueryParam,
   parseOptionalId,
+  parseOptionalText,
 } from "../lib/crud-validation.js";
+import { parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   FollowupListCursor,
   FollowupPayload,
   ListFollowupsInput,
 } from "./followup.service.js";
-
-const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (!normalizedValue) {
-    throw new HttpError(400, `${fieldName} is required.`);
-  }
-
-  const date = new Date(normalizedValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
 
 const parseFollowupType = (value: unknown, fieldName: string): FollowupType => {
   if (typeof value !== "string") {
@@ -78,9 +59,7 @@ const parseFollowupPayload = (payload: Record<string, unknown>): FollowupPayload
   return {
     dueDate: parseRequiredDateTime(payload.dueDate, "dueDate"),
     type,
-    description: parseOptionalString(payload.description, {
-      fieldName: "description",
-    }),
+    description: parseOptionalText(payload.description, "description"),
     eventBookingId,
     serviceProviderId,
     customerInteractionId,

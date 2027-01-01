@@ -14,11 +14,7 @@ import {
   resetCallRecordStorageForTesting,
   setCallRecordStorageForTesting,
 } from "../src/call-record/call-record.service.js";
-import {
-  callRecordTimeZone,
-  formatCalendarDate,
-  getCalendarDateInTimeZone,
-} from "../src/call-record/call-record-sync.js";
+import { getDayInIndia } from "../src/lib/day-in-india.js";
 import type { StaffRole } from "../src/generated/prisma/client.js";
 import { createCrudRouter } from "../src/lib/crud-router.js";
 import { prisma } from "../src/lib/prisma.js";
@@ -43,10 +39,10 @@ import {
 setupIntegrationTestLifecycle();
 
 const deniedBody = { error: "You are not authorized to perform this action." };
-const today = getCalendarDateInTimeZone(callRecordTimeZone);
+const today = getDayInIndia(new Date());
 
 const recording: CallRecordingObject & { path: string } = {
-  path: `call-recordings/incoming/${formatCalendarDate(today).replaceAll("-", "/")}/new-call__9876543210__9123456780.mp3`,
+  path: `call-recordings/incoming/${today.replaceAll("-", "/")}/new-call__9876543210__9123456780.mp3`,
   timeCreated: new Date(),
   recordedAt: null,
   durationMs: null,
@@ -206,6 +202,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
 
   return {
     "GET /event-bookings": {},
+    "GET /event-bookings/booked-services": {},
     "GET /event-bookings/:id": { id: records.eventBooking.id },
     // Before the others that change this event, or it would be out of date.
     "PATCH /event-bookings/:id": {
@@ -223,7 +220,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "GET /calendar-events": { query: "?fromDate=2026-04-01&toDate=2026-04-30" },
     "GET /call-records": {},
     "GET /call-records/:id": { id: records.callRecord.id },
-    "POST /call-records/sync": { body: { fromDate: formatCalendarDate(today) } },
+    "POST /call-records/sync": { body: { fromDate: today } },
     "POST /call-records/fetches": {},
     "GET /customer-interactions": {},
     "GET /customer-interactions/counts": { query: "?fromDate=2026-04-01&toDate=2026-04-30" },
@@ -275,7 +272,13 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
     "PATCH /event-types": {
       body: { order: [records.eventType.id], update: [{ id: records.eventType.id, enabled: false }] },
     },
-    "POST /files": { body: { gcsPath: "files/new.pdf", extension: "pdf", eventBookingId: records.eventBooking.id } },
+    "POST /files": {
+      body: {
+        gcsPath: `documents/${records.eventBooking.id}/pdfs/new.pdf`,
+        extension: "pdf",
+        eventBookingId: records.eventBooking.id,
+      },
+    },
     "GET /followups": {},
     "GET /followups/:id": { id: records.followup.id },
     "POST /followups": {

@@ -20,16 +20,8 @@ import {
   type CallRecordStorage,
   type CallRecordingObject,
 } from "../src/call-record/call-record-storage.js";
-import {
-  addCalendarDays,
-  callRecordTimeZone,
-  callRecordUtcOffsetMilliseconds,
-  formatCalendarDate,
-  getCalendarDateInTimeZone,
-  getStartOfCalendarDateAtUtcOffset,
-  importFinalizedCallRecording,
-  type CalendarDate,
-} from "../src/call-record/call-record-sync.js";
+import { importFinalizedCallRecording } from "../src/call-record/call-record-import.js";
+import { addDays, getDayInIndia, getStartOfDayInIndia } from "../src/lib/day-in-india.js";
 import { toRecordingObject } from "../src/recording-fetch/recording-object.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 import {
@@ -62,15 +54,12 @@ const createImportedObject = ({
   receiverNumber = "9123456780",
   extension = "mp3",
   timeCreated = new Date(
-    getStartOfCalendarDateAtUtcOffset(
-      date,
-      callRecordUtcOffsetMilliseconds,
-    ).getTime() + 60_000,
+    getStartOfDayInIndia(date).getTime() + 60_000,
   ),
   recordedAt = null,
   durationMs = null,
 }: {
-  date: CalendarDate;
+  date: string;
   callId: string;
   direction?: "incoming" | "outgoing";
   callerNumber?: string;
@@ -80,14 +69,14 @@ const createImportedObject = ({
   recordedAt?: string | null;
   durationMs?: number | null;
 }): CallRecordingObject & { path: string } => ({
-  path: `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
+  path: `call-recordings/${direction}/${date.replaceAll("-", "/")}/${callId}__${callerNumber}__${receiverNumber}.${extension}`,
   timeCreated,
   recordedAt,
   durationMs,
 });
 
-const prefixFor = (date: CalendarDate, direction: "incoming" | "outgoing" = "incoming") =>
-  `call-recordings/${direction}/${formatCalendarDate(date).replaceAll("-", "/")}/`;
+const prefixFor = (date: string, direction: "incoming" | "outgoing" = "incoming") =>
+  `call-recordings/${direction}/${date.replaceAll("-", "/")}/`;
 
 const eventarcAudience =
   "https://example.run.app/call-records/events/storage-finalized";
@@ -177,7 +166,7 @@ const setStorageObjects = (objects: CallRecordingObject[]) => {
   for (const object of objects) {
     const prefix =
       object.path === null
-        ? prefixFor(getCalendarDateInTimeZone(callRecordTimeZone, object.timeCreated ?? new Date()))
+        ? prefixFor(getDayInIndia(object.timeCreated ?? new Date()))
         : object.path.slice(0, object.path.lastIndexOf("/") + 1);
     byPrefix.set(prefix, [...(byPrefix.get(prefix) ?? []), object]);
   }
@@ -218,7 +207,7 @@ afterEach(() => {
 describe("call record routes", () => {
   it("requires authentication for sync", async () => {
     const response = await api.post("/call-records/sync").send({
-      fromDate: formatCalendarDate(getCalendarDateInTimeZone(callRecordTimeZone)),
+      fromDate: getDayInIndia(new Date()),
     });
 
     assert.equal(response.status, 401);
@@ -263,14 +252,14 @@ describe("call record routes", () => {
 
   it("imports a linked phone interaction atomically and normalizes extensions", async () => {
     const accessToken = await registerAndAuthenticate();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const object = createImportedObject({ date: today, callId: "opaque_call_42", extension: "WAV" });
     setStorageObjects([object]);
 
     const response = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(today) });
+      .send({ fromDate: today });
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { scanned: 1, created: 1, alreadyImported: 0, skipped: 0 });
@@ -299,7 +288,7 @@ describe("call record routes", () => {
   });
 
   it("imports a finalized storage object without scanning the bucket", async () => {
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const object = createImportedObject({ date: today, callId: "eventarc-call" });
 
     const outcome = await importFinalizedCallRecord(object);
@@ -361,7 +350,7 @@ describe("call record routes", () => {
   it("authenticates and imports a valid HTTP CloudEvent without logging its phone numbers", async () => {
     const signIdentityToken = await configureEventarcTestIdentity();
     const token = await signIdentityToken();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const object = createImportedObject({
       date: today,
       callId: "eventarc-http-call",
@@ -414,7 +403,7 @@ describe("call record routes", () => {
   it("redacts object-derived identifiers when a finalized recording is skipped", async () => {
     const signIdentityToken = await configureEventarcTestIdentity();
     const token = await signIdentityToken();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const sensitiveCallId = "private-call-9988776655";
     const object = createImportedObject({
       date: today,
@@ -451,7 +440,7 @@ describe("call record routes", () => {
 
   it("rejects missing, wrongly addressed, and unauthorized Eventarc identities", async () => {
     const signIdentityToken = await configureEventarcTestIdentity();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const object = createImportedObject({
       date: today,
       callId: "eventarc-invalid-identity",
@@ -543,7 +532,7 @@ describe("call record routes", () => {
   it("validates the CloudEvent envelope after authenticating Eventarc", async () => {
     const signIdentityToken = await configureEventarcTestIdentity();
     const token = await signIdentityToken();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const object = createImportedObject({
       date: today,
       callId: "eventarc-invalid-envelope",
@@ -565,7 +554,7 @@ describe("call record routes", () => {
   });
 
   it("propagates finalized-object persistence failures so Eventarc can retry", async () => {
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const object = createImportedObject({ date: today, callId: "eventarc-db-failure" });
     const originalTransaction = prisma.$transaction;
 
@@ -589,7 +578,7 @@ describe("call record routes", () => {
   it("returns 500 for a signed finalized event when persistence fails without logging object data", async () => {
     const signIdentityToken = await configureEventarcTestIdentity();
     const token = await signIdentityToken();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const sensitiveCallId = "eventarc-private-failure";
     const object = createImportedObject({
       date: today,
@@ -665,7 +654,7 @@ describe("call record routes", () => {
 
   it("imports incoming and outgoing recordings with their matching interaction types", async () => {
     const accessToken = await registerAndAuthenticate();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const incoming = createImportedObject({ date: today, callId: "incoming-call" });
     const outgoing = createImportedObject({
       date: today,
@@ -677,7 +666,7 @@ describe("call record routes", () => {
     const response = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(today) });
+      .send({ fromDate: today });
 
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { scanned: 2, created: 2, alreadyImported: 0, skipped: 0 });
@@ -711,7 +700,7 @@ describe("call record routes", () => {
 
   it("skips object paths with trailing text", async () => {
     const accessToken = await registerAndAuthenticate();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const validObject = createImportedObject({ date: today, callId: "trailing-text" });
     const object = {
       ...validObject,
@@ -722,14 +711,14 @@ describe("call record routes", () => {
     const response = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(today) });
+      .send({ fromDate: today });
 
     assert.deepEqual(response.body, { scanned: 1, created: 0, alreadyImported: 0, skipped: 1 });
   });
 
   it("is idempotent and skips malformed, metadata-less, and conflicting objects", async () => {
     const accessToken = await registerAndAuthenticate();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const valid = createImportedObject({ date: today, callId: "same-id" });
     const malformed = {
       ...createImportedObject({ date: today, callId: "broken" }),
@@ -739,10 +728,7 @@ describe("call record routes", () => {
     const missingName: CallRecordingObject = {
       path: null,
       timeCreated: new Date(
-        getStartOfCalendarDateAtUtcOffset(
-          today,
-          callRecordUtcOffsetMilliseconds,
-        ).getTime() + 120_000,
+        getStartOfDayInIndia(today).getTime() + 120_000,
       ),
       recordedAt: null,
       durationMs: null,
@@ -752,11 +738,11 @@ describe("call record routes", () => {
     const first = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(today) });
+      .send({ fromDate: today });
     const second = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(today) });
+      .send({ fromDate: today });
 
     assert.deepEqual(first.body, { scanned: 4, created: 1, alreadyImported: 0, skipped: 3 });
     assert.deepEqual(second.body, { scanned: 4, created: 0, alreadyImported: 1, skipped: 3 });
@@ -765,7 +751,7 @@ describe("call record routes", () => {
 
   it("skips source-id and File-only collisions without mutation", async () => {
     const accessToken = await registerAndAuthenticate();
-    const today = getCalendarDateInTimeZone(callRecordTimeZone);
+    const today = getDayInIndia(new Date());
     const sourceIdCollision = createImportedObject({ date: today, callId: "same-id" });
     const existingPathCollision = createImportedObject({ date: today, callId: "file-only" });
     const existingFile = await prisma.file.create({
@@ -782,7 +768,7 @@ describe("call record routes", () => {
     const response = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(today) });
+      .send({ fromDate: today });
 
     assert.deepEqual(response.body, { scanned: 2, created: 0, alreadyImported: 0, skipped: 2 });
     assert.equal((await prisma.file.findUnique({ where: { id: existingFile.id } }))?.originalName, "external.mp3");
@@ -795,7 +781,7 @@ describe("call record routes", () => {
     const response = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(getCalendarDateInTimeZone(callRecordTimeZone)) });
+      .send({ fromDate: getDayInIndia(new Date()) });
 
     assert.equal(response.status, 502);
   });
@@ -1011,8 +997,8 @@ describe("the time and the length of a call", () => {
 
   afterEach(resetCallRecordStorageForTesting);
 
-  const atIndiaTime = (date: CalendarDate, time: string): Date =>
-    new Date(`${formatCalendarDate(date)}T${time}:00+05:30`);
+  const atIndiaTime = (date: string, time: string): Date =>
+    new Date(`${date}T${time}:00+05:30`);
 
   const importByEvent = async (object: CallRecordingObject & { path: string }, labels = labelsOf(object)) => {
     const signIdentityToken = await configureEventarcTestIdentity();
@@ -1022,7 +1008,7 @@ describe("the time and the length of a call", () => {
   };
 
   const syncFrom = async (
-    fromDate: CalendarDate,
+    fromDate: string,
     object: CallRecordingObject & { path: string },
     labels = labelsOf(object),
   ) => {
@@ -1034,18 +1020,18 @@ describe("the time and the length of a call", () => {
     const response = await api
       .post("/call-records/sync")
       .set("Authorization", `Bearer ${accessToken}`)
-      .send({ fromDate: formatCalendarDate(fromDate) });
+      .send({ fromDate });
 
     assert.equal(response.status, 200);
     return response.body;
   };
 
-  const getYesterday = () => addCalendarDays(getCalendarDateInTimeZone(callRecordTimeZone), -1);
+  const getYesterday = () => addDays(getDayInIndia(new Date()), -1);
 
   const waysIn = [
     {
       name: "the storage event",
-      getCallDate: (): CalendarDate => ({ year: 2026, month: 12, day: 29 }),
+      getCallDate: (): string => "2026-12-29",
       importRecording: importByEvent,
     },
     {
@@ -1127,7 +1113,7 @@ describe("the time and the length of a call", () => {
             createImportedObject({
               date: callDate,
               callId: "late-call",
-              timeCreated: atIndiaTime(addCalendarDays(callDate, 1), "08:00"),
+              timeCreated: atIndiaTime(addDays(callDate, 1), "08:00"),
               recordedAt: calledAt,
             }),
           ),
@@ -1137,7 +1123,7 @@ describe("the time and the length of a call", () => {
 
       it("must be on the day of the folder", async () => {
         const callDate = getCallDate();
-        const storedOn = addCalendarDays(callDate, 1);
+        const storedOn = addDays(callDate, 1);
 
         assert.deepEqual(
           await importAndRead(
@@ -1153,7 +1139,7 @@ describe("the time and the length of a call", () => {
       });
 
       it("is the storage time of a recording without the label", async () => {
-        const storedOn = addCalendarDays(getCallDate(), 1);
+        const storedOn = addDays(getCallDate(), 1);
         const storedAt = atIndiaTime(storedOn, "08:00");
 
         assert.deepEqual(
@@ -1170,7 +1156,7 @@ describe("the time and the length of a call", () => {
             createImportedObject({
               date: callDate,
               callId: "no-label-wrong-folder",
-              timeCreated: atIndiaTime(addCalendarDays(callDate, 1), "08:00"),
+              timeCreated: atIndiaTime(addDays(callDate, 1), "08:00"),
             }),
           ),
           { callTime: null, interactionTime: null, skipReasons: ["date_mismatch"] },
@@ -1186,7 +1172,7 @@ describe("the time and the length of a call", () => {
         "2026-12-29T25:50:00Z",
       ]) {
         it(`isn't guessed when the label is "${recordedAt}"`, async () => {
-          const storedOn = addCalendarDays(getCallDate(), 1);
+          const storedOn = addDays(getCallDate(), 1);
 
           assert.deepEqual(
             await importAndRead(
@@ -1206,7 +1192,7 @@ describe("the time and the length of a call", () => {
 
   it("is what /sync compares with fromDate", async () => {
     const yesterday = getYesterday();
-    const dayBefore = addCalendarDays(yesterday, -1);
+    const dayBefore = addDays(yesterday, -1);
 
     assert.deepEqual(
       await syncFrom(
@@ -1214,7 +1200,7 @@ describe("the time and the length of a call", () => {
         createImportedObject({
           date: yesterday,
           callId: "before-from-date",
-          timeCreated: atIndiaTime(addCalendarDays(yesterday, 1), "08:00"),
+          timeCreated: atIndiaTime(addDays(yesterday, 1), "08:00"),
           recordedAt: atIndiaTime(dayBefore, "23:50").toISOString(),
         }),
       ),

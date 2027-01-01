@@ -1,16 +1,17 @@
-import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import {
   ensureObject,
-  ensureRequiredString,
   parseId,
   parseIds,
   parseIfSent,
   parseOptionalBooleanQueryParam,
   parseOptionalId,
+  parseOptionalText,
+  parseRequiredText,
 } from "../lib/crud-validation.js";
-import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
+import { parseDayRange, parseOptionalDayRange, parseRequiredDateTime } from "../lib/date-validation.js";
+import { occurredAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import { callStates, type CallPeriod, type CallState } from "./call-list.js";
 import type {
   CreateCustomerInteractionInput,
@@ -21,26 +22,6 @@ import type {
   UpdateCustomerInteractionInput,
   VoiceNoteInput,
 } from "./customer-interaction.service.js";
-
-const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (!normalizedValue) {
-    throw new HttpError(400, `${fieldName} is required.`);
-  }
-
-  const date = new Date(normalizedValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
 
 const parseInteractionType = (value: unknown): CustomerInteractionType => {
   if (typeof value !== "string") {
@@ -78,11 +59,9 @@ const parseVoiceNoteInput = (value: unknown): VoiceNoteInput => {
   const payload = ensureObject(value, "voiceNote");
 
   return {
-    gcsPath: ensureRequiredString(payload.gcsPath, "voiceNote.gcsPath"),
-    extension: ensureRequiredString(payload.extension, "voiceNote.extension"),
-    originalName: parseOptionalString(payload.originalName, {
-      fieldName: "voiceNote.originalName",
-    }),
+    gcsPath: parseRequiredText(payload.gcsPath, "voiceNote.gcsPath"),
+    extension: parseRequiredText(payload.extension, "voiceNote.extension"),
+    originalName: parseOptionalText(payload.originalName, "voiceNote.originalName"),
   };
 };
 
@@ -170,68 +149,7 @@ const parseUpdateCustomerInteractionPayload = (
 const parseCustomerInteractionListCursor = (
   value: string,
 ): CustomerInteractionListCursor => {
-  return parseOccurredAtCursor(value);
-};
-
-type CalendarDate = {
-  year: number;
-  month: number;
-  day: number;
-};
-
-const indiaUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1000;
-
-const parseDateOnly = (value: unknown, fieldName: string): CalendarDate => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a string.`);
-  }
-
-  if (!value) {
-    throw new HttpError(400, `${fieldName} is required.`);
-  }
-
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-
-  if (match === null || match[0] !== value) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  const [, yearString, monthString, dayString] = match;
-  const date = new Date(Date.UTC(Number(yearString), Number(monthString) - 1, Number(dayString)));
-
-  if (
-    date.getUTCFullYear() !== Number(yearString) ||
-    date.getUTCMonth() !== Number(monthString) - 1 ||
-    date.getUTCDate() !== Number(dayString)
-  ) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  return { year: Number(yearString), month: Number(monthString), day: Number(dayString) };
-};
-
-const compareDate = (left: CalendarDate, right: CalendarDate): number =>
-  Date.UTC(left.year, left.month - 1, left.day) - Date.UTC(right.year, right.month - 1, right.day);
-
-const addCalendarDays = (date: CalendarDate, days: number): CalendarDate => {
-  const result = new Date(Date.UTC(date.year, date.month - 1, date.day + days));
-  return {
-    year: result.getUTCFullYear(),
-    month: result.getUTCMonth() + 1,
-    day: result.getUTCDate(),
-  };
-};
-
-const getStartOfIndiaCalendarDate = ({ year, month, day }: CalendarDate): Date =>
-  new Date(Date.UTC(year, month - 1, day) - indiaUtcOffsetMilliseconds);
-
-const getEndOfIndiaCalendarDate = (date: CalendarDate): Date =>
-  getStartOfIndiaCalendarDate(addCalendarDays(date, 1));
-
-const assertDatesInOrder = (fromDate: CalendarDate, toDate: CalendarDate): void => {
-  if (compareDate(fromDate, toDate) > 0) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
-  }
+  return occurredAtPaging.parseCursor(value);
 };
 
 const filtersReplacedByState = ["ignored", "unlinkedOnly", "eventBookingId"];
@@ -296,10 +214,9 @@ export const parseListCustomerInteractionsInput = (
   });
 
   const eventBookingId = parseOptionalId(query.eventBookingId, "eventBookingId");
-  const fromDate = query.fromDate === undefined ? null : parseDateOnly(query.fromDate, "fromDate");
   const ignored = parseNullableBooleanQueryParam(query.ignored, "ignored");
   const state = parseCallState(query);
-  const toDate = query.toDate === undefined ? null : parseDateOnly(query.toDate, "toDate");
+  const { from, before } = parseOptionalDayRange(query);
   const unlinkedOnly = parseOptionalBooleanQueryParam(
     query.unlinkedOnly,
     "unlinkedOnly",
@@ -312,29 +229,18 @@ export const parseListCustomerInteractionsInput = (
     );
   }
 
-  if (fromDate !== null && toDate !== null) {
-    assertDatesInOrder(fromDate, toDate);
-  }
-
   return {
     ...pageParams,
     eventBookingId,
-    fromDate: fromDate === null ? null : getStartOfIndiaCalendarDate(fromDate),
+    fromDate: from,
     ignored,
     state,
-    toDate: toDate === null ? null : getEndOfIndiaCalendarDate(toDate),
+    toDate: before,
     unlinkedOnly,
   };
 };
 
-export const parseCallPeriod = (value: unknown): CallPeriod => {
-  const query = ensureObject(value, "query");
-  const fromDate = parseDateOnly(query.fromDate, "fromDate");
-  const toDate = parseDateOnly(query.toDate, "toDate");
-  assertDatesInOrder(fromDate, toDate);
-
-  return { from: getStartOfIndiaCalendarDate(fromDate), before: getEndOfIndiaCalendarDate(toDate) };
-};
+export const parseCallPeriod = (value: unknown): CallPeriod => parseDayRange(ensureObject(value, "query"));
 
 export const parseCustomerInteractionId = (value: unknown): string => {
   return parseId(value, "customerInteractionId");

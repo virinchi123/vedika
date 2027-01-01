@@ -6,11 +6,10 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { CustomerInteractionType } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import { eventBookingNotFoundError } from "../event-booking/event-booking-lock.js";
+import { formatIndianClock, toIndianClock } from "../lib/day-in-india.js";
 import {
-  buildOccurredAtDescCursorOrderBy,
-  buildOccurredAtDescCursorWhere,
   buildCursorPage,
-  getOccurredAtCursor,
+  occurredAtPaging,
   type CursorListResult,
   type CursorPageParams,
   type OccurredAtCursor,
@@ -24,6 +23,7 @@ import {
   holdEventBookings,
   linkEvent,
   lockInteraction,
+  lockInteractionForDeletion,
   replaceEvents,
   unlinkEvents,
 } from "./event-link.js";
@@ -162,18 +162,9 @@ const clearVoiceNoteRequiredError = () =>
     "clearVoiceNote must be true when changing a walk-in with a voice note away from WALK_IN.",
   );
 
-const indiaUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1_000;
-
 // CustomerInteraction.ignoredOn is a PostgreSQL TIMESTAMP without timezone. Its UTC
 // date components intentionally hold the Asia/Kolkata wall-clock time.
-const getCurrentIndiaTimestamp = (): Date => new Date(Date.now() + indiaUtcOffsetMilliseconds);
-
-const formatIndiaTimestamp = (value: Date): string =>
-  `${value.toISOString().slice(0, -1)}+05:30`;
-
-const isMissingRecordError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
-};
+const getCurrentIndiaTimestamp = (): Date => toIndianClock(new Date());
 
 const throwFileConflictError = (error: unknown): never => {
   const conflictMessage = findUniqueConstraintMessage(error, fileConflictMessages);
@@ -197,7 +188,7 @@ const serializeCustomerInteraction = (
     callerNumber: callRecord?.callerNumber ?? null,
     receiverNumber: callRecord?.receiverNumber ?? null,
     gcsPath: callRecord?.file?.gcsPath ?? null,
-    ignoredOn: ignoredOn === null ? null : formatIndiaTimestamp(ignoredOn),
+    ignoredOn: ignoredOn === null ? null : formatIndianClock(ignoredOn),
     recordingDurationMs: callRecord?.durationMs ?? null,
     // Not in gcsPath: older app versions read that as a call recording.
     voiceNoteGcsPath: voiceNote?.file.gcsPath ?? null,
@@ -376,7 +367,7 @@ export const listCustomerInteractions = async ({
   }
 
   const whereConditions: Prisma.CustomerInteractionWhereInput[] = [];
-  const cursorWhere = buildOccurredAtDescCursorWhere(cursor);
+  const cursorWhere = occurredAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -436,7 +427,7 @@ export const listCustomerInteractions = async ({
             : {
                 AND: whereConditions,
               },
-      orderBy: buildOccurredAtDescCursorOrderBy(),
+      orderBy: occurredAtPaging.orderBy,
       take: limit + 1,
     },
     state,
@@ -445,7 +436,7 @@ export const listCustomerInteractions = async ({
   return buildCursorPage({
     items: customerInteractions,
     limit,
-    getCursor: getOccurredAtCursor,
+    getCursor: occurredAtPaging.getCursor,
   });
 };
 
@@ -543,30 +534,30 @@ export const tagCustomerInteraction = (id: string, eventBookingId: string): Prom
 export const untagCustomerInteraction = (id: string, eventBookingId: string): Promise<void> =>
   prisma.$transaction(async (tx) => unlinkEvents(tx, await lockInteraction(tx, id), [eventBookingId]));
 
-export const deleteCustomerInteraction = async (id: string): Promise<void> => {
-  const existingCustomerInteraction = await getCustomerInteractionForMutation(prisma, id);
-
-  if (existingCustomerInteraction === null) {
-    throw customerInteractionNotFoundError();
-  }
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      if (existingCustomerInteraction.voiceNote !== null) {
-        await deleteVoiceNoteAndMaybeFile(tx, existingCustomerInteraction.voiceNote);
-      }
-
-      await tx.customerInteraction.delete({
-        where: {
-          id,
-        },
-      });
+export const deleteCustomerInteraction = (id: string): Promise<void> =>
+  prisma.$transaction(async (tx) => {
+    await lockInteractionForDeletion(tx, id);
+    const { voiceNote, callRecord, _count } = await tx.customerInteraction.findUniqueOrThrow({
+      where: { id },
+      select: {
+        voiceNote: customerInteractionMutationSelect.voiceNote,
+        callRecord: { select: { id: true } },
+        _count: { select: { followups: true } },
+      },
     });
-  } catch (error) {
-    if (isMissingRecordError(error)) {
-      throw customerInteractionNotFoundError();
+
+    if (_count.followups > 0) {
+      throw new HttpError(409, "An interaction with a follow-up can't be deleted.");
     }
 
-    throw error;
-  }
-};
+    // Without its interaction, the record would still keep the call from being imported again.
+    if (callRecord !== null) {
+      throw new HttpError(409, "An interaction with a call record can't be deleted.");
+    }
+
+    if (voiceNote !== null) {
+      await deleteVoiceNoteAndMaybeFile(tx, voiceNote);
+    }
+
+    await tx.customerInteraction.delete({ where: { id } });
+  });

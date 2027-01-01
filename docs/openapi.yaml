@@ -1614,10 +1614,11 @@ paths:
         The same request can be sent again: a path that is already registered for the same event answers 200 with the
         file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
 
-        A document that was removed from this event with `PATCH /event-bookings/{id}` comes back when its path is
-        registered again: it keeps its `id`, takes the new `originalName`, is listed again and can be the proof of a
-        payment. For that the file must be stored, so upload it again first. It gets the label `restoredAt`, and a
-        deletion that still belongs to the removal then leaves it alone.
+        A document that was removed from this event with `PATCH /event-bookings/{id}`, or deleted with
+        `POST /stored-files/deletions`, comes back when its path is registered again: it keeps its `id`, takes the new
+        `originalName`, is listed again and can be the proof of a payment. For that the file must be stored, so upload it
+        again first. It gets the label `restoredAt`, and a deletion that still belongs to the removal then leaves it
+        alone.
       security:
         - bearerAuth: []
       requestBody:
@@ -1897,6 +1898,12 @@ paths:
         is kept. A path that was deleted that way counts as removed, so a later request can't save it: upload the file
         again with another path. When the storage fails, the path can already count as removed. The same request then
         answers 204 and leaves the file, which isn't listed.
+
+        Without `onlyIfUnsaved`, a file of a service package and the voice note of an interaction can't be deleted while
+        they are in use. The proof of a payment that wasn't removed is kept with its record, and the answer is 204, so it
+        is still listed. A document of an event can be deleted. It then counts as removed, so it isn't listed and can't
+        become the proof of a payment, also when the storage fails. The same request can be sent again. A document that is
+        registered again with `POST /files` before its file is deleted stays.
       security:
         - bearerAuth: []
       requestBody:
@@ -1907,7 +1914,9 @@ paths:
               $ref: '#/components/schemas/StoredFileDeletionRequest'
       responses:
         '204':
-          description: The file is deleted, was already gone, or was kept because of `onlyIfUnsaved`
+          description: |
+            The file is deleted, was already gone, or was kept: as the proof of a payment, because of `onlyIfUnsaved`, or
+            because it was registered or uploaded again in the meantime
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -1917,6 +1926,14 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The file belongs to a service package or an interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This file is an attachment of a service package, so it can't be deleted.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -1960,7 +1977,7 @@ paths:
 
         The feed includes followups whose `dueDate` falls inside the requested date range and event bookings whose
         `muhurat` falls inside the requested date range. Both `fromDate` and `toDate` are required and inclusive
-        across the full UTC day. Followups that are done are left out unless `includeDone` is `true`.
+        whole days in Asia/Kolkata. Followups that are done are left out unless `includeDone` is `true`.
       security:
         - bearerAuth: []
       parameters:
@@ -1969,14 +1986,14 @@ paths:
         - name: fromDate
           in: query
           required: true
-          description: Lower inclusive date bound in `YYYY-MM-DD` format.
+          description: First day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
         - name: toDate
           in: query
           required: true
-          description: Upper inclusive date bound in `YYYY-MM-DD` format.
+          description: Last day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
@@ -2297,8 +2314,9 @@ paths:
       description: |
         Returns event bookings in descending created-at order using cursor pagination.
 
-        The `name`, `phoneNumber`, `fromDate`, and `toDate` filters can be combined. Date filtering uses overlap
-        semantics, so any booking touching the requested range is included.
+        The `name`, `phoneNumber`, `fromDate`, and `toDate` filters can be combined. `fromDate` and `toDate` are
+        inclusive whole days in Asia/Kolkata. They find every event booking whose time includes a part of these days,
+        by the same rule as `day` in `POST /event-bookings/search`.
       security:
         - bearerAuth: []
       parameters:
@@ -2316,13 +2334,13 @@ paths:
             type: string
         - name: fromDate
           in: query
-          description: Lower date bound in `YYYY-MM-DD` format.
+          description: First day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
         - name: toDate
           in: query
-          description: Upper date bound in `YYYY-MM-DD` format.
+          description: Last day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
@@ -2349,8 +2367,8 @@ paths:
         `serviceProviderIds` can be supplied on create. Each selected provider is linked to the booking and
         automatically synced to a backing `Service` row. The response does not currently return provider ids.
 
-        The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. Otherwise the
-        answer is 400.
+        The event status must be enabled and have the type `PURSUIT`, the event type must be enabled, and `bookingEnd`
+        must be after `bookingStart`. Otherwise the answer is 400.
 
         The first followup is created with the event. It is due on the next day, counted in Asia/Kolkata.
       security:
@@ -2418,6 +2436,35 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
+  /event-bookings/booked-services:
+    get:
+      tags: [Event Bookings]
+      operationId: listBookedServices
+      summary: List the booked events with their services
+      description: |
+        Returns the booked events with their linked providers and the amounts of each service, using cursor pagination.
+        An event is booked while its status has the type `CONFIRMED` or `CLOSED`, also when that status is disabled.
+
+        The one with the latest `bookingStart` is first. Those with the same start are sorted by `id` descending.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+      responses:
+        '200':
+          description: One page of the booked events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookedServicesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+
   /event-bookings/{id}:
     get:
       tags: [Event Bookings]
@@ -2460,8 +2507,8 @@ paths:
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
 
-        A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were
-        removed don't count: they are deleted together with the `Service` row.
+        A provider that has payments on this event, or a paid total above 0, can't be taken off it, whatever the `kind`
+        of the payments. Payments that were removed don't count: they are deleted together with the `Service` row.
 
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one, and
         only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
@@ -2578,8 +2625,8 @@ paths:
         '400':
           description: |
             Invalid request, a document to add that isn't stored (with the code `DOCUMENT_NOT_UPLOADED`), the proof of
-            a payment among the documents (with the code `PAYMENT_PROOF`), or a package of another service category
-            (with the code `PACKAGE_NOT_IN_CATEGORY`)
+            a payment among the documents (with the code `PAYMENT_PROOF`), a new name with another file extension, or a
+            package of another service category (with the code `PACKAGE_NOT_IN_CATEGORY`)
           content:
             application/json:
               schema:
@@ -2593,6 +2640,9 @@ paths:
                   value:
                     error: This file is the proof of a payment, so it can't be changed here.
                     code: PAYMENT_PROOF
+                extensionChanged:
+                  value:
+                    error: The new name of Menu.pdf must keep its file extension.
                 packageNotInCategory:
                   value:
                     error: This service package isn't in this service category.
@@ -2651,7 +2701,11 @@ paths:
       tags: [Event Bookings]
       operationId: deleteEventBooking
       summary: Delete event booking
-      description: Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
+      description: |
+        Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
+
+        An event with payments, or with a paid total above 0 on one of its services, can't be deleted. Payments that
+        were removed don't count: they are deleted together with the `Service` row.
       security:
         - bearerAuth: []
       parameters:
@@ -2667,6 +2721,14 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The event has payments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: An event with payments can't be deleted.
 
   /event-bookings/{id}/status:
     patch:
@@ -2956,7 +3018,9 @@ paths:
       tags: [Customer Interactions]
       operationId: deleteCustomerInteraction
       summary: Delete customer interaction
-      description: Deletes a customer interaction by id.
+      description: |
+        Deletes a customer interaction by id, with the record of its voice note. One that a followup or a call
+        record belongs to can't be deleted.
       security:
         - bearerAuth: []
       parameters:
@@ -2972,6 +3036,19 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: A followup or a call record belongs to the interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                hasFollowup:
+                  value:
+                    error: An interaction with a follow-up can't be deleted.
+                hasCallRecord:
+                  value:
+                    error: An interaction with a call record can't be deleted.
 
   /customer-interactions/{id}/event-suggestions:
     get:
@@ -3064,7 +3141,7 @@ paths:
                     error: Choose the muhurat date and time.
                 wrongOrder:
                   value:
-                    error: The booking must end after it starts.
+                    error: The booking end must be after the start.
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -4723,6 +4800,9 @@ components:
       properties:
         gcsPath:
           type: string
+          description: |
+            Starts with `documents/{eventBookingId}/`, with the event of this body. A voice note is saved with its
+            interaction, so a path in the folder `voice-notes` is refused.
         extension:
           type: string
         originalName:
@@ -4778,7 +4858,10 @@ components:
           format: date-time
         labels:
           type: object
-          description: Texts that were stored with the file, such as `originalName`.
+          description: |
+            Texts that were stored with the file, such as `originalName`. In `GET /stored-files`, `originalName` is the
+            name in the file's record if it has one, which `PATCH /event-bookings/{id}` can change.
+            `POST /stored-files/details` always gives the name of the upload.
           additionalProperties:
             type: string
 
@@ -5196,17 +5279,17 @@ components:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
         grossCommission:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
         deduction:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
 
     Service:
       type: object
@@ -5433,6 +5516,22 @@ components:
               description: |
                 Files that are already uploaded with `POST /stored-files/uploads`. They must be PDF,
                 JPG, JPEG, PNG, WEBP, HEIC, HEIF, DOC, DOCX, XLS or XLSX files.
+              items:
+                type: object
+                required: [gcsPath, originalName]
+                properties:
+                  gcsPath:
+                    type: string
+                  originalName:
+                    type: string
+                    minLength: 1
+            rename:
+              type: array
+              maxItems: 100
+              description: |
+                New names for documents of the event, which `GET /stored-files` then lists. The file extension must stay
+                the same, in capitals or not. A path can be renamed only once, and not be in `removePaths` too. A
+                document that the event doesn't have any more is skipped.
               items:
                 type: object
                 required: [gcsPath, originalName]
@@ -5677,6 +5776,55 @@ components:
             $ref: '#/components/schemas/EventBooking'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
+
+    BookedServicesEnvelope:
+      type: object
+      required: [eventBookings, nextCursor]
+      properties:
+        eventBookings:
+          type: array
+          items:
+            type: object
+            required:
+              [
+                id,
+                customerName,
+                eventTypeId,
+                eventStatusId,
+                bookingStart,
+                bookingEnd,
+                serviceProviderIds,
+                services
+              ]
+            properties:
+              id:
+                type: string
+              customerName:
+                type: string
+              eventTypeId:
+                type: string
+              eventStatusId:
+                type: string
+              bookingStart:
+                type: string
+                format: date-time
+              bookingEnd:
+                type: string
+                format: date-time
+              serviceProviderIds:
+                type: array
+                description: Linked service-provider ids sorted ascending by id.
+                items:
+                  type: string
+              services:
+                type: array
+                description: Backing service rows sorted ascending by `serviceProviderId`.
+                items:
+                  $ref: '#/components/schemas/EventBookingService'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The `cursor` of the next page. Is `null` on the last one.
 
     CustomerInteractionRequest:
       type: object

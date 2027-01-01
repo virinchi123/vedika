@@ -12,6 +12,7 @@ const lists: Array<[path: string, dateField: string, idField: string, otherField
   ["/event-statuses", "createdAt", "id"],
   ["/service-providers", "createdAt", "id"],
   ["/event-bookings", "createdAt", "id"],
+  ["/event-bookings/booked-services", "bookingStart", "id"],
   ["/payments", "createdAt", "id"],
   ["/followups", "createdAt", "id"],
   ["/call-records", "occurredAt", "id"],

@@ -13,7 +13,7 @@ import {
   syncImportedCallRecords,
 } from "./call-record.service.js";
 import { parseStorageFinalizedEvent } from "./call-record-event.validation.js";
-import { getCallRecordingObjectLogId } from "./call-record-sync.js";
+import { getCallRecordingObjectLogId } from "./call-recording-log.js";
 import {
   parseCallRecordId,
   parseListCallRecordsInput,

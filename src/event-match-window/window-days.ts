@@ -1,5 +1,5 @@
 import type { EventMatchWindow } from "../generated/prisma/enums.js";
-import { addDays, addMonths, getDayInIndia, parseDayInIndia } from "../lib/day-in-india.js";
+import { addDays, addMonths, getDayInIndia, getEndOfDayInIndia, getStartOfDayInIndia } from "../lib/day-in-india.js";
 
 const windowLengths: Record<EventMatchWindow, { days: number } | { months: number }> = {
   ONE_WEEK: { days: 7 },
@@ -21,7 +21,7 @@ export const windowDays = (callAt: Date, window: EventMatchWindow): { from: Date
   const callDay = getDayInIndia(callAt);
 
   return {
-    from: parseDayInIndia("from", moveDay(callDay, window, -1)),
-    before: parseDayInIndia("before", addDays(moveDay(callDay, window, 1), 1)),
+    from: getStartOfDayInIndia(moveDay(callDay, window, -1)),
+    before: getEndOfDayInIndia(moveDay(callDay, window, 1)),
   };
 };

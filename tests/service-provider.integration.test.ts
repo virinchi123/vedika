@@ -279,6 +279,31 @@ describe("service provider routes", () => {
     assert.equal(response.body.error, "name must be a string.");
   });
 
+  it("refuses control characters in the text of a provider, except tabs and line breaks", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const valid = { name: "Acme\tServices\nChennai", phoneNumber: "98765", email: "a@example.com", commissionRate: 10 };
+    const created = await api.post("/service-providers").set("Authorization", `Bearer ${accessToken}`).send(valid);
+    assert.equal(created.status, 201);
+    assert.equal(created.body.serviceProvider.name, valid.name);
+
+    for (const [field, value] of [
+      ["name", "Acme\0"],
+      ["phoneNumber", "98\u000076"],
+      ["email", "a\0@example.com"],
+    ] as const) {
+      for (const response of [
+        await api.post("/service-providers").set("Authorization", `Bearer ${accessToken}`).send({ ...valid, [field]: value }),
+        await api
+          .put(`/service-providers/${created.body.serviceProvider.id}`)
+          .set("Authorization", `Bearer ${accessToken}`)
+          .send({ ...valid, [field]: value }),
+      ]) {
+        assert.equal(response.status, 400);
+        assert.deepEqual(response.body, { error: `${field} must not contain control characters.` });
+      }
+    }
+  });
+
   it("deletes a service provider by id", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingServiceProvider = await prisma.serviceProvider.create({

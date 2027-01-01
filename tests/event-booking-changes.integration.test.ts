@@ -125,7 +125,9 @@ const put = async (token: string, id: string, changes: object) => {
 
 const documentPath = (eventId: string, name = "menu.pdf", folder = "pdfs") => `documents/${eventId}/${folder}/${name}`;
 
-const listDocuments = async (id: string): Promise<string[]> => {
+const readDocumentList = async (
+  id: string,
+): Promise<{ gcsPath: string; labels: Record<string, string> }[]> => {
   const response = await send(
     "get",
     `/stored-files?eventBookingId=${id}&kind=documents`,
@@ -133,8 +135,14 @@ const listDocuments = async (id: string): Promise<string[]> => {
   );
   assertAnswer(response, 200);
 
-  return response.body.files.map(({ gcsPath }: { gcsPath: string }) => gcsPath).sort();
+  return response.body.files;
 };
+
+const listDocuments = async (id: string): Promise<string[]> =>
+  (await readDocumentList(id)).map(({ gcsPath }) => gcsPath).sort();
+
+const readDocumentNames = async (id: string) =>
+  Object.fromEntries((await readDocumentList(id)).map(({ gcsPath, labels }) => [gcsPath, labels.originalName]));
 
 const addPaymentWithProof = async (eventId: string, gcsPath: string, removedAt: Date | null = null) => {
   const service = await prisma.service.findFirstOrThrow({ where: { eventBookingId: eventId } });
@@ -298,6 +306,8 @@ describe("PATCH /event-bookings/:id", () => {
 
     for (const [fault, status, error, code] of [
       [withDetails({ customerName: " " }), 400, "customerName is required."],
+      [withDetails({ customerName: "Priya\0" }), 400, "customerName must not contain control characters."],
+      [withDetails({ referredBy: "a\0b" }), 400, "referredBy must not contain control characters."],
       [withDetails({ phoneNumber1: null }), 400, "phoneNumber1 must be a string."],
       [withDetails({ mode: "FAX" }), 400, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT."],
       [withDetails({ bookingEnd: changes.details.bookingStart }), 400, endBeforeStart.error],
@@ -848,5 +858,233 @@ describe("the documents of an event", () => {
 
     assertAnswer(registered!, 200);
     assert.deepEqual(await listDocuments(id), [gcsPath]);
+  });
+
+  it("keep the proof of a payment when an older app registers another file and then deletes the proof", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered("new.jpg", "payment-proofs");
+    const proof = documentPath(id, "old.jpg", "payment-proofs");
+    storage.add(proof);
+    await prisma.file.create({ data: { gcsPath: proof, extension: "jpg", eventBookingId: id } });
+    await addPaymentWithProof(id, proof);
+    assertAnswer(await register("Receipt.jpg"), 201);
+    const before = await readAll(id);
+
+    assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath: proof }), 204);
+
+    assert.deepEqual(await readAll(id), before);
+    assert.deepEqual(await listDocuments(id), [gcsPath, proof].sort());
+  });
+
+  for (const hasRecord of [true, false]) {
+    const record = hasRecord ? "with" : "without";
+
+    it(`${record} a record stay when they are registered again before POST /stored-files/deletions deletes the file`, async () => {
+      const token = await authenticateAs("MANAGER");
+      const { id, gcsPath, register } = await prepareRegistered();
+      let again: Response | undefined;
+      storage.beforeRemove = async () => {
+        again = await register("Menu.pdf");
+      };
+
+      if (hasRecord) {
+        await register("Menu.pdf");
+      }
+
+      assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 204);
+
+      assertAnswer(again!, 200);
+      assert.deepEqual(await listDocuments(id), [gcsPath]);
+      assert.equal(await prisma.file.count({ where: { gcsPath, removedAt: null } }), 1);
+    });
+
+    for (const operation of ["find", "remove"] as const) {
+      it(`${record} a record count as removed when ${operation} fails in POST /stored-files/deletions`, async (context) => {
+        context.mock.method(console, "error", () => undefined);
+        const token = await authenticateAs("MANAGER");
+        const { id, gcsPath, register } = await prepareRegistered();
+        storage.failures.set(operation, new Error("no"));
+
+        if (hasRecord) {
+          await register("Menu.pdf");
+        }
+
+        assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 502, {
+          error: "File storage could not be reached.",
+        });
+        assert.deepEqual([...storage.files.keys()], [gcsPath]);
+        assert.deepEqual(await listDocuments(id), []);
+
+        storage.failures.clear();
+        assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 204);
+        assert.equal(storage.files.size, 0);
+      });
+    }
+  }
+});
+
+describe("the names of an event's documents", () => {
+  const rename = (...names: [gcsPath: string, originalName: unknown][]) => ({
+    documents: { rename: names.map(([gcsPath, originalName]) => ({ gcsPath, originalName })) },
+  });
+
+  it("can be changed, also of a document without a record or a name", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath: registered, register } = await prepareRegistered();
+    await register("Menu.pdf");
+    const unregistered = documentPath(id, "photo.jpg", "images");
+    storage.add(unregistered, { labels: { originalName: "IMG_1.JPG", serviceId: "service-1" } });
+    // As older apps named them.
+    const unnamed = `documents/${id}/notes`;
+    storage.add(unnamed);
+    const unchanged = documentPath(id, "plan.pdf");
+    storage.add(unchanged, { labels: { originalName: "Plan.pdf" } });
+    const { files: before } = await readAll(id);
+
+    assertAnswer(
+      await patch(
+        token,
+        id,
+        rename([registered, "  పెళ్లి menu.PDF "], [unregistered, "Stage.jpg"], [unnamed, "Notes of the visit"]),
+      ),
+      200,
+    );
+
+    assert.deepEqual(await readDocumentNames(id), {
+      [registered]: "పెళ్లి menu.PDF",
+      [unregistered]: "Stage.jpg",
+      [unnamed]: "Notes of the visit",
+      [unchanged]: "Plan.pdf",
+    });
+    const { files } = await readAll(id);
+    assert.deepEqual(
+      files.map(({ gcsPath, extension, eventBookingId, removedAt }) => [gcsPath, extension, eventBookingId, removedAt]),
+      [
+        [unregistered, "jpg", id, null],
+        [unnamed, "", id, null],
+        [registered, "pdf", id, null],
+      ],
+    );
+    assert.equal(files.find(({ gcsPath }) => gcsPath === registered)!.id, before[0]!.id);
+    // The other labels stay.
+    const photo = (await readDocumentList(id)).find(({ gcsPath }) => gcsPath === unregistered);
+    assert.equal(photo!.labels.serviceId, "service-1");
+  });
+
+  it("keep their last name when they are changed again", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered();
+    await register("Menu.pdf");
+
+    for (const name of ["Lunch.pdf", "Dinner.pdf"]) {
+      assertAnswer(await patch(token, id, rename([gcsPath, name])), 200);
+      assert.deepEqual(await readDocumentNames(id), { [gcsPath]: name });
+    }
+  });
+
+  it("stay when any of the changes is refused", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered();
+    await register("Menu.pdf");
+    const otherId = await createEvent();
+    const photo = documentPath(id, "photo.jpg", "images");
+    storage.add(photo, { labels: { originalName: "Stage.jpg" } });
+    const proof = documentPath(id, "proof.jpg", "payment-proofs");
+    storage.add(proof);
+    await prisma.file.create({ data: { gcsPath: proof, extension: "jpg", eventBookingId: id } });
+    await addPaymentWithProof(id, proof);
+    const fromOther = documentPath(id, "other.pdf");
+    storage.add(fromOther);
+    await prisma.file.create({ data: { gcsPath: fromOther, extension: "pdf", eventBookingId: otherId } });
+    const before = await readAll(id);
+    const elsewhere = "Vendor invoices and voice notes can't be changed here.";
+    const extensionChanged = (name: string) => `The new name of ${name} must keep its file extension.`;
+    const repeated = "Each document can be changed only once.";
+
+    for (const [changes, error, code] of [
+      [rename([gcsPath, undefined]), "originalName must be a string."],
+      [rename([gcsPath, " "]), "originalName is required."],
+      [rename([gcsPath, "a\nb.pdf"]), "originalName must not contain control characters."],
+      [rename([photo, "Front.jpg"], [gcsPath, "Menu.docx"]), extensionChanged("Menu.pdf")],
+      [rename([gcsPath, "Menu"]), extensionChanged("Menu.pdf")],
+      [rename([gcsPath, ".pdf"]), extensionChanged("Menu.pdf")],
+      [rename([photo, "Stage.png"]), extensionChanged("Stage.jpg")],
+      [rename([gcsPath, "Lunch.pdf"], [gcsPath, "Dinner.pdf"]), repeated],
+      [{ documents: { ...rename([gcsPath, "Lunch.pdf"]).documents, removePaths: [gcsPath] } }, repeated],
+      [{ documents: { rename: "Lunch.pdf" } }, "rename must be an array."],
+      [{ documents: { rename: ["Lunch.pdf"] } }, "rename[0] must be an object."],
+      [
+        rename(...Array.from({ length: 101 }, (): [string, string] => [gcsPath, "Lunch.pdf"])),
+        "At most 100 changes can be saved at once.",
+      ],
+      [rename([documentPath(otherId), "Lunch.pdf"]), notOfEvent.error],
+      [rename([fromOther, "Lunch.pdf"]), notOfEvent.error],
+      [rename(["call-recordings/incoming/a.mp3", "b.mp3"]), "This file can't be changed."],
+      [rename([documentPath(id, "bill.pdf", "service-invoices"), "Bill 2.pdf"]), elsewhere],
+      [rename([documentPath(id, "note.m4a", "voice-notes"), "Note 2.m4a"]), elsewhere],
+      [
+        rename([proof, "Receipt.jpg"]),
+        "This file is the proof of a payment, so it can't be changed here.",
+        "PAYMENT_PROOF",
+      ],
+    ] as [object, string, string?][]) {
+      const response = await patch(token, id, { details: { customerName: "Ananya Rao" }, ...changes });
+
+      assertAnswer(response, 400, code === undefined ? { error } : { error, code });
+      assert.deepEqual(await readAll(id), before, error);
+    }
+  });
+
+  it("aren't changed by someone who loaded the event before its last change, or by a Viewer", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered();
+    await register("Menu.pdf");
+    const base = await loadedAt(id);
+    assertAnswer(await patch(token, id, rename([gcsPath, "Lunch.pdf"]), base), 200);
+
+    assertAnswer(await patch(token, id, rename([gcsPath, "Dinner.pdf"]), base), 409, eventChanged);
+    assertAnswer(await patch(await authenticateAs("VIEWER"), id, rename([gcsPath, "Dinner.pdf"])), 403);
+    assert.deepEqual(await readDocumentNames(id), { [gcsPath]: "Lunch.pdf" });
+  });
+
+  it("are left alone when the event doesn't have the document, as when it is removed again", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath: removed, register } = await prepareRegistered();
+    await register("Menu.pdf");
+    assertAnswer(await patch(token, id, { documents: { removePaths: [removed] } }), 200);
+    const draft = documentPath(id, "draft.pdf");
+    storage.add(draft, { labels: { state: "draft", originalName: "Draft.pdf" } });
+    const { files: before } = await readAll(id);
+
+    assertAnswer(
+      await patch(
+        token,
+        id,
+        rename([removed, "Lunch.pdf"], [draft, "Lunch.pdf"], [documentPath(id, "never-stored.pdf"), "Lunch.pdf"]),
+      ),
+      200,
+    );
+
+    assert.deepEqual((await readAll(id)).files, before);
+    assert.deepEqual(await listDocuments(id), []);
+  });
+
+  it("don't bring back a document that is deleted at the same moment", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered();
+    await register("Menu.pdf");
+    let pending: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "EventBooking" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      // It has seen the file by the time it waits for the event.
+      pending = patch(token, id, rename([gcsPath, "Lunch.pdf"]));
+      await waitForBlockedStatement('SELECT "eventStatusId"');
+      assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 204);
+    });
+
+    assertAnswer(await pending!, 200);
+    assert.deepEqual(await listDocuments(id), []);
+    assert.equal(await prisma.file.count({ where: { removedAt: null } }), 0);
   });
 });

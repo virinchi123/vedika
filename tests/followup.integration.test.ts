@@ -369,6 +369,26 @@ describe("followup routes", { skip: !followupTableExists }, () => {
     assert.equal(response.body.error, "serviceProviderId is not allowed when type is BOOKING.");
   });
 
+  it("refuses control characters in the description, except tabs and line breaks", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { eventBooking } = await createReferences();
+    const create = (description: string) =>
+      api.post("/followups").set("Authorization", `Bearer ${accessToken}`).send({
+        dueDate: "2026-04-24T10:00:00.000Z",
+        type: FollowupType.BOOKING,
+        eventBookingId: eventBooking.id,
+        description,
+      });
+
+    const refused = await create("Call\0back");
+    assert.equal(refused.status, 400);
+    assert.deepEqual(refused.body, { error: "description must not contain control characters." });
+
+    const created = await create("Call back\n\tafter five");
+    assert.equal(created.status, 201);
+    assert.equal(created.body.followup.description, "Call back\n\tafter five");
+  });
+
   it("rejects a service followup with an event booking id", async () => {
     const accessToken = await registerAndAuthenticate();
     const { eventBooking, serviceProvider } = await createReferences();

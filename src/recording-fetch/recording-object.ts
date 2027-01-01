@@ -1,9 +1,5 @@
-import {
-  callRecordTimeZone,
-  formatCalendarDate,
-  getCalendarDateInTimeZone,
-} from "../call-record/call-record-sync.js";
 import { toDurationMs } from "../call-record/call-record-storage.js";
+import { getDayInIndia } from "../lib/day-in-india.js";
 import type { SourceRecording } from "./recording-source.js";
 
 export type SkipReason =
@@ -57,7 +53,7 @@ export const toRecordingObject = (
   }
 
   const direction = isFromOwnNumber ? "outgoing" : "incoming";
-  const day = formatCalendarDate(getCalendarDateInTimeZone(callRecordTimeZone, startedAt)).replaceAll("-", "/");
+  const day = getDayInIndia(startedAt).replaceAll("-", "/");
 
   return {
     callId: id,

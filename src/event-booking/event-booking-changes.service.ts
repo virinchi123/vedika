@@ -13,7 +13,7 @@ export type EventBookingChanges = EventBookingUpdate & {
   baseUpdatedAt: Date;
   // A day, as YYYY-MM-DD.
   nextFollowupDate?: string;
-  documents: EventDocumentChanges;
+  documents: Omit<EventDocumentChanges, "rename"> & { rename: { gcsPath: string; originalName: string }[] };
 };
 
 /** Saves all of these changes or none of them. */
@@ -23,8 +23,11 @@ export const changeEventBooking = async (
   { mayChangeTimes }: { mayChangeTimes: boolean },
 ): Promise<EventBookingDetailResponse> => {
   // Before the transaction, which has a time limit and holds locks.
-  const [uploads, deletions] = await Promise.all([
+  const [uploads, rename, deletions] = await Promise.all([
     Promise.all(documents.add.map(({ gcsPath }) => getStoredFile(gcsPath))),
+    Promise.all(
+      documents.rename.map(async (document) => ({ ...document, stored: await getStoredFile(document.gcsPath) })),
+    ),
     Promise.all(documents.removePaths.map(prepareDeletion)),
   ]);
   const missingDocument = documents.add.find((_document, index) => uploads[index] === null);
@@ -53,7 +56,7 @@ export const changeEventBooking = async (
       await setNextFollowup(tx, id, nextFollowupDate);
     }
 
-    await saveEventDocuments(tx, id, documents);
+    await saveEventDocuments(tx, id, { ...documents, rename });
 
     return getEventBookingById(id, tx);
   });

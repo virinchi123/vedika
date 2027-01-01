@@ -2,6 +2,12 @@ import { HttpError } from "../auth/http-error.js";
 
 type EventTimes = { bookingStart: Date; bookingEnd: Date };
 
+export const assertEndsAfterStart = ({ bookingStart, bookingEnd }: EventTimes): void => {
+  if (bookingEnd <= bookingStart) {
+    throw new HttpError(400, "The booking end must be after the start.");
+  }
+};
+
 const haveTimesChanged = (stored: EventTimes, { bookingStart, bookingEnd }: Partial<EventTimes>): boolean =>
   (bookingStart !== undefined && bookingStart.getTime() !== stored.bookingStart.getTime()) ||
   (bookingEnd !== undefined && bookingEnd.getTime() !== stored.bookingEnd.getTime());
@@ -18,8 +24,5 @@ export const assertTimesAllowed = (stored: EventTimes, next: Partial<EventTimes>
   }
 
   const { bookingStart = stored.bookingStart, bookingEnd = stored.bookingEnd } = next;
-
-  if (bookingEnd <= bookingStart) {
-    throw new HttpError(400, "The booking end must be after the start.");
-  }
+  assertEndsAfterStart({ bookingStart, bookingEnd });
 };

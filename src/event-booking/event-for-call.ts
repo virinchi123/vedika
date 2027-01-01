@@ -61,10 +61,6 @@ const createAndTag = async (
     throw new HttpError(400, "Choose the muhurat date and time.");
   }
 
-  if (payload.bookingEnd <= payload.bookingStart) {
-    throw new HttpError(400, "The booking must end after it starts.");
-  }
-
   const eventBooking = await createEventBookingWithin(tx, {
     ...payload,
     mode: call.interactionType === "PHONE_OUT" ? "PHONE_OUT" : "PHONE_IN",

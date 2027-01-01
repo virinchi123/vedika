@@ -1,6 +1,7 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import { ensureObject, parseId } from "../lib/crud-validation.js";
+import { decimalPattern, largestAmount } from "../lib/money.js";
 import type { ServiceUpdatePayload } from "./service.service.js";
 
 const editableFields = [
@@ -9,8 +10,6 @@ const editableFields = [
   "deduction",
 ] as const;
 const editableFieldSet = new Set<string>(editableFields);
-
-const decimalPattern = /^-?\d+(?:\.\d{1,2})?$/;
 
 const parseOptionalDecimalField = (
   value: unknown,
@@ -37,11 +36,18 @@ const parseOptionalDecimalField = (
     throw new HttpError(400, `${fieldName} must be a decimal string with up to 2 decimal places or null.`);
   }
 
-  if (!decimalPattern.test(normalizedValue)) {
+  // Amounts below 0 are refused with a message of their own.
+  if (!decimalPattern.test(normalizedValue.replace(/^-/, ""))) {
     throw new HttpError(400, `${fieldName} must be a decimal string with up to 2 decimal places or null.`);
   }
 
-  return new Prisma.Decimal(normalizedValue);
+  const amount = new Prisma.Decimal(normalizedValue);
+
+  if (amount.greaterThan(largestAmount)) {
+    throw new HttpError(400, `${fieldName} must be at most ${largestAmount.toFixed(2)}.`);
+  }
+
+  return amount;
 };
 
 export const parseServiceId = (value: unknown): string => {

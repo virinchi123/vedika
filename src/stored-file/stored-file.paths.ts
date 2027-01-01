@@ -11,6 +11,7 @@ const documentFolder = "(?:pdfs|images|files|service-invoices|payment-proofs|voi
 const eventFilePattern = new RegExp(`^(?:documents/(${id})/${documentFolder}|walk-ins/(${id}))/${id}\\.([a-z0-9]{1,15})$`);
 const newDocumentExtensions = ["pdf", "jpg", "jpeg", "png", "webp", "heic", "heif", "doc", "docx", "xls", "xlsx"];
 const eventFolderPattern = new RegExp(`^(?:documents|walk-ins)/(${id})/`);
+const registrablePattern = /^documents\/(?!service-packages\/)[^/]+\/(?!voice-notes(?:\/|$))/;
 const eventBookingIdPattern = new RegExp(`^${id}$`);
 
 export const isEventBookingId = (value: unknown): value is string =>
@@ -49,8 +50,8 @@ export const parseDeletablePath = (value: unknown): string => {
 
 export const notADocumentOfEventError = () => new HttpError(400, "This file isn't a document of this event.");
 
-/** A document that can be removed from its event. Older ones may lie in other folders than new ones. */
-export const parseEventDocumentPath = (value: unknown, eventBookingId: string): string => {
+/** Older files may lie in other folders of the event than new ones. */
+const parsePathInEvent = (value: unknown, eventBookingId: string): { gcsPath: string; folder: string | undefined } => {
   const gcsPath = parseDeletablePath(value);
   const eventFolder = `documents/${eventBookingId}/`;
 
@@ -58,7 +59,28 @@ export const parseEventDocumentPath = (value: unknown, eventBookingId: string): 
     throw notADocumentOfEventError();
   }
 
-  if (["service-invoices/", "voice-notes/"].some((folder) => gcsPath.startsWith(eventFolder + folder))) {
+  return { gcsPath, folder: gcsPath.slice(eventFolder.length).split("/")[0] };
+};
+
+/** Whether an event can have this file registered. A voice note is saved with its interaction instead. */
+export const isRegistrablePath = (gcsPath: string): boolean => registrablePattern.test(gcsPath);
+
+/** A file that can be registered for its event. */
+export const parseEventFilePath = (value: unknown, eventBookingId: string): string => {
+  const { gcsPath } = parsePathInEvent(value, eventBookingId);
+
+  if (!isRegistrablePath(gcsPath)) {
+    throw notADocumentOfEventError();
+  }
+
+  return gcsPath;
+};
+
+/** A document that can be removed from its event. */
+export const parseEventDocumentPath = (value: unknown, eventBookingId: string): string => {
+  const { gcsPath, folder } = parsePathInEvent(value, eventBookingId);
+
+  if (folder === "service-invoices" || folder === "voice-notes") {
     throw new HttpError(400, "Vendor invoices and voice notes can't be changed here.");
   }
 

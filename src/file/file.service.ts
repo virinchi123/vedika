@@ -3,7 +3,7 @@ import type { FileSelect } from "../generated/prisma/models/File.js";
 import { prisma } from "../lib/prisma.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { keepStoredFile } from "../stored-file/stored-file.service.js";
-import { fileUseSelect, isDocumentOfEvent } from "./event-documents.js";
+import { fileUseSelect, isDocumentOfEvent } from "./file-use.js";
 
 const fileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",

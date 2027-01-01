@@ -14,7 +14,12 @@ import {
 } from "../src/stored-file/stored-file.service.js";
 import { GoogleStoredFileStorage, type StoredFileStorage } from "../src/stored-file/stored-file.storage.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
-import { api, authenticateAs, setupIntegrationTestLifecycle } from "./integration-test-utils.js";
+import {
+  api,
+  authenticateAs,
+  setupIntegrationTestLifecycle,
+  waitForBlockedStatement,
+} from "./integration-test-utils.js";
 import { MemoryStorage } from "./memory-storage.js";
 
 const gcsPath = "documents/event-1/pdfs/menu.pdf";
@@ -772,6 +777,117 @@ describe("POST /stored-files/deletions", () => {
       assert.equal(storage.files.size, 0);
       assert.deepEqual(storage.calls, ["remove"]);
     }
+  });
+
+  describe("of a file that is in use", () => {
+    const addPayment = async (removedAt: Date | null = null) => {
+      await prisma.payment.create({
+        data: {
+          mode: "UPI",
+          amount: "10.00",
+          date: new Date("2026-04-12"),
+          kind: "CUSTOMER",
+          removedAt,
+          paymentProofFile: { connectOrCreate: { where: { gcsPath }, create: { gcsPath, extension: "pdf" } } },
+          service: {
+            create: {
+              serviceProvider: { create: { name: "Lights", commissionRate: 10 } },
+              eventBooking: {
+                create: {
+                  mode: "PHONE_IN",
+                  bookingStart: new Date("2026-04-20T10:00:00.000Z"),
+                  bookingEnd: new Date("2026-04-20T12:00:00.000Z"),
+                  customerName: "Priya Sharma",
+                  phoneNumber1: "9876543210",
+                  eventStatus: { create: { name: "Follow-up" } },
+                  eventType: { create: { name: "Wedding" } },
+                },
+              },
+            },
+          },
+        },
+      });
+    };
+    const addPackage = async () => {
+      await prisma.servicePackage.create({
+        data: {
+          name: "Gold",
+          vendorPrice: "1.00",
+          customerPrice: "2.00",
+          files: { create: { gcsPath, extension: "pdf" } },
+          serviceCategoryGrade: {
+            create: {
+              serviceCategory: { create: { name: "Lighting" } },
+              serviceGrade: { create: { name: "A" } },
+            },
+          },
+        },
+      });
+    };
+    const addVoiceNote = async () => {
+      await prisma.voiceNote.create({
+        data: {
+          file: { create: { gcsPath, extension: "m4a" } },
+          customerInteraction: {
+            create: { interactionType: "WALK_IN", occurredAt: new Date("2026-04-20T10:00:00.000Z") },
+          },
+        },
+      });
+    };
+
+    for (const [use, addUse] of [
+      ["the proof of a payment", addPayment],
+      ["an attachment of a service package", addPackage],
+      ["the voice note of an interaction", addVoiceNote],
+    ] as const) {
+      it(`keeps ${use}`, async () => {
+        storage.add(gcsPath);
+        await addUse();
+        const before = await prisma.file.findMany();
+
+        const response = await remove({ gcsPath });
+
+        assert.equal(response.status, 409, response.text);
+        assert.deepEqual(response.body, { error: `This file is ${use}, so it can't be deleted.` });
+        assert.deepEqual([...storage.files.keys()], [gcsPath]);
+        assert.deepEqual(await prisma.file.findMany(), before);
+      });
+    }
+
+    it("deletes the proof of a payment that was removed", async () => {
+      storage.add(gcsPath);
+      await addPayment(new Date("2026-04-13"));
+
+      assert.equal((await remove({ gcsPath })).status, 204);
+      assert.equal(storage.files.size, 0);
+    });
+
+    it("keeps a file that a payment which is still being saved takes as its proof", async () => {
+      storage.add(gcsPath);
+      await addPayment(new Date("2026-04-13"));
+      const accessToken = await authenticateAs("MANAGER");
+      let pending: Promise<Response> | undefined;
+
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "File" WHERE "gcsPath" = ${gcsPath} FOR KEY SHARE`;
+        await tx.payment.updateMany({ data: { removedAt: null } });
+        // Calling then() is what sends it.
+        pending = post(accessToken, "deletions", { gcsPath }).then((response) => response);
+        await waitForBlockedStatement('SELECT "id" FROM "File"');
+      });
+
+      assert.equal((await pending!).status, 409);
+      assert.deepEqual([...storage.files.keys()], [gcsPath]);
+    });
+
+    it("deletes a saved document and records that it was removed, so that it can't become a proof", async () => {
+      storage.add(gcsPath);
+      const { id } = await prisma.file.create({ data: { gcsPath, extension: "pdf" } });
+
+      assert.equal((await remove({ gcsPath })).status, 204);
+      assert.equal(storage.files.size, 0);
+      assert.notEqual((await prisma.file.findUniqueOrThrow({ where: { id } })).removedAt, null);
+    });
   });
 
   it("refuses onlyIfUnsaved when it isn't true or false", async () => {

@@ -1614,10 +1614,11 @@ paths:
         The same request can be sent again: a path that is already registered for the same event answers 200 with the
         file that is there, and changes nothing in it, also when `extension` or `originalName` is different.
 
-        A document that was removed from this event with `PATCH /event-bookings/{id}` comes back when its path is
-        registered again: it keeps its `id`, takes the new `originalName`, is listed again and can be the proof of a
-        payment. For that the file must be stored, so upload it again first. It gets the label `restoredAt`, and a
-        deletion that still belongs to the removal then leaves it alone.
+        A document that was removed from this event with `PATCH /event-bookings/{id}`, or deleted with
+        `POST /stored-files/deletions`, comes back when its path is registered again: it keeps its `id`, takes the new
+        `originalName`, is listed again and can be the proof of a payment. For that the file must be stored, so upload it
+        again first. It gets the label `restoredAt`, and a deletion that still belongs to the removal then leaves it
+        alone.
       security:
         - bearerAuth: []
       requestBody:
@@ -1897,6 +1898,11 @@ paths:
         is kept. A path that was deleted that way counts as removed, so a later request can't save it: upload the file
         again with another path. When the storage fails, the path can already count as removed. The same request then
         answers 204 and leaves the file, which isn't listed.
+
+        Without `onlyIfUnsaved`, a file that is still needed can't be deleted: the proof of a payment that wasn't
+        removed, a file of a service package and the voice note of an interaction. A document of an event can be deleted.
+        If its path has a record, the document then counts as removed, so it isn't listed and can't become the proof of a
+        payment, also when the storage fails. The same request can be sent again.
       security:
         - bearerAuth: []
       requestBody:
@@ -1917,6 +1923,14 @@ paths:
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
+        '409':
+          description: The file is the proof of a payment, or belongs to a service package or an interaction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This file is the proof of a payment, so it can't be deleted.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':

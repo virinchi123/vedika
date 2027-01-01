@@ -1,4 +1,5 @@
 import { HttpError } from "../auth/http-error.js";
+import { releaseFile } from "../file/release-file.js";
 import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
 import { draftState } from "./stored-file.labels.js";
@@ -250,8 +251,14 @@ const deleteUnsavedFile = async (gcsPath: string): Promise<void> => {
 };
 
 /** Also succeeds if the file is already gone, or stays because `onlyIfUnsaved` is set and the path has a record. */
-export const deleteStoredFile = ({ gcsPath, onlyIfUnsaved }: StoredFileDeletionInput): Promise<void> =>
-  onlyIfUnsaved ? deleteUnsavedFile(gcsPath) : callStorage("remove", () => storage.remove(gcsPath));
+export const deleteStoredFile = async ({ gcsPath, onlyIfUnsaved }: StoredFileDeletionInput): Promise<void> => {
+  if (onlyIfUnsaved) {
+    return deleteUnsavedFile(gcsPath);
+  }
+
+  await releaseFile(gcsPath);
+  await callStorage("remove", () => storage.remove(gcsPath));
+};
 
 /**
  * Gives a function that deletes the file as it is now. However late it runs, it leaves a file that was uploaded again

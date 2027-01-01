@@ -5,10 +5,8 @@ import type {
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildOccurredAtDescCursorOrderBy,
-  buildOccurredAtDescCursorWhere,
   buildCursorPage,
-  getOccurredAtCursor,
+  occurredAtPaging,
   type OccurredAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -128,7 +126,7 @@ export const listCallRecords = async ({
   toDate,
 }: ListCallRecordsInput): Promise<ListCallRecordsResponse> => {
   const whereConditions: Prisma.CallRecordWhereInput[] = [];
-  const cursorWhere = buildOccurredAtDescCursorWhere(cursor);
+  const cursorWhere = occurredAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -172,7 +170,7 @@ export const listCallRecords = async ({
           : {
               AND: whereConditions,
             },
-    orderBy: buildOccurredAtDescCursorOrderBy(),
+    orderBy: occurredAtPaging.orderBy,
     take: limit + 1,
     select: callRecordSelect,
   });
@@ -180,6 +178,6 @@ export const listCallRecords = async ({
   return buildCursorPage({
     items: callRecords.map(toCallRecordResponse),
     limit,
-    getCursor: getOccurredAtCursor,
+    getCursor: occurredAtPaging.getCursor,
   });
 };

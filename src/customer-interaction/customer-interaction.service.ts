@@ -8,10 +8,8 @@ import { HttpError } from "../auth/http-error.js";
 import { eventBookingNotFoundError } from "../event-booking/event-booking-lock.js";
 import { formatIndianClock, toIndianClock } from "../lib/day-in-india.js";
 import {
-  buildOccurredAtDescCursorOrderBy,
-  buildOccurredAtDescCursorWhere,
   buildCursorPage,
-  getOccurredAtCursor,
+  occurredAtPaging,
   type CursorListResult,
   type CursorPageParams,
   type OccurredAtCursor,
@@ -369,7 +367,7 @@ export const listCustomerInteractions = async ({
   }
 
   const whereConditions: Prisma.CustomerInteractionWhereInput[] = [];
-  const cursorWhere = buildOccurredAtDescCursorWhere(cursor);
+  const cursorWhere = occurredAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -429,7 +427,7 @@ export const listCustomerInteractions = async ({
             : {
                 AND: whereConditions,
               },
-      orderBy: buildOccurredAtDescCursorOrderBy(),
+      orderBy: occurredAtPaging.orderBy,
       take: limit + 1,
     },
     state,
@@ -438,7 +436,7 @@ export const listCustomerInteractions = async ({
   return buildCursorPage({
     items: customerInteractions,
     limit,
-    getCursor: getOccurredAtCursor,
+    getCursor: occurredAtPaging.getCursor,
   });
 };
 

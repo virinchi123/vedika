@@ -19,10 +19,10 @@ export type CreatedAtCursor = {
   id: string;
 };
 
-export type OccurredAtCursor = {
-  occurredAt: Date;
-  id: string;
-};
+/** Where a page ends in a list that is sorted by this date and then by id. */
+export type DateCursor<TField extends string> = Record<TField, Date> & { id: string };
+
+export type OccurredAtCursor = DateCursor<"occurredAt">;
 
 export type PageInfo = {
   limit: number;
@@ -180,39 +180,39 @@ export const getCreatedAtCursor = <TItem extends CreatedAtCursor>(item: TItem): 
   };
 };
 
-export const parseOccurredAtCursor = (value: string, fieldName = "cursor"): OccurredAtCursor => {
-  const decodedCursor = decodeCursor<Record<string, unknown>>(value, fieldName);
-  const id = parseOptionalQueryString(decodedCursor.id, `${fieldName}.id`);
-
-  if (id === null || !id.trim()) {
-    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
-  }
-
-  return { occurredAt: parseCursorDate(decodedCursor.occurredAt, fieldName), id: id.trim() };
-};
-
-export const buildOccurredAtDescCursorWhere = (cursor: OccurredAtCursor | null) => {
-  if (cursor === null) {
-    return undefined;
-  }
+/** For a list that has the newest first by this date. Those with the same date are sorted by id. */
+export const createNewestFirstPaging = <TField extends string>(dateField: TField) => {
+  const withDate = <TValue>(value: TValue) => ({ [dateField]: value }) as Record<TField, TValue>;
 
   return {
-    OR: [
-      { occurredAt: { lt: cursor.occurredAt } },
-      { occurredAt: cursor.occurredAt, id: { lt: cursor.id } },
-    ],
+    parseCursor: (value: string): DateCursor<TField> => {
+      const decodedCursor = decodeCursor<Record<string, unknown>>(value, "cursor");
+      const id = parseOptionalQueryString(decodedCursor.id, "cursor.id");
+
+      if (id === null || !id.trim()) {
+        throw new HttpError(400, "cursor must be a valid cursor.");
+      }
+
+      return { ...withDate(parseCursorDate(decodedCursor[dateField], "cursor")), id: id.trim() };
+    },
+
+    buildCursorWhere: (cursor: DateCursor<TField> | null) =>
+      cursor === null
+        ? undefined
+        : {
+            OR: [
+              withDate({ lt: cursor[dateField] }),
+              { ...withDate(cursor[dateField]), id: { lt: cursor.id } },
+            ],
+          },
+
+    orderBy: [withDate("desc" as const), { id: "desc" as const }],
+
+    getCursor: (item: DateCursor<TField>): DateCursor<TField> => ({ ...withDate(item[dateField]), id: item.id }),
   };
 };
 
-export const buildOccurredAtDescCursorOrderBy = () => [
-  { occurredAt: "desc" as const },
-  { id: "desc" as const },
-];
-
-export const getOccurredAtCursor = <TItem extends OccurredAtCursor>(item: TItem): OccurredAtCursor => ({
-  occurredAt: item.occurredAt,
-  id: item.id,
-});
+export const occurredAtPaging = createNewestFirstPaging("occurredAt");
 
 export const buildCursorPage = <TItem, TCursor>({
   items,

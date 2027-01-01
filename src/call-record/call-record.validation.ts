@@ -3,7 +3,7 @@ import { HttpError } from "../auth/http-error.js";
 import { ensureObject, parseId } from "../lib/crud-validation.js";
 import { parseDay, parseOptionalDayRange } from "../lib/date-validation.js";
 import { addMonths, getDayInIndia } from "../lib/day-in-india.js";
-import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
+import { occurredAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import { normalizeIndianPhoneNumber } from "../lib/phone-number.js";
 import type {
   CallRecordListCursor,
@@ -20,7 +20,7 @@ const parseOptionalPhoneNumber = (value: unknown, fieldName: string): string | n
 };
 
 const parseCallRecordListCursor = (value: string): CallRecordListCursor => {
-  return parseOccurredAtCursor(value);
+  return occurredAtPaging.parseCursor(value);
 };
 
 export const parseCallRecordId = (value: unknown): string => {

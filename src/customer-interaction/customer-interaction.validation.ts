@@ -11,7 +11,7 @@ import {
   parseRequiredText,
 } from "../lib/crud-validation.js";
 import { parseDayRange, parseOptionalDayRange, parseRequiredDateTime } from "../lib/date-validation.js";
-import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
+import { occurredAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import { callStates, type CallPeriod, type CallState } from "./call-list.js";
 import type {
   CreateCustomerInteractionInput,
@@ -149,7 +149,7 @@ const parseUpdateCustomerInteractionPayload = (
 const parseCustomerInteractionListCursor = (
   value: string,
 ): CustomerInteractionListCursor => {
-  return parseOccurredAtCursor(value);
+  return occurredAtPaging.parseCursor(value);
 };
 
 const filtersReplacedByState = ["ignored", "unlinkedOnly", "eventBookingId"];

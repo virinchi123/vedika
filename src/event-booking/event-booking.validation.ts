@@ -16,6 +16,7 @@ import {
   parseRequiredDateTime,
 } from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { bookingStartPaging, type ListBookedServicesInput } from "./booked-services.js";
 import type {
   EventBookingListCursor,
   EventBookingPayload,
@@ -86,6 +87,9 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
     phoneNumber: parseOptionalText(query.phoneNumber, "phoneNumber"),
   };
 };
+
+export const parseListBookedServicesInput = (value: unknown): ListBookedServicesInput =>
+  parseCursorPageParams(value, { parseCursor: bookingStartPaging.parseCursor });
 
 const parseNewEventFields = (payload: Record<string, unknown>): Omit<EventBookingPayload, "mode"> => {
   return {

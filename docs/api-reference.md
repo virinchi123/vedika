@@ -1,6 +1,6 @@
 # Vedika API Reference
 
-Vedika exposes `85` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `57` protected business routes, and `1` route for Cloud Scheduler.
+Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user administration routes, `4` service category routes, `2` service grade routes, `6` role assignment routes, `6` stored file routes, `58` protected business routes, and `1` route for Cloud Scheduler.
 
 ## Shared Conventions
 
@@ -2402,6 +2402,53 @@ Finds event bookings by a day or by the customer's name, for tagging a call. It 
 - `eventCards` have the shape of [GET /customer-interactions/{id}/event-suggestions](#get-customer-interactionsidevent-suggestions). `total` counts the matches on all pages. A page past the last one has no `eventCards`.
 - Common errors:
   - `400` both `day` and `name`, a `day` that doesn't exist, a `name` that is too long or has no letter or digit, or a `page` that isn't a whole number from 1
+  - `401` missing or invalid bearer token
+  - `403` the user's roles don't allow this action
+
+### GET /event-bookings/booked-services
+
+Lists the booked events with their linked providers and the amounts of each service, using cursor pagination. An event is booked while its status has the type `CONFIRMED` or `CLOSED`, also when that status is disabled. The one with the latest `bookingStart` is first, and those with the same start are sorted by `id` descending.
+
+- Auth: bearer access token required
+- Query params:
+  - `limit?: integer`
+  - `cursor?: string`
+- Success `200`:
+
+```json
+{
+  "eventBookings": [
+    {
+      "id": "uuid",
+      "customerName": "Priya Sharma",
+      "eventTypeId": "uuid",
+      "eventStatusId": "uuid",
+      "bookingStart": "2026-04-20T10:00:00.000Z",
+      "bookingEnd": "2026-04-20T12:00:00.000Z",
+      "serviceProviderIds": [
+        "uuid"
+      ],
+      "services": [
+        {
+          "id": "uuid",
+          "serviceProviderId": "uuid",
+          "contractedAmount": "12000.00",
+          "customerPaidAmount": "11800.00",
+          "grossCommission": "1200.00",
+          "deduction": "50.00",
+          "commissionPaidAmount": "1150.00"
+        }
+      ]
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+- `services` has the same fields and number format as in [GET /event-bookings/{id}](#get-event-bookingsid). An amount that isn't set is `null`.
+- `nextCursor` is the `cursor` of the next page, and `null` on the last one. This list has no `pageInfo`.
+- Common errors:
+  - `400` invalid `limit` or `cursor`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
 

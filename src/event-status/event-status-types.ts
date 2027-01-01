@@ -7,3 +7,6 @@ export const eventStatusTypeLabels: Record<EventStatusType, string> = {
   CANCELLED: "Cancelled",
   CLOSED_LOST: "Closed-Lost",
 };
+
+/** An event counts as booked while its status has one of these types. */
+export const bookedStatusTypes: readonly EventStatusType[] = ["CONFIRMED", "CLOSED"];

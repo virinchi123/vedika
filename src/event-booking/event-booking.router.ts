@@ -3,6 +3,7 @@ import type { Request } from "express";
 import { isAllowed } from "../access/permissions.js";
 import { createCrudRouter } from "../lib/crud-router.js";
 import { asyncHandler } from "../lib/async-handler.js";
+import { listBookedServices } from "./booked-services.js";
 import { changeEventBooking } from "./event-booking-changes.service.js";
 import { parseEventBookingChangesInput } from "./event-booking-changes.validation.js";
 import {
@@ -17,6 +18,7 @@ import {
   parseChangeEventBookingStatusInput,
   parseCreateEventBookingInput,
   parseEventBookingId,
+  parseListBookedServicesInput,
   parseListEventBookingsInput,
   parseSearchEventsInput,
   parseUpdateEventBookingInput,
@@ -39,6 +41,14 @@ export const eventBookingRouter = createCrudRouter({
     handler: deleteEventBooking,
   },
 });
+
+// Before the route with an id, which would take it.
+eventBookingRouter.get(
+  "/booked-services",
+  asyncHandler(async (request, response) => {
+    response.status(200).json(await listBookedServices(parseListBookedServicesInput(request.query)));
+  }),
+);
 
 eventBookingRouter.get(
   "/:id",

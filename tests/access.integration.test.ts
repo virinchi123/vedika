@@ -202,6 +202,7 @@ const buildRequests = (records: Awaited<ReturnType<typeof createRecords>>): Reco
 
   return {
     "GET /event-bookings": {},
+    "GET /event-bookings/booked-services": {},
     "GET /event-bookings/:id": { id: records.eventBooking.id },
     // Before the others that change this event, or it would be out of date.
     "PATCH /event-bookings/:id": {

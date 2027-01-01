@@ -2433,6 +2433,35 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
+  /event-bookings/booked-services:
+    get:
+      tags: [Event Bookings]
+      operationId: listBookedServices
+      summary: List the booked events with their services
+      description: |
+        Returns the booked events with their linked providers and the amounts of each service, using cursor pagination.
+        An event is booked while its status has the type `CONFIRMED` or `CLOSED`, also when that status is disabled.
+
+        The one with the latest `bookingStart` is first. Those with the same start are sorted by `id` descending.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+      responses:
+        '200':
+          description: One page of the booked events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookedServicesEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+
   /event-bookings/{id}:
     get:
       tags: [Event Bookings]
@@ -5722,6 +5751,55 @@ components:
             $ref: '#/components/schemas/EventBooking'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'
+
+    BookedServicesEnvelope:
+      type: object
+      required: [eventBookings, nextCursor]
+      properties:
+        eventBookings:
+          type: array
+          items:
+            type: object
+            required:
+              [
+                id,
+                customerName,
+                eventTypeId,
+                eventStatusId,
+                bookingStart,
+                bookingEnd,
+                serviceProviderIds,
+                services
+              ]
+            properties:
+              id:
+                type: string
+              customerName:
+                type: string
+              eventTypeId:
+                type: string
+              eventStatusId:
+                type: string
+              bookingStart:
+                type: string
+                format: date-time
+              bookingEnd:
+                type: string
+                format: date-time
+              serviceProviderIds:
+                type: array
+                description: Linked service-provider ids sorted ascending by id.
+                items:
+                  type: string
+              services:
+                type: array
+                description: Backing service rows sorted ascending by `serviceProviderId`.
+                items:
+                  $ref: '#/components/schemas/EventBookingService'
+        nextCursor:
+          type: string
+          nullable: true
+          description: The `cursor` of the next page. Is `null` on the last one.
 
     CustomerInteractionRequest:
       type: object

@@ -27,6 +27,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `GET /customer-interactions/{id}/event-suggestions` needs Admin or Manager, because it is part of tagging a call.
   - Elsewhere, `GET` and `HEAD` need Admin, Manager or Viewer. Every other method needs Admin or Manager.
   - Only an Admin can change the booking start and end of a saved event. See [PUT /event-bookings/{id}](#put-event-bookingsid).
+  - Only an Admin can choose the colour of an event type. See [Event Types](#event-types).
   - Anyone else gets `403` with `You are not authorized to perform this action.`, before the request is validated or any record is looked up. Only a body that can't be read is rejected earlier, as described next.
 - On every endpoint, a request body that can't be read is rejected before authentication and any other check:
   - `400` with `Request body must be valid JSON.`
@@ -56,6 +57,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
   - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, and the linked events when `eventBookingIds` is
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
+  - `PUT /event-types/{id}` keeps the colour when `color` is omitted
   - `PUT /payments/{id}` keeps an omitted `amount`
   - `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list
   - `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted
@@ -100,6 +102,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - `EventBookingMode`: `PHONE_IN`, `WALK_IN`, `PHONE_OUT`. The mode of an event made from a call is that call's direction; missed and unknown calls count as `PHONE_IN`.
 - `EventServiceMode`: `ALA_CARTE`, `PACKAGE_DRIVEN`
 - `EventStatusType`: `PURSUIT`, `CONFIRMED`, `CLOSED`, `CANCELLED`, `CLOSED_LOST`
+- `EventTypeColor`: `PINK`, `DARK_TEAL`, `LIGHT_BLUE`, `DARK_RED`, `OLIVE`, `STEEL_BLUE`, `ROYAL_BLUE`, `DARK_PURPLE`, `MAUVE`, `GREEN`, `ORANGE`, `VIOLET`
 - `EventMatchWindow`: `ONE_WEEK`, `TWO_WEEKS`, `ONE_MONTH`, `THREE_MONTHS`, `SIX_MONTHS`, `ONE_YEAR`
 - `CustomerInteractionType`: `WALK_IN`, `PHONE_IN`, `PHONE_OUT`, `MISSED_CALL`
 - `FollowupType`: `BOOKING`, `SERVICE`
@@ -1227,6 +1230,8 @@ Changes the start times and lengths of base types, and enables or disables them.
 
 Each event type belongs to an event base type, which holds its default start time and length. Event types can't be deleted, only disabled, so existing events keep theirs. `position` is the place in the list, counted from 1, without gaps or repeats.
 
+`color` is an `EventTypeColor` and never `null`. Only an Admin can choose it, and several event types can have the same one. An event type that nobody chose a colour for has the one that the fewest event types had, and of those the first in the order of `EventTypeColor`. It keeps that colour until an Admin changes it.
+
 ### GET /event-types
 
 Lists every event type, enabled or disabled, in the order that staff chose and without pagination.
@@ -1241,6 +1246,7 @@ Lists every event type, enabled or disabled, in the order that staff chose and w
       "id": "uuid",
       "name": "Hindu Marriage",
       "enabled": true,
+      "color": "PINK",
       "position": 1,
       "eventBaseType": {
         "id": "uuid",
@@ -1264,7 +1270,7 @@ Lists every event type, enabled or disabled, in the order that staff chose and w
 
 ### POST /event-types
 
-Creates an enabled event type at the end of the list. Both fields are required.
+Creates an enabled event type at the end of the list. `name` and `eventBaseTypeId` are required. `color` can be left out, and then the event type gets the colour that the fewest event types have, counting disabled ones. Only an Admin can send a `color`.
 
 - Auth: bearer access token required
 - Request body:
@@ -1272,7 +1278,8 @@ Creates an enabled event type at the end of the list. Both fields are required.
 ```json
 {
   "name": "Conference",
-  "eventBaseTypeId": "uuid"
+  "eventBaseTypeId": "uuid",
+  "color": "OLIVE"
 }
 ```
 
@@ -1284,6 +1291,7 @@ Creates an enabled event type at the end of the list. Both fields are required.
     "id": "uuid",
     "name": "Conference",
     "enabled": true,
+    "color": "OLIVE",
     "position": 2,
     "eventBaseType": {
       "id": "uuid",
@@ -1305,9 +1313,10 @@ Creates an enabled event type at the end of the list. Both fields are required.
   - `400` with `Event type name is required.` or `Event type name must be 80 characters or fewer.`
   - `400` with `Event type name must not contain control characters.`
   - `400` with `eventBaseTypeId is required.`, `eventBaseTypeId must be a string.` or `eventBaseTypeId must not contain control characters.`
+  - `400` with `color must be one of PINK, DARK_TEAL, LIGHT_BLUE, DARK_RED, OLIVE, STEEL_BLUE, ROYAL_BLUE, DARK_PURPLE, MAUVE, GREEN, ORANGE, VIOLET.`, also for `null`
   - `400` with `This event base type is disabled. Choose another.`
   - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
+  - `403` the user's roles don't allow this action, or with `Only an Admin can choose the colour of an event type.`
   - `404` with `Event base type not found.`
   - `409` with `An Event Type with this name already exists. Please enter a different name.` Names are unique across all base types, counting disabled event types. Names that differ only in capitals, in outer spaces, in how an accent is encoded, or in zero-width spaces count as the same.
 
@@ -1347,6 +1356,8 @@ Puts event types in a new order, and enables or disables them. Every change in t
 
 Replaces the name and the base type of an event type. Both are always required. Its place in the list, and whether it is enabled, stay the same.
 
+An event type keeps its colour when `color` is left out. Only an Admin can change it. Anyone who can change event types can send the colour that the event type already has.
+
 - Auth: bearer access token required
 - Path params:
   - `id: string`
@@ -1355,7 +1366,8 @@ Replaces the name and the base type of an event type. Both are always required. 
 ```json
 {
   "name": "Workshop",
-  "eventBaseTypeId": "uuid"
+  "eventBaseTypeId": "uuid",
+  "color": "ORANGE"
 }
 ```
 
@@ -1367,6 +1379,7 @@ Replaces the name and the base type of an event type. Both are always required. 
     "id": "uuid",
     "name": "Workshop",
     "enabled": true,
+    "color": "ORANGE",
     "position": 2,
     "eventBaseType": {
       "id": "uuid",
@@ -1388,9 +1401,10 @@ Replaces the name and the base type of an event type. Both are always required. 
   - `400` with `Event type name is required.` or `Event type name must be 80 characters or fewer.`
   - `400` with `Event type name must not contain control characters.`
   - `400` with `eventBaseTypeId is required.`, `eventBaseTypeId must be a string.` or `eventBaseTypeId must not contain control characters.`
+  - `400` with `color must be one of PINK, DARK_TEAL, LIGHT_BLUE, DARK_RED, OLIVE, STEEL_BLUE, ROYAL_BLUE, DARK_PURPLE, MAUVE, GREEN, ORANGE, VIOLET.`, also for `null`
   - `400` with `eventTypeId must not contain control characters.`
   - `401` missing or invalid bearer token
-  - `403` the user's roles don't allow this action
+  - `403` the user's roles don't allow this action, or with `Only an Admin can choose the colour of an event type.`
   - `404` with `Event type not found.` or `Event base type not found.`
   - `409` with `An Event Type with this name already exists. Please enter a different name.` Names are unique across all base types, counting disabled event types. Names that differ only in capitals, in outer spaces, in how an accent is encoded, or in zero-width spaces count as the same.
   - `409` with `This event base type is disabled. Choose another.` when the event type would move to a disabled base type. It can keep the one it has.

@@ -409,6 +409,7 @@ describe("permissions", () => {
     "business.read": ["ADMIN", "MANAGER", "VIEWER"],
     "business.write": ["ADMIN", "MANAGER"],
     "event.changeTimes": ["ADMIN"],
+    "eventType.chooseColor": ["ADMIN"],
   };
 
   for (const [permission, allowedRoles] of Object.entries(rolesByPermission) as Array<[Permission, Role[]]>) {

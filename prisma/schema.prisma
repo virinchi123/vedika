@@ -60,6 +60,22 @@ enum EventMatchWindow {
   ONE_YEAR
 }
 
+/// The order decides which colour is the next free one, so a new colour goes at the end.
+enum EventTypeColor {
+  PINK
+  DARK_TEAL
+  LIGHT_BLUE
+  DARK_RED
+  OLIVE
+  STEEL_BLUE
+  ROYAL_BLUE
+  DARK_PURPLE
+  MAUVE
+  GREEN
+  ORANGE
+  VIOLET
+}
+
 enum StaffRole {
   ADMIN
   MANAGER
@@ -278,6 +294,8 @@ model EventType {
   name                        String
   enabled                     Boolean                      @default(true)
   position                    Int?
+  /// Null until the next change of any event type stores the colour that fillColors gives it.
+  color                       EventTypeColor?
   /// The default is Other Functions, for the previous backend version, which doesn't send a base type.
   eventBaseTypeId             String                       @default("5be87c96-240a-4ee5-a389-5d4adcafb09e")
   updatedAt                   DateTime                     @updatedAt

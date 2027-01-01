@@ -17,6 +17,8 @@ info:
     read them, except for the event suggestions of a call and the search for event bookings. Everyone else gets 403.
     Only Admins can use the /users and /role-assignments routes, and only they can change service categories, service
     grades, and the booking start and end of a saved event.
+
+    Every answer, refusals included, has the header `Cache-Control: no-store`: it must not be stored.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.

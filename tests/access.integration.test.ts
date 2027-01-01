@@ -735,6 +735,43 @@ describe("business routes", () => {
   });
 });
 
+describe("every answer", () => {
+  it("is marked as not to be stored", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    const eventBaseType = await prisma.eventBaseType.findFirstOrThrow();
+    const assertNotStored = async (pendingRequest: ReturnType<typeof send>, status: number, label: string) => {
+      const response = await pendingRequest;
+
+      assert.equal(response.status, status, `${label}: ${response.text}`);
+      assert.equal(response.headers["cache-control"], "no-store", label);
+
+      return response;
+    };
+
+    await assertNotStored(send("GET", "/health", null), 200, "the health check");
+    await assertNotStored(send("GET", "/event-types", null), 401, "a refusal");
+    await assertNotStored(send("GET", "/no/such/route", accessToken), 404, "an unknown path");
+    await assertNotStored(
+      send("POST", "/event-types", accessToken).type("json").send("{"),
+      400,
+      "a body that can't be read",
+    );
+    await assertNotStored(
+      send("POST", "/event-types", accessToken, { name: "Wedding", eventBaseTypeId: eventBaseType.id }),
+      201,
+      "a change",
+    );
+
+    const list = await assertNotStored(send("GET", "/event-types", accessToken), 200, "a list");
+
+    await assertNotStored(
+      send("GET", "/event-types", accessToken).set("If-None-Match", list.headers.etag!),
+      304,
+      "a list that the caller already has",
+    );
+  });
+});
+
 describe("createCrudRouter", () => {
   it("applies the permissions it is given, including to routes added later", async (context) => {
     const router = createCrudRouter({

@@ -6,6 +6,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 
 - Base URL: the app defaults to `http://localhost:3000`, but the port is configurable.
 - Content type: request and response bodies are JSON unless an endpoint returns `204 No Content`.
+- Every answer, refusals included, has the header `Cache-Control: no-store`: it must not be stored.
 - Error envelope:
 
 ```json
@@ -1634,7 +1635,7 @@ A document that was removed from this event with [PATCH /event-bookings/{id}](#p
 
 ## Stored Files
 
-The recordings, documents and voice notes themselves, which are reached by their path in the file storage. An Admin, a Manager and a Viewer can read them. An Admin and a Manager can also upload, bind and delete them, except call recordings. Every answer has the header `Cache-Control: no-store`.
+The recordings, documents and voice notes themselves, which are reached by their path in the file storage. An Admin, a Manager and a Viewer can read them. An Admin and a Manager can also upload, bind and delete them, except call recordings.
 
 A path starts with `call-recordings/incoming/`, `call-recordings/outgoing/`, `documents/` or `walk-ins/`. It has at most 1,024 bytes, no control characters, and no part that is empty, `.` or `..`. A path always travels in the request body, so reading or deleting one file is a `POST` too.
 

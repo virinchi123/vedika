@@ -494,26 +494,19 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
     assert.equal(response.body.error, "Invalid or missing access token.");
   });
 
-  it("deletes payments when the owning event booking is deleted", async () => {
+  it("keeps an event booking that has payments", async () => {
     const accessToken = await registerAndAuthenticate();
     const { service, eventBooking } = await createServiceRecord();
-    const payment = await createPaymentRecord({
-      serviceId: service.id,
-    });
+    await createPaymentRecord({ serviceId: service.id });
+    const before = await readRecords();
 
     const response = await api
       .delete(`/event-bookings/${eventBooking.id}`)
       .set("Authorization", `Bearer ${accessToken}`);
 
-    assert.equal(response.status, 204);
-
-    const storedPayment = await prisma.payment.findUnique({
-      where: {
-        id: payment.id,
-      },
-    });
-
-    assert.equal(storedPayment, null);
+    assertRefused(response, 409, "An event with payments can't be deleted.");
+    assert.deepEqual(await readRecords(), before);
+    assert.equal(await prisma.eventBooking.count(), 1);
   });
 });
 

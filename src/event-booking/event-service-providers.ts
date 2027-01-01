@@ -40,26 +40,52 @@ export const saveWithServiceProviders = async <TResult>(
   }
 };
 
-// Until the transaction ends, payments for these services wait. That can't end in a deadlock: a payment locks only its
-// own service, and never the event.
-const assertServicesCanGo = async (tx: Prisma.TransactionClient, serviceIds: string[]): Promise<void> => {
+/**
+ * The names of the providers of those services that have a payment, or a paid total from before payments were recorded
+ * one by one. Until the transaction ends, payments for all these services wait. That can't end in a deadlock: a payment
+ * locks only its own service, and never the event.
+ */
+const findPaidProviderNames = async (tx: Prisma.TransactionClient, serviceIds: string[]): Promise<string[]> => {
   await lockServicesPaidTotals(tx, serviceIds);
   // A query of its own, because the one that locks doesn't see payments that were saved while it waited.
-  const servicesWithPayments = await tx.service.findMany({
-    where: { id: { in: serviceIds }, payments: { some: { removedAt: null } } },
+  const paidServices = await tx.service.findMany({
+    where: {
+      id: { in: serviceIds },
+      OR: [
+        { payments: { some: { removedAt: null } } },
+        { customerPaidAmount: { gt: 0 } },
+        { commissionPaidAmount: { gt: 0 } },
+      ],
+    },
     select: { serviceProvider: { select: { name: true } } },
   });
 
-  if (servicesWithPayments.length > 0) {
-    const names = servicesWithPayments
-      .map(({ serviceProvider }) => serviceProvider.name)
-      .sort((left, right) => left.localeCompare(right, "en"))
-      .join(", ");
+  return paidServices
+    .map(({ serviceProvider }) => serviceProvider.name)
+    .sort((left, right) => left.localeCompare(right, "en"));
+};
 
+const assertServicesCanGo = async (tx: Prisma.TransactionClient, serviceIds: string[]): Promise<void> => {
+  const names = await findPaidProviderNames(tx, serviceIds);
+
+  if (names.length > 0) {
     throw new HttpError(
       409,
-      `${names} can't be taken off this event, because payments are recorded for them.`,
+      `${names.join(", ")} can't be taken off this event, because payments are recorded for them.`,
     );
+  }
+};
+
+/** Call this only while the event is locked, so that it gets no other services. */
+export const assertEventHasNoPayments = async (tx: Prisma.TransactionClient, eventBookingId: string): Promise<void> => {
+  const services = await tx.service.findMany({ where: { eventBookingId }, select: { id: true } });
+  const names = await findPaidProviderNames(
+    tx,
+    services.map(({ id }) => id),
+  );
+
+  if (names.length > 0) {
+    throw new HttpError(409, "An event with payments can't be deleted.");
   }
 };
 

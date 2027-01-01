@@ -1057,10 +1057,8 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
         serviceProviderId: originalProvider.id,
         eventBookingId: existingEventBooking.id,
         contractedAmount: new Prisma.Decimal("5000.00"),
-        customerPaidAmount: new Prisma.Decimal("4900.00"),
         grossCommission: new Prisma.Decimal("500.00"),
         deduction: new Prisma.Decimal("25.00"),
-        commissionPaidAmount: new Prisma.Decimal("475.00"),
       },
     });
 
@@ -1958,7 +1956,14 @@ describe("event types on events", { skip: !eventBookingTableExists }, () => {
 describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
   type PaymentRow = { kind: PaymentKind; removedAt?: Date };
 
-  const createVendor = async (eventBookingId: string, name: string, payments: PaymentRow[] = []) => {
+  type Totals = { customerPaidAmount?: string; commissionPaidAmount?: string };
+
+  const createVendor = async (
+    eventBookingId: string,
+    name: string,
+    payments: PaymentRow[] = [],
+    totals: Totals = {},
+  ) => {
     const vendor = await createServiceProviderRecord(name);
     await prisma.eventBooking.update({
       where: { id: eventBookingId },
@@ -1968,6 +1973,7 @@ describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
       data: {
         serviceProviderId: vendor.id,
         eventBookingId,
+        ...totals,
         payments: {
           create: payments.map((payment) => ({
             mode: "CASH",
@@ -1984,6 +1990,9 @@ describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
 
   const stayMessage = (names: string) =>
     `${names} can't be taken off this event, because payments are recorded for them.`;
+  const deleteEvent = (accessToken: string, id: string) =>
+    api.delete(`/event-bookings/${id}`).set("Authorization", `Bearer ${accessToken}`);
+  const deleteMessage = "An event with payments can't be deleted.";
 
   for (const kind of ["CUSTOMER", "COMMISSION", "UNSORTED"] as const) {
     it(`keeps a vendor that has payments: ${kind}`, async () => {
@@ -2005,6 +2014,74 @@ describe("vendors with payments", { skip: !eventBookingTableExists }, () => {
       assert.deepEqual(await readEvent(id), before);
     });
   }
+
+  // A total can be older than the payments that it would consist of.
+  for (const totals of [{ customerPaidAmount: "7000.00" }, { commissionPaidAmount: "300.00" }]) {
+    it(`keeps a vendor and its event for a total without payments: ${Object.keys(totals)[0]}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const references = await createReferences();
+      const { id } = await createEventBookingRecord(references);
+      await createVendor(id, "Lights", [], totals);
+      const before = await readEvent(id);
+
+      assertRefused(
+        await updateEvent(accessToken, id, buildEventBookingPayload(references)),
+        409,
+        stayMessage("Lights"),
+      );
+      assertRefused(await deleteEvent(accessToken, id), 409, deleteMessage);
+      assert.deepEqual(await readEvent(id), before);
+    });
+  }
+
+  it("lets a vendor and its event go when the totals are 0 and all payments were removed", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const removed = [{ kind: "CUSTOMER", removedAt: new Date("2026-04-13") }] satisfies PaymentRow[];
+    const zero = { customerPaidAmount: "0.00", commissionPaidAmount: "0.00" };
+    const { id } = await createEventBookingRecord(references);
+    await createVendor(id, "Lights", removed, zero);
+    const response = await updateEvent(accessToken, id, buildEventBookingPayload(references));
+    assert.equal(response.status, 200, response.text);
+    await createVendor(id, "Music", removed, zero);
+
+    assert.equal((await deleteEvent(accessToken, id)).status, 204);
+    assert.equal(await prisma.eventBooking.count(), 0);
+  });
+
+  it("keeps an event for the payments of one of its vendors, with its follow-ups", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id } = await createEventBookingRecord(await createReferences());
+    await createVendor(id, "Flowers");
+    await createVendor(id, "Lights", [{ kind: "UNSORTED" }]);
+    await prisma.followup.create({
+      data: { type: "BOOKING", dueDate: new Date("2026-04-12"), number: 1, eventBookingId: id },
+    });
+    const before = await readEvent(id);
+
+    assertRefused(await deleteEvent(accessToken, id), 409, deleteMessage);
+    assert.deepEqual(await readEvent(id), before);
+    assert.equal(await prisma.followup.count(), 1);
+  });
+
+  it("keeps an event whose payment is still being saved when it is deleted", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { id } = await createEventBookingRecord(await createReferences());
+    const { serviceId } = await createVendor(id, "Lights");
+    let pending: Promise<Awaited<ReturnType<typeof deleteEvent>>> | undefined;
+
+    await prisma.$transaction(async (transactionClient) => {
+      await transactionClient.payment.create({
+        data: { mode: "CASH", amount: "100.00", date: new Date("2026-04-12"), kind: "CUSTOMER", serviceId },
+      });
+      // Calling then() is what sends it.
+      pending = deleteEvent(accessToken, id).then((response) => response);
+      await waitForBlockedStatement(lockServices);
+    });
+
+    assertRefused(await pending!, 409, deleteMessage);
+    assert.equal(await prisma.payment.count({ where: { serviceId } }), 1);
+  });
 
   it("names every vendor that has to stay", async () => {
     const accessToken = await registerAndAuthenticate();

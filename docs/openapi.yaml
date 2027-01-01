@@ -2461,8 +2461,8 @@ paths:
         `Service` rows: retained providers keep their existing service rows, removed providers lose them, and newly
         added providers get new ones.
 
-        A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were
-        removed don't count: they are deleted together with the `Service` row.
+        A provider that has payments on this event, or a paid total above 0, can't be taken off it, whatever the `kind`
+        of the payments. Payments that were removed don't count: they are deleted together with the `Service` row.
 
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one, and
         only to an enabled event type. Sending the status or the event type that the event already has isn't a change:
@@ -2652,7 +2652,11 @@ paths:
       tags: [Event Bookings]
       operationId: deleteEventBooking
       summary: Delete event booking
-      description: Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
+      description: |
+        Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
+
+        An event with payments, or with a paid total above 0 on one of its services, can't be deleted. Payments that
+        were removed don't count: they are deleted together with the `Service` row.
       security:
         - bearerAuth: []
       parameters:
@@ -2668,6 +2672,14 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: The event has payments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: An event with payments can't be deleted.
 
   /event-bookings/{id}/status:
     patch:

@@ -24,7 +24,12 @@ import { prisma } from "../lib/prisma.js";
 import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } from "./event-booking-lock.js";
 import { updateLockedEventBooking } from "./event-booking-update.js";
 import { isBetween } from "./event-days.js";
-import { assertServiceProvidersExist, saveWithServiceProviders, syncServices } from "./event-service-providers.js";
+import {
+  assertEventHasNoPayments,
+  assertServiceProvidersExist,
+  saveWithServiceProviders,
+  syncServices,
+} from "./event-service-providers.js";
 import { assertStatusForNewEvent } from "./event-status-rules.js";
 import { assertEndsAfterStart, assertTimesAllowed } from "./event-time-rules.js";
 import { assertTypeForNewEvent } from "./event-type-rules.js";
@@ -279,6 +284,7 @@ export const updateEventBooking = (
 export const deleteEventBooking = (id: string): Promise<void> =>
   prisma.$transaction(async (tx) => {
     await lockEventBooking(tx, id);
+    await assertEventHasNoPayments(tx, id);
     await tx.followup.deleteMany({ where: { eventBookingId: id } });
     await tx.eventBooking.delete({ where: { id } });
   });

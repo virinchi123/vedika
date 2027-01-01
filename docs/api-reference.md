@@ -2546,7 +2546,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 Replaces an event booking. This is a full update, except that the event keeps its status when `eventStatusId` is omitted. `serviceProviderIds` is required, and sending an empty array clears all linked providers. The final provider selection is also synced to backing `Service` rows: retained providers keep existing service rows, removed providers lose them, and newly added providers get new ones.
 
-A provider that has payments on this event can't be taken off it, whatever their `kind`. Payments that were removed don't count: they are deleted together with the `Service` row.
+A provider that has payments on this event, or a paid total above 0, can't be taken off it, whatever the `kind` of the payments. Payments that were removed don't count: they are deleted together with the `Service` row.
 
 An event can change only to an enabled event status whose type is in the `nextTypes` of its current one (see [GET /event-statuses](#get-event-statuses)), and only to an enabled event type. Sending the status or the event type that the event already has isn't a change: it is always accepted, and the other fields can still be changed. When a change is refused, nothing in the request is saved.
 
@@ -2615,7 +2615,7 @@ Only an Admin can change `bookingStart` and `bookingEnd`. Anyone who can change 
   - `409` with `This event status is disabled. Choose another.`
   - `409` with `This event type is disabled. Choose another.`
   - `409` with the code `SERVICES_INCOMPLETE` when the services are incomplete, and the first of these that applies: `Choose at least one service category before booking this event.`, `Choose a service mode before booking this event.`, `Choose a package for Lighting before booking this event.` (the category's name) or `Choose at least one vendor before booking this event.`
-  - `409` with a message such as `Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.` when providers with payments are missing from `serviceProviderIds`. It names all of them, in alphabetical order.
+  - `409` with a message such as `Annapurna Caterers, Star Lights can't be taken off this event, because payments are recorded for them.` when providers with payments or a paid total above 0 are missing from `serviceProviderIds`. It names all of them, in alphabetical order.
 
 ### PATCH /event-bookings/{id}
 
@@ -2721,6 +2721,8 @@ Changes only the event status. The event's other fields, linked providers, `Serv
 
 Deletes an event booking by id. Linked `Service` rows and followups are deleted automatically.
 
+An event with payments, or with a paid total above 0 on one of its services, can't be deleted. Payments that were removed don't count: they are deleted together with the `Service` row.
+
 - Auth: bearer access token required
 - Path params:
   - `id: string`
@@ -2730,6 +2732,7 @@ Deletes an event booking by id. Linked `Service` rows and followups are deleted 
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` event booking not found
+  - `409` with `An event with payments can't be deleted.`
 
 ## Customer Interactions
 

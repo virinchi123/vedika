@@ -26,11 +26,6 @@ export const storedFileRouter = Router();
 const requireRead = requirePermission("business.read");
 const requireWrite = requirePermission("business.write");
 
-// First, so refusals have the header too.
-storedFileRouter.use((_request, response, next) => {
-  response.setHeader("Cache-Control", "no-store");
-  next();
-});
 storedFileRouter.use(requireAuth);
 
 storedFileRouter.get(

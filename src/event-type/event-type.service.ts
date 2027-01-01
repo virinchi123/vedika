@@ -5,14 +5,17 @@ import {
   type EventBaseTypeResponse,
 } from "../event-base-type/event-base-type.service.js";
 import type { Prisma } from "../generated/prisma/client.js";
+import type { EventTypeColor } from "../generated/prisma/enums.js";
 import type { EventTypeGetPayload, EventTypeSelect } from "../generated/prisma/models/EventType.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { assertColorAllowed, fillColors, nextColor } from "./event-type.colors.js";
 
 const eventTypeSelect = {
   id: true,
   name: true,
   enabled: true,
+  color: true,
   createdAt: true,
   updatedAt: true,
   eventBaseType: { select: eventBaseTypeSelect },
@@ -22,7 +25,8 @@ type EventTypeRecord = EventTypeGetPayload<{
   select: typeof eventTypeSelect;
 }>;
 
-export type EventTypeResponse = Omit<EventTypeRecord, "eventBaseType"> & {
+export type EventTypeResponse = Omit<EventTypeRecord, "color" | "eventBaseType"> & {
+  color: EventTypeColor;
   position: number;
   eventBaseType: EventBaseTypeResponse;
 };
@@ -30,39 +34,62 @@ export type EventTypeResponse = Omit<EventTypeRecord, "eventBaseType"> & {
 export type EventTypePayload = {
   name: string;
   eventBaseTypeId: string;
+  color: EventTypeColor | undefined; // Undefined when it is left out.
 };
+
+type SaveOptions = { mayChooseColor: boolean };
 
 export type EventTypeChanges = {
   order: string[]; // The ids that come first, in their new order.
   update: { id: string; enabled: boolean }[];
 };
 
-// The previous backend version adds event types without a position. The place in the list has no gaps or repeats,
-// whatever is stored.
+// The previous backend version adds event types without a position or a colour. The place in the list has no gaps or
+// repeats, and every type has a colour, whatever is stored.
 const readEventTypes = async (client: Prisma.TransactionClient): Promise<EventTypeResponse[]> => {
   const eventTypes = await client.eventType.findMany({
     orderBy: [{ position: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }, { id: "asc" }],
     select: eventTypeSelect,
   });
 
-  return eventTypes.map((eventType, index) => ({
+  return fillColors(eventTypes).map((eventType, index) => ({
     ...eventType,
     position: index + 1,
     eventBaseType: serializeEventBaseType(eventType.eventBaseType),
   }));
 };
 
+const getIds = (eventTypes: EventTypeResponse[]): string[] => eventTypes.map(({ id }) => id);
+
+// Gives each type without a stored colour the one that it is shown with, so that no later change moves it.
+const storeMissingColors = async (
+  transactionClient: Prisma.TransactionClient,
+  eventTypes: EventTypeResponse[],
+): Promise<void> => {
+  const colors = eventTypes.map(({ color }) => color);
+
+  await transactionClient.$executeRaw`
+    UPDATE "EventType" AS "eventType"
+    SET "color" = listed."color"::"EventTypeColor", "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC'
+    FROM unnest(${getIds(eventTypes)}::text[], ${colors}::text[]) AS listed("id", "color")
+    WHERE listed."id" = "eventType"."id" AND "eventType"."color" IS NULL
+  `;
+};
+
 // Any fixed number works, as long as nothing else in this database locks the same one.
 const eventTypeChangesLockKey = 1_920_003;
 
-// Makes changes run one at a time, and returns the event types as they are then. All rows are locked at once, in the
-// order of their ids. Locking them one by one as they are written could end in a deadlock.
+// Makes changes run one at a time, and returns the event types as they are then, with their colours stored. All rows
+// are locked at once, in the order of their ids. Locking them one by one as they are written could end in a deadlock.
 const lockEventTypes = async (transactionClient: Prisma.TransactionClient): Promise<EventTypeResponse[]> => {
   // $queryRaw can't read this function's void result.
   await transactionClient.$executeRaw`SELECT pg_advisory_xact_lock(${eventTypeChangesLockKey}::bigint)`;
   await transactionClient.$queryRaw`SELECT "id" FROM "EventType" ORDER BY "id" FOR NO KEY UPDATE`;
 
-  return readEventTypes(transactionClient);
+  const eventTypes = await readEventTypes(transactionClient);
+  await storeMissingColors(transactionClient, eventTypes);
+
+  return eventTypes;
 };
 
 // Nobody can disable this base type until the transaction ends.
@@ -109,8 +136,6 @@ const storeOrder = async (transactionClient: Prisma.TransactionClient, ids: stri
   `;
 };
 
-const getIds = (eventTypes: EventTypeResponse[]): string[] => eventTypes.map(({ id }) => id);
-
 const findEventType = (eventTypes: EventTypeResponse[], id: string): EventTypeResponse => {
   const eventType = eventTypes.find((candidate) => candidate.id === id);
 
@@ -123,8 +148,12 @@ const findEventType = (eventTypes: EventTypeResponse[], id: string): EventTypeRe
 
 export const listEventTypes = (): Promise<EventTypeResponse[]> => readEventTypes(prisma);
 
-export const createEventType = (data: EventTypePayload): Promise<EventTypeResponse> =>
+export const createEventType = (
+  data: EventTypePayload,
+  { mayChooseColor }: SaveOptions,
+): Promise<EventTypeResponse> =>
   prisma.$transaction(async (transactionClient) => {
+    assertColorAllowed(null, data.color, mayChooseColor);
     const current = await lockEventTypes(transactionClient);
 
     if (!(await lockEventBaseType(transactionClient, data.eventBaseTypeId)).enabled) {
@@ -132,17 +161,29 @@ export const createEventType = (data: EventTypePayload): Promise<EventTypeRespon
     }
 
     const { id } = await writeName(() =>
-      transactionClient.eventType.create({ data: { ...data, position: current.length + 1 }, select: { id: true } }),
+      transactionClient.eventType.create({
+        data: {
+          ...data,
+          color: data.color ?? nextColor(current.map(({ color }) => color)),
+          position: current.length + 1,
+        },
+        select: { id: true },
+      }),
     );
     await storeOrder(transactionClient, getIds(current));
 
     return findEventType(await readEventTypes(transactionClient), id);
   });
 
-export const updateEventType = (id: string, data: EventTypePayload): Promise<EventTypeResponse> =>
+export const updateEventType = (
+  id: string,
+  data: EventTypePayload,
+  { mayChooseColor }: SaveOptions,
+): Promise<EventTypeResponse> =>
   prisma.$transaction(async (transactionClient) => {
     const current = await lockEventTypes(transactionClient);
-    const { eventBaseType } = findEventType(current, id);
+    const { eventBaseType, color } = findEventType(current, id);
+    assertColorAllowed(color, data.color, mayChooseColor);
     const nextBaseType = await lockEventBaseType(transactionClient, data.eventBaseTypeId);
 
     if (!nextBaseType.enabled && nextBaseType.id !== eventBaseType.id) {

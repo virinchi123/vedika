@@ -126,6 +126,8 @@ app.use((_request, response, next) => {
     const requestId = randomUUID();
     response.locals.requestId = requestId;
     response.setHeader("x-request-id", requestId);
+    // A phone whose clock is moved back takes a stored answer for a fresh one, and doesn't ask again.
+    response.setHeader("Cache-Control", "no-store");
     next();
 });
 

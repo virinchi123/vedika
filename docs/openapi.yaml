@@ -10,13 +10,16 @@ info:
     that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
     `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted and the linked events when
     `eventBookingIds` is, `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted,
-    `PUT /payments/{id}` keeps an omitted `amount`, `PUT /service-packages/{id}` keeps the files that `removeFileIds`
-    doesn't list, and `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted.
+    `PUT /event-types/{id}` keeps the colour when `color` is omitted, `PUT /payments/{id}` keeps an omitted `amount`,
+    `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list, and `PUT /service-providers/{id}`
+    keeps the categories when `serviceCategoryIds` is omitted.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them, except for the event suggestions of a call and the search for event bookings. Everyone else gets 403.
     Only Admins can use the /users and /role-assignments routes, and only they can change service categories, service
-    grades, and the booking start and end of a saved event.
+    grades, the colour of an event type, and the booking start and end of a saved event.
+
+    Every answer, refusals included, has the header `Cache-Control: no-store`: it must not be stored.
 servers:
   - url: http://localhost:3000
     description: Default local development server. The port is configurable at runtime.
@@ -1157,7 +1160,7 @@ paths:
       tags: [Event Types]
       operationId: listEventTypes
       summary: List event types
-      description: Returns every event type, enabled or disabled, in the order that staff chose and without pagination.
+      description: Returns every event type, enabled or disabled, in the order that staff chose and without pagination. Every one has a colour.
       security:
         - bearerAuth: []
       responses:
@@ -1175,7 +1178,11 @@ paths:
       tags: [Event Types]
       operationId: createEventType
       summary: Create event type
-      description: Creates an enabled event type at the end of the list. A disabled base type returns 400.
+      description: |
+        Creates an enabled event type at the end of the list. A disabled base type returns 400.
+
+        Only an Admin can choose the `color`. Without one, the event type gets the colour that the fewest event types
+        have, counting disabled ones, and of those the first in the order of `EventTypeColor`.
       security:
         - bearerAuth: []
       requestBody:
@@ -1196,7 +1203,18 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
-          $ref: '#/components/responses/ForbiddenResponse'
+          description: The user's roles don't allow this action, or the request chooses a colour and the user isn't an Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                forbidden:
+                  value:
+                    error: You are not authorized to perform this action.
+                onlyAdminChoosesColor:
+                  value:
+                    error: Only an Admin can choose the colour of an event type.
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
@@ -1254,6 +1272,9 @@ paths:
       description: |
         Replaces the name and the base type of an event type. Both are always required. Its place in the list, and
         whether it is enabled, stay the same.
+
+        Without a `color` it keeps its colour. Only an Admin can change it. Anyone who can change event types can send
+        the colour that the event type already has.
       security:
         - bearerAuth: []
       parameters:
@@ -1276,7 +1297,18 @@ paths:
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
-          $ref: '#/components/responses/ForbiddenResponse'
+          description: The user's roles don't allow this action, or the request chooses a colour and the user isn't an Admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                forbidden:
+                  value:
+                    error: You are not authorized to perform this action.
+                onlyAdminChoosesColor:
+                  value:
+                    error: Only an Admin can choose the colour of an event type.
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
@@ -1705,9 +1737,6 @@ paths:
       responses:
         '200':
           description: The event's files
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1738,9 +1767,6 @@ paths:
       responses:
         '200':
           description: The file, or null when it isn't there
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1775,9 +1801,6 @@ paths:
       responses:
         '200':
           description: The link, or null when the file isn't there
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1815,9 +1838,6 @@ paths:
       responses:
         '201':
           description: Where and with which headers to send the file
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1860,9 +1880,6 @@ paths:
       responses:
         '200':
           description: The file with its labels
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1917,9 +1934,6 @@ paths:
           description: |
             The file is deleted, was already gone, or was kept: as the proof of a payment, because of `onlyIfUnsaved`, or
             because it was registered or uploaded again in the meantime
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
@@ -3536,12 +3550,6 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
 components:
-  headers:
-    NoStore:
-      description: The answer must not be kept.
-      schema:
-        type: string
-        enum: [no-store]
   securitySchemes:
     bearerAuth:
       type: http
@@ -4615,9 +4623,27 @@ components:
           items:
             $ref: '#/components/schemas/EventBaseType'
 
+    EventTypeColor:
+      type: string
+      enum:
+        [
+          PINK,
+          DARK_TEAL,
+          LIGHT_BLUE,
+          DARK_RED,
+          OLIVE,
+          STEEL_BLUE,
+          ROYAL_BLUE,
+          DARK_PURPLE,
+          MAUVE,
+          GREEN,
+          ORANGE,
+          VIOLET,
+        ]
+
     EventType:
       type: object
-      required: [id, name, enabled, position, eventBaseType, createdAt, updatedAt]
+      required: [id, name, enabled, color, position, eventBaseType, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -4626,6 +4652,10 @@ components:
           description: Unique, ignoring capitals.
         enabled:
           type: boolean
+        color:
+          allOf:
+            - $ref: '#/components/schemas/EventTypeColor'
+          description: Several event types can have the same colour.
         position:
           type: integer
           minimum: 1
@@ -4652,6 +4682,10 @@ components:
           type: string
           minLength: 1
           description: An enabled base type. An event type can keep a base type that was disabled later.
+        color:
+          allOf:
+            - $ref: '#/components/schemas/EventTypeColor'
+          description: Only an Admin can choose it. Can be left out, but not `null`.
 
     EventTypeChangesRequest:
       type: object

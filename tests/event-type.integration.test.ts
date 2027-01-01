@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { eventTypeColors } from "../src/event-type/event-type.colors.js";
+import type { EventTypeColor } from "../src/generated/prisma/enums.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   api,
@@ -11,6 +13,7 @@ import {
 
 const nameTaken = "An Event Type with this name already exists. Please enter a different name.";
 const baseTypeDisabled = "This event base type is disabled. Choose another.";
+const onlyAdminChoosesColor = "Only an Admin can choose the colour of an event type.";
 
 const send = async (method: "get" | "post" | "put" | "patch" | "delete", url: string, accessToken: string, body?: unknown) =>
   api[method](url)
@@ -52,6 +55,13 @@ const createABC = () => createEventTypes(["A", "Marriage", 1], ["B", "Reception"
 const readEventTypes = () => prisma.eventType.findMany({ orderBy: { id: "asc" } });
 const readPositions = async () =>
   Object.fromEntries((await readEventTypes()).map(({ name, position }) => [name, position]));
+
+const storeColor = (id: string, color: EventTypeColor) => prisma.eventType.update({ where: { id }, data: { color } });
+const readStoredColors = async () => Object.fromEntries((await readEventTypes()).map(({ id, color }) => [id, color]));
+const readShownColors = async (accessToken: string): Promise<Record<string, EventTypeColor>> =>
+  Object.fromEntries(
+    (await list(accessToken)).body.eventTypes.map(({ id, color }: { id: string; color: EventTypeColor }) => [id, color]),
+  );
 
 const assertRefused = (response: Response, status: number, error: string) => {
   assert.equal(response.status, status, `${error} ${response.text}`);
@@ -173,6 +183,7 @@ describe("GET /event-types", () => {
       name: "Type 0",
       enabled: true,
       position: 1,
+      color: "PINK",
       eventBaseType: {
         id: baseType.id,
         name: "Reception",
@@ -251,11 +262,12 @@ describe("PUT /event-types/:id", () => {
   });
 });
 
-describe("the name and base type of an event type", () => {
+describe("the name, base type and colour of an event type", () => {
   it("are checked on add and edit", async () => {
     const accessToken = await authenticateAs("ADMIN");
     const eventBaseTypeId = await findBaseTypeId("Marriage");
     const valid = { name: "Hindu Marriage", eventBaseTypeId };
+    const unknownColor = `color must be one of ${eventTypeColors.join(", ")}.`;
     await createABC();
     const before = await readEventTypes();
 
@@ -270,6 +282,10 @@ describe("the name and base type of an event type", () => {
       [{ ...valid, eventBaseTypeId: null }, 400, "eventBaseTypeId is required."],
       [{ ...valid, eventBaseTypeId: " " }, 400, "eventBaseTypeId is required."],
       [{ ...valid, eventBaseTypeId: 7 }, 400, "eventBaseTypeId must be a string."],
+      [{ ...valid, color: null }, 400, unknownColor],
+      [{ ...valid, color: "" }, 400, unknownColor],
+      [{ ...valid, color: "pink" }, 400, unknownColor],
+      [{ ...valid, color: ["PINK"] }, 400, unknownColor],
       [{ ...valid, eventBaseTypeId: "unknown" }, 404, "Event base type not found."],
     ] as Array<[body: unknown, status: number, error: string]>) {
       assertRefused(await add(accessToken, body), status, error);
@@ -320,6 +336,153 @@ describe("the name and base type of an event type", () => {
 
     assert.equal(kept.status, 200, kept.text);
     assert.equal(toLine(kept.body.eventType), "1 Renamed, Marriage");
+  });
+});
+
+describe("the colour of an event type", () => {
+  // The position runs against the age, and two types are of the same age, so only their ids can order those.
+  const createThirteen = () =>
+    prisma.eventType.createMany({
+      data: Array.from({ length: 13 }, (_, index) => ({
+        id: `type-${String(index).padStart(2, "0")}`,
+        name: `Type ${index}`,
+        position: 13 - index,
+        createdAt: new Date(Date.UTC(2026, 3, 12, 10, 0, index === 5 ? 4 : index)),
+      })).reverse(),
+    });
+  const colorsByAge = Object.fromEntries(
+    [...eventTypeColors, "PINK"].map((color, index) => [`type-${String(index).padStart(2, "0")}`, color]),
+  );
+
+  for (const [change, send] of [
+    ["POST", async (accessToken) => add(accessToken, { name: "New", eventBaseTypeId: await findBaseTypeId("Marriage") })],
+    [
+      "PUT",
+      async (accessToken) =>
+        edit(accessToken, "type-03", { name: "Changed", eventBaseTypeId: await findBaseTypeId("Marriage") }),
+    ],
+    ["PATCH", (accessToken) => save(accessToken, { order: ["type-07"] })],
+  ] as Array<[change: string, send: (accessToken: string) => Promise<Response>]>) {
+    it(`goes by age while none is stored, and the first ${change} stores it for every type`, async () => {
+      const accessToken = await authenticateAs("MANAGER");
+      await createThirteen();
+
+      assert.deepEqual(await readShownColors(accessToken), colorsByAge);
+      assert.deepEqual(new Set(Object.values(await readStoredColors())), new Set([null]));
+
+      const response = await send(accessToken);
+      assert.ok(response.ok, response.text);
+
+      // PINK is used twice by then, so an added type gets the colour after it.
+      const added = change === "POST" ? { [response.body.eventType.id]: "DARK_TEAL" } : {};
+      assert.deepEqual(await readStoredColors(), { ...colorsByAge, ...added });
+      assert.deepEqual(await readShownColors(accessToken), { ...colorsByAge, ...added });
+    });
+  }
+
+  it("stays when another type takes it", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    await createEventTypes(["A", "Marriage", 1], ["X", "Marriage", 2]);
+    await storeColor("a", "PINK");
+    assert.deepEqual(await readShownColors(accessToken), { a: "PINK", x: "DARK_TEAL" });
+
+    const response = await edit(accessToken, "a", {
+      name: "A",
+      eventBaseTypeId: await findBaseTypeId("Marriage"),
+      color: "DARK_TEAL",
+    });
+
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.eventType.color, "DARK_TEAL");
+    assert.deepEqual(await readStoredColors(), { a: "DARK_TEAL", x: "DARK_TEAL" });
+    assert.deepEqual(await readShownColors(accessToken), { a: "DARK_TEAL", x: "DARK_TEAL" });
+  });
+
+  it("is free, or the least used, for an added type without one, and counts disabled types", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventBaseTypeId = await findBaseTypeId("Marriage");
+    await createEventTypes(["A", "Marriage", 1, false], ["B", "Marriage", 2]);
+    await storeColor("a", "DARK_TEAL");
+
+    const response = await add(accessToken, { name: "New", eventBaseTypeId });
+
+    assert.equal(response.status, 201, response.text);
+    assert.equal(response.body.eventType.color, "LIGHT_BLUE");
+    assert.deepEqual(await readStoredColors(), {
+      a: "DARK_TEAL",
+      b: "PINK",
+      [response.body.eventType.id]: "LIGHT_BLUE",
+    });
+  });
+
+  it("can be chosen by an Admin for an added type, even one that is used", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    const eventBaseTypeId = await findBaseTypeId("Marriage");
+    await createEventTypes(["A", "Marriage", 1]);
+
+    const response = await add(accessToken, { name: "New", eventBaseTypeId, color: "PINK" });
+
+    assert.equal(response.status, 201, response.text);
+    assert.equal(response.body.eventType.color, "PINK");
+    assert.deepEqual(await readStoredColors(), { a: "PINK", [response.body.eventType.id]: "PINK" });
+  });
+
+  it("can't be chosen by a Manager for an added type, not even a free one", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventBaseTypeId = await findBaseTypeId("Marriage");
+    await createABC();
+    const before = await readEventTypes();
+
+    for (const color of ["DARK_RED", "PINK"]) {
+      assertRefused(await add(accessToken, { name: "New", eventBaseTypeId, color }), 403, onlyAdminChoosesColor);
+    }
+
+    assert.deepEqual(await readEventTypes(), before);
+  });
+
+  it("stays when an edit leaves it out or sends it back, and only an Admin can change it", async () => {
+    const admin = await authenticateAs("ADMIN");
+    const manager = await authenticateAs("MANAGER");
+    const eventBaseTypeId = await findBaseTypeId("Marriage");
+    await createEventTypes(["A", "Marriage", 1], ["B", "Marriage", 2]);
+    await storeColor("a", "VIOLET");
+    const before = await readEventTypes();
+
+    for (const [id, color] of [["a", "ORANGE"], ["b", "ORANGE"]] as const) {
+      assertRefused(await edit(manager, id, { name: "Refused", eventBaseTypeId, color }), 403, onlyAdminChoosesColor);
+    }
+    assert.deepEqual(await readEventTypes(), before);
+
+    // B has no stored colour yet and is shown with PINK.
+    for (const [accessToken, id, sent, kept] of [
+      [manager, "b", { color: "PINK" }, "PINK"],
+      [manager, "a", { color: "VIOLET" }, "VIOLET"],
+      [manager, "a", {}, "VIOLET"],
+      [admin, "a", {}, "VIOLET"],
+      [admin, "a", { color: "ORANGE" }, "ORANGE"],
+      [admin, "a", { color: "ORANGE" }, "ORANGE"],
+    ] as const) {
+      const name = `Renamed ${crypto.randomUUID()}`;
+      const response = await edit(accessToken, id, { name, eventBaseTypeId, ...sent });
+
+      assert.equal(response.status, 200, response.text);
+      assert.deepEqual([response.body.eventType.name, response.body.eventType.color], [name, kept]);
+      assert.equal((await readStoredColors())[id], kept);
+    }
+  });
+
+  it("stays when the order and the switches change", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    await createABC();
+    await storeColor("a", "GREEN");
+    await storeColor("c", "GREEN");
+    const colors = { a: "GREEN", b: "PINK", c: "GREEN" };
+
+    const response = await save(accessToken, { order: ["c", "b", "a"], update: [{ id: "a", enabled: false }] });
+
+    assert.equal(response.status, 200, response.text);
+    assert.deepEqual(await readStoredColors(), colors);
+    assert.deepEqual(await readShownColors(accessToken), colors);
   });
 });
 
@@ -461,6 +624,45 @@ describe("event type changes at the same time", () => {
       ],
     );
     assert.deepEqual(await readPositions(), { A: 1, B: 2, C: 3, D: 4, E: 5 });
+  });
+
+  it("give two added types different colours", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventBaseTypeId = await findBaseTypeId("Marriage");
+    await createABC();
+
+    const responses = await sendTogether(
+      () => add(accessToken, { name: "D", eventBaseTypeId }),
+      () => add(accessToken, { name: "E", eventBaseTypeId }),
+    );
+
+    assert.deepEqual(
+      responses.map(({ status, body }) => [status, body.eventType?.color]),
+      [
+        [201, "DARK_RED"],
+        [201, "OLIVE"],
+      ],
+    );
+  });
+
+  it("keep the colour that an Admin chooses while a Manager changes the name", async () => {
+    const admin = await authenticateAs("ADMIN");
+    const manager = await authenticateAs("MANAGER");
+    const eventBaseTypeId = await findBaseTypeId("Marriage");
+    await createABC();
+
+    const responses = await sendTogether(
+      () => edit(admin, "a", { name: "A", eventBaseTypeId, color: "VIOLET" }),
+      () => edit(manager, "a", { name: "Renamed", eventBaseTypeId }),
+    );
+
+    assert.deepEqual(
+      responses.map(({ status, body }) => [status, body.eventType?.name, body.eventType?.color]),
+      [
+        [200, "A", "VIOLET"],
+        [200, "Renamed", "VIOLET"],
+      ],
+    );
   });
 
   it("add one type when both add the same name", async () => {

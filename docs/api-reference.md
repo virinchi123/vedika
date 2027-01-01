@@ -1854,16 +1854,17 @@ Deletes one file.
 ```
 
 - `onlyIfUnsaved` is optional and is for cleaning up uploads that were never saved. With `true` the file is deleted only when its path has no file record. A path gets one when it is registered with `POST /files` or saved with an event, an interaction or a service package, and a document that was removed from its event keeps it. Older documents can be listed without a record, so send the field only for uploads of your own.
-- Without `onlyIfUnsaved`, or with `false`, a file that is still needed can't be deleted: the proof of a payment that wasn't removed, a file of a service package and the voice note of an interaction. Save the change that lets go of it first. A document of an event can be deleted. If its path has a record, the document then counts as removed, so it isn't listed and can't become the proof of a payment, also when the storage fails. The same request can be sent again.
+- Without `onlyIfUnsaved`, or with `false`, a file of a service package and the voice note of an interaction can't be deleted while they are in use. Save the change that lets go of it first. A document of an event can be deleted. It then counts as removed, so it isn't listed and can't become the proof of a payment, also when the storage fails. The same request can be sent again. A document that is registered again with `POST /files` before its file is deleted stays.
+- The proof of a payment that wasn't removed is kept with its record, and the answer is `204`. So an app that replaces a proof registers the new file and then deletes the old one without an error, and both are listed.
 - A path that was deleted with `onlyIfUnsaved` counts as removed, so a later request can't save it: `PATCH /event-bookings/{id}` answers `409` with the code `DOCUMENT_REMOVED`. Upload the file again with another path.
 - When the storage fails with `onlyIfUnsaved`, the path can already count as removed. The same request then answers `204` and leaves the file, which isn't listed.
-- Success `204`: no response body, also when the file was already gone, or was kept because of `onlyIfUnsaved`
+- Success `204`: no response body, also when the file was already gone, or was kept: as the proof of a payment, because of `onlyIfUnsaved`, or because it was registered or uploaded again in the meantime
 - Common errors:
   - `400` with `gcsPath is invalid.`, or with `This file can't be changed.` for a call recording
   - `400` with `onlyIfUnsaved must be a boolean.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
-  - `409` with `This file is the proof of a payment, so it can't be deleted.`, `This file is an attachment of a service package, so it can't be deleted.` or `This file is the voice note of an interaction, so it can't be deleted.`
+  - `409` with `This file is an attachment of a service package, so it can't be deleted.` or `This file is the voice note of an interaction, so it can't be deleted.`
   - `502` with `File storage could not be reached.`
 
 ## Call Records

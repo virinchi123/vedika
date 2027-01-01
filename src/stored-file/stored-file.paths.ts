@@ -11,6 +11,7 @@ const documentFolder = "(?:pdfs|images|files|service-invoices|payment-proofs|voi
 const eventFilePattern = new RegExp(`^(?:documents/(${id})/${documentFolder}|walk-ins/(${id}))/${id}\\.([a-z0-9]{1,15})$`);
 const newDocumentExtensions = ["pdf", "jpg", "jpeg", "png", "webp", "heic", "heif", "doc", "docx", "xls", "xlsx"];
 const eventFolderPattern = new RegExp(`^(?:documents|walk-ins)/(${id})/`);
+const registrablePattern = /^documents\/(?!service-packages\/)[^/]+\/(?!voice-notes(?:\/|$))/;
 const eventBookingIdPattern = new RegExp(`^${id}$`);
 
 export const isEventBookingId = (value: unknown): value is string =>
@@ -61,11 +62,14 @@ const parsePathInEvent = (value: unknown, eventBookingId: string): { gcsPath: st
   return { gcsPath, folder: gcsPath.slice(eventFolder.length).split("/")[0] };
 };
 
-/** A file that can be registered for its event. A voice note is saved with its interaction instead. */
-export const parseEventFilePath = (value: unknown, eventBookingId: string): string => {
-  const { gcsPath, folder } = parsePathInEvent(value, eventBookingId);
+/** Whether an event can have this file registered. A voice note is saved with its interaction instead. */
+export const isRegistrablePath = (gcsPath: string): boolean => registrablePattern.test(gcsPath);
 
-  if (folder === "voice-notes") {
+/** A file that can be registered for its event. */
+export const parseEventFilePath = (value: unknown, eventBookingId: string): string => {
+  const { gcsPath } = parsePathInEvent(value, eventBookingId);
+
+  if (!isRegistrablePath(gcsPath)) {
     throw notADocumentOfEventError();
   }
 

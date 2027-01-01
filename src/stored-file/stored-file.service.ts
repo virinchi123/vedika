@@ -4,7 +4,7 @@ import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
 import { withRecordedName } from "./document-name.js";
 import { draftState } from "./stored-file.labels.js";
-import { readEventFolder, readExtension } from "./stored-file.paths.js";
+import { isRegistrablePath, readEventFolder, readExtension } from "./stored-file.paths.js";
 import {
   GoogleStoredFileStorage,
   type StoredFile,
@@ -233,34 +233,52 @@ const recordAsRemoved = async (gcsPath: string): Promise<boolean> => {
   return count === 1;
 };
 
-const deleteUnsavedFile = async (gcsPath: string): Promise<void> => {
-  // Read before the record is made: whoever takes the path back after that changes the file's version.
-  const file = await callStorage("find", () => storage.find(gcsPath));
-
-  if (file === null || !(await recordAsRemoved(gcsPath))) {
-    return;
-  }
-
-  await callStorage("remove", async () => {
+/** Leaves a file that was registered or uploaded again since it was read. */
+const removeUnlessChanged = (file: StoredObject): Promise<void> =>
+  callStorage("remove", async () => {
     try {
-      await storage.remove(gcsPath, file);
+      await storage.remove(file.gcsPath, file);
     } catch (error) {
-      // Registered or uploaded again in the meantime, so it stays.
       if (getErrorCode(error) !== 412) {
         throw error;
       }
     }
   });
+
+const deleteUnsavedFile = async (gcsPath: string): Promise<void> => {
+  // Read before the record is made: whoever takes the path back after that changes the file's version.
+  const file = await callStorage("find", () => storage.find(gcsPath));
+
+  if (file !== null && (await recordAsRemoved(gcsPath))) {
+    await removeUnlessChanged(file);
+  }
 };
 
-/** Also succeeds if the file is already gone, or stays because `onlyIfUnsaved` is set and the path has a record. */
+/**
+ * Also succeeds if the file is already gone, or stays: as the proof of a payment, or because `onlyIfUnsaved` is set and
+ * the path has a record.
+ */
 export const deleteStoredFile = async ({ gcsPath, onlyIfUnsaved }: StoredFileDeletionInput): Promise<void> => {
   if (onlyIfUnsaved) {
     return deleteUnsavedFile(gcsPath);
   }
 
-  await releaseFile(gcsPath);
-  await callStorage("remove", () => storage.remove(gcsPath));
+  // Read first, as above. A failure is only thrown once the document is recorded as removed.
+  const [reading] = await Promise.allSettled([callStorage("find", () => storage.find(gcsPath))]);
+  const isGone = reading.status === "fulfilled" && reading.value === null;
+  const isNewlyRecorded = !isGone && isRegistrablePath(gcsPath) && (await recordAsRemoved(gcsPath));
+
+  if (!isNewlyRecorded && !(await releaseFile(gcsPath))) {
+    return;
+  }
+
+  if (reading.status === "rejected") {
+    throw reading.reason;
+  }
+
+  if (reading.value !== null) {
+    await removeUnlessChanged(reading.value);
+  }
 };
 
 /**

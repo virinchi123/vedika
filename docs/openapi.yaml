@@ -1899,10 +1899,11 @@ paths:
         again with another path. When the storage fails, the path can already count as removed. The same request then
         answers 204 and leaves the file, which isn't listed.
 
-        Without `onlyIfUnsaved`, a file that is still needed can't be deleted: the proof of a payment that wasn't
-        removed, a file of a service package and the voice note of an interaction. A document of an event can be deleted.
-        If its path has a record, the document then counts as removed, so it isn't listed and can't become the proof of a
-        payment, also when the storage fails. The same request can be sent again.
+        Without `onlyIfUnsaved`, a file of a service package and the voice note of an interaction can't be deleted while
+        they are in use. The proof of a payment that wasn't removed is kept with its record, and the answer is 204, so it
+        is still listed. A document of an event can be deleted. It then counts as removed, so it isn't listed and can't
+        become the proof of a payment, also when the storage fails. The same request can be sent again. A document that is
+        registered again with `POST /files` before its file is deleted stays.
       security:
         - bearerAuth: []
       requestBody:
@@ -1913,7 +1914,9 @@ paths:
               $ref: '#/components/schemas/StoredFileDeletionRequest'
       responses:
         '204':
-          description: The file is deleted, was already gone, or was kept because of `onlyIfUnsaved`
+          description: |
+            The file is deleted, was already gone, or was kept: as the proof of a payment, because of `onlyIfUnsaved`, or
+            because it was registered or uploaded again in the meantime
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -1924,13 +1927,13 @@ paths:
         '403':
           $ref: '#/components/responses/ForbiddenResponse'
         '409':
-          description: The file is the proof of a payment, or belongs to a service package or an interaction
+          description: The file belongs to a service package or an interaction
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               example:
-                error: This file is the proof of a payment, so it can't be deleted.
+                error: This file is an attachment of a service package, so it can't be deleted.
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':

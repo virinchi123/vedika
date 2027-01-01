@@ -38,12 +38,8 @@ export const lockFiles = async (tx: Prisma.TransactionClient, gcsPaths: string[]
 
 export const isPaymentProof = ({ payments }: Pick<LockedFile, "payments">): boolean => payments.length > 0;
 
-/** What keeps a file from being deleted, or null. A document of an event can go. */
+/** What a file must be let go of by before it can be deleted, or null. A document of an event can go. */
 export const readLastingUse = (file: LockedFile): string | null => {
-  if (isPaymentProof(file)) {
-    return "the proof of a payment";
-  }
-
   if (file.servicePackageId !== null) {
     return "an attachment of a service package";
   }

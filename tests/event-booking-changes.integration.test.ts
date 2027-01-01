@@ -859,6 +859,68 @@ describe("the documents of an event", () => {
     assertAnswer(registered!, 200);
     assert.deepEqual(await listDocuments(id), [gcsPath]);
   });
+
+  it("keep the proof of a payment when an older app registers another file and then deletes the proof", async () => {
+    const token = await authenticateAs("MANAGER");
+    const { id, gcsPath, register } = await prepareRegistered("new.jpg", "payment-proofs");
+    const proof = documentPath(id, "old.jpg", "payment-proofs");
+    storage.add(proof);
+    await prisma.file.create({ data: { gcsPath: proof, extension: "jpg", eventBookingId: id } });
+    await addPaymentWithProof(id, proof);
+    assertAnswer(await register("Receipt.jpg"), 201);
+    const before = await readAll(id);
+
+    assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath: proof }), 204);
+
+    assert.deepEqual(await readAll(id), before);
+    assert.deepEqual(await listDocuments(id), [gcsPath, proof].sort());
+  });
+
+  for (const hasRecord of [true, false]) {
+    const record = hasRecord ? "with" : "without";
+
+    it(`${record} a record stay when they are registered again before POST /stored-files/deletions deletes the file`, async () => {
+      const token = await authenticateAs("MANAGER");
+      const { id, gcsPath, register } = await prepareRegistered();
+      let again: Response | undefined;
+      storage.beforeRemove = async () => {
+        again = await register("Menu.pdf");
+      };
+
+      if (hasRecord) {
+        await register("Menu.pdf");
+      }
+
+      assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 204);
+
+      assertAnswer(again!, 200);
+      assert.deepEqual(await listDocuments(id), [gcsPath]);
+      assert.equal(await prisma.file.count({ where: { gcsPath, removedAt: null } }), 1);
+    });
+
+    for (const operation of ["find", "remove"] as const) {
+      it(`${record} a record count as removed when ${operation} fails in POST /stored-files/deletions`, async (context) => {
+        context.mock.method(console, "error", () => undefined);
+        const token = await authenticateAs("MANAGER");
+        const { id, gcsPath, register } = await prepareRegistered();
+        storage.failures.set(operation, new Error("no"));
+
+        if (hasRecord) {
+          await register("Menu.pdf");
+        }
+
+        assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 502, {
+          error: "File storage could not be reached.",
+        });
+        assert.deepEqual([...storage.files.keys()], [gcsPath]);
+        assert.deepEqual(await listDocuments(id), []);
+
+        storage.failures.clear();
+        assertAnswer(await send("post", "/stored-files/deletions", token, { gcsPath }), 204);
+        assert.equal(storage.files.size, 0);
+      });
+    }
+  }
 });
 
 describe("the names of an event's documents", () => {

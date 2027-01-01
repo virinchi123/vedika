@@ -766,7 +766,7 @@ describe("POST /stored-files/deletions", () => {
     assert.deepEqual(storage.calls, []);
   });
 
-  it("deletes a file with a record, in one storage request, unless it is asked to spare it", async () => {
+  it("deletes a file with a record, unless it is asked to spare it", async () => {
     await prisma.file.create({ data: { gcsPath, extension: "pdf" } });
 
     for (const field of [{}, { onlyIfUnsaved: false }]) {
@@ -775,7 +775,7 @@ describe("POST /stored-files/deletions", () => {
 
       assert.equal((await remove({ gcsPath, ...field })).status, 204);
       assert.equal(storage.files.size, 0);
-      assert.deepEqual(storage.calls, ["remove"]);
+      assert.deepEqual(storage.calls, ["find", "remove"]);
     }
   });
 
@@ -835,8 +835,19 @@ describe("POST /stored-files/deletions", () => {
       });
     };
 
+    it("keeps the proof of a payment, without an error", async () => {
+      storage.add(gcsPath);
+      await addPayment();
+      const before = await prisma.file.findMany();
+
+      const response = await remove({ gcsPath });
+
+      assert.equal(response.status, 204, response.text);
+      assert.deepEqual([...storage.files.keys()], [gcsPath]);
+      assert.deepEqual(await prisma.file.findMany(), before);
+    });
+
     for (const [use, addUse] of [
-      ["the proof of a payment", addPayment],
       ["an attachment of a service package", addPackage],
       ["the voice note of an interaction", addVoiceNote],
     ] as const) {
@@ -876,8 +887,9 @@ describe("POST /stored-files/deletions", () => {
         await waitForBlockedStatement('SELECT "id" FROM "File"');
       });
 
-      assert.equal((await pending!).status, 409);
+      assert.equal((await pending!).status, 204);
       assert.deepEqual([...storage.files.keys()], [gcsPath]);
+      assert.equal(await prisma.file.count({ where: { removedAt: null } }), 1);
     });
 
     it("deletes a saved document and records that it was removed, so that it can't become a proof", async () => {
@@ -888,6 +900,17 @@ describe("POST /stored-files/deletions", () => {
       assert.equal(storage.files.size, 0);
       assert.notEqual((await prisma.file.findUniqueOrThrow({ where: { id } })).removedAt, null);
     });
+  });
+
+  it("records nothing for a voice note or a package file without a record, so that its path can be saved", async () => {
+    for (const path of [voiceNotePath, "documents/event-1/voice-notes/a.m4a", "documents/service-packages/menu.pdf"]) {
+      storage.add(path);
+
+      assert.equal((await remove({ gcsPath: path })).status, 204, path);
+    }
+
+    assert.equal(storage.files.size, 0);
+    assert.equal(await prisma.file.count(), 0);
   });
 
   it("refuses onlyIfUnsaved when it isn't true or false", async () => {

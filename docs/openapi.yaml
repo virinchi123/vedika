@@ -1737,9 +1737,6 @@ paths:
       responses:
         '200':
           description: The event's files
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1770,9 +1767,6 @@ paths:
       responses:
         '200':
           description: The file, or null when it isn't there
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1807,9 +1801,6 @@ paths:
       responses:
         '200':
           description: The link, or null when the file isn't there
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1847,9 +1838,6 @@ paths:
       responses:
         '201':
           description: Where and with which headers to send the file
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1892,9 +1880,6 @@ paths:
       responses:
         '200':
           description: The file with its labels
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -1949,9 +1934,6 @@ paths:
           description: |
             The file is deleted, was already gone, or was kept: as the proof of a payment, because of `onlyIfUnsaved`, or
             because it was registered or uploaded again in the meantime
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
         '400':
           $ref: '#/components/responses/BadRequestResponse'
         '401':
@@ -3568,12 +3550,6 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaTypeResponse'
 
 components:
-  headers:
-    NoStore:
-      description: The answer must not be kept.
-      schema:
-        type: string
-        enum: [no-store]
   securitySchemes:
     bearerAuth:
       type: http

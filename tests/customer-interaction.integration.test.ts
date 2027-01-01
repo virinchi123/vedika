@@ -1010,6 +1010,26 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     );
   });
 
+  it("rejects control characters in the text of a voice note", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const voiceNote = { gcsPath: "walk-ins/note.m4a", extension: "m4a", originalName: "note.m4a" };
+
+    for (const field of ["gcsPath", "extension", "originalName"]) {
+      const response = await api
+        .post("/customer-interactions")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(
+          buildCustomerInteractionPayload({
+            interactionType: "WALK_IN",
+            voiceNote: { ...voiceNote, [field]: "a\0b" },
+          }),
+        );
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: `voiceNote.${field} must not contain control characters.` });
+    }
+  });
+
   it("rejects an invalid occurredAt", async () => {
     const accessToken = await registerAndAuthenticate();
 

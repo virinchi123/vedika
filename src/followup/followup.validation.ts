@@ -1,4 +1,3 @@
-import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { FollowupType } from "../generated/prisma/enums.js";
 import {
@@ -7,6 +6,7 @@ import {
   parseId,
   parseOptionalBooleanQueryParam,
   parseOptionalId,
+  parseOptionalText,
 } from "../lib/crud-validation.js";
 import { parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
@@ -59,9 +59,7 @@ const parseFollowupPayload = (payload: Record<string, unknown>): FollowupPayload
   return {
     dueDate: parseRequiredDateTime(payload.dueDate, "dueDate"),
     type,
-    description: parseOptionalString(payload.description, {
-      fieldName: "description",
-    }),
+    description: parseOptionalText(payload.description, "description"),
     eventBookingId,
     serviceProviderId,
     customerInteractionId,

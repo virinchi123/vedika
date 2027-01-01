@@ -39,6 +39,7 @@ Vedika exposes `85` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `body must be an object.` when the body is missing or is an array, except on the `/auth` endpoints, which report the missing field instead
   - A message naming the id, such as `serviceCategoryId is required.`, when an id in the path is blank, such as `%20`
   - A message naming the id, such as `paymentId must not contain control characters.`, when an id in the path, query or body contains one, such as `%00`
+  - A message naming the field, such as `customerName must not contain control characters.`, when the text of an event, a service provider, a followup, a file or a voice note, or a text filter, contains one. Tabs and line breaks are allowed there.
 - List endpoints sort by `createdAt` descending, then `id` descending, unless they say otherwise.
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
@@ -47,7 +48,7 @@ Vedika exposes `85` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `cursor` is opaque and should be treated as an unreadable string
 - Date and time formats:
   - Datetimes use ISO-8601 UTC strings such as `2026-04-20T10:00:00.000Z`
-  - `fromDate` and `toDate` filters use `YYYY-MM-DD`
+  - `fromDate` and `toDate` filters use `YYYY-MM-DD`. They are whole days in `Asia/Kolkata`, and both are included.
   - `defaultStartTime` responses use `HH:mm:ss`
   - `defaultStartTime` requests accept `HH:mm` or `HH:mm:ss`
 - `PUT` endpoints are full replacements, except those that say they keep omitted fields:
@@ -2015,7 +2016,7 @@ Does the same as `POST /call-records/fetches`, but stops after 240 seconds. Clou
 
 ### GET /calendar-events
 
-Lists merged calendar events for a bounded date range. Followups that are done are left out unless `includeDone` is `true`.
+Lists merged calendar events for a bounded date range: followups by their `dueDate` and event bookings by their `muhurat`. Followups that are done are left out unless `includeDone` is `true`.
 
 - Auth: bearer access token required
 - Query params:
@@ -2292,6 +2293,7 @@ can't be sent: the server changes them when a payment is saved or removed.
   - `400` with `Only contractedAmount, grossCommission, and deduction can be updated. The server works out what was paid.`
   - `400` with `At least one of contractedAmount, grossCommission, or deduction must be provided.`
   - `400` invalid decimal strings or negative amounts
+  - `400` with a message such as `contractedAmount must be at most 99999999.99.`
   - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
@@ -2301,7 +2303,7 @@ can't be sent: the server changes them when a payment is saved or removed.
 
 ### GET /event-bookings
 
-Lists event bookings using cursor pagination. Filters can be combined, and date filtering uses overlap semantics rather than full containment.
+Lists event bookings using cursor pagination. Filters can be combined. `fromDate` and `toDate` find every event booking whose time includes a part of these days, by the same rule as `day` in [POST /event-bookings/search](#post-event-bookingssearch).
 
 - Auth: bearer access token required
 - Query params:
@@ -2532,6 +2534,7 @@ Creates an event booking. `serviceProviderIds` can be supplied; each selected pr
 
 - Common errors:
   - `400` invalid enum values, invalid datetime strings, or missing required fields
+  - `400` with `The booking end must be after the start.`
   - `400` with `New events must start with a Pursuit status.`
   - `400` with `This event status is disabled. Choose another.`
   - `400` with `This event type is disabled. Choose another.`
@@ -3112,7 +3115,7 @@ Creates an event booking with its first followup, and links the call to it. All 
   - `400` with `requestId must be a UUID.`
   - `400` with `Only a call can be tagged here.` for a `WALK_IN`
   - `400` with `Choose the muhurat date and time.`
-  - `400` with `The booking must end after it starts.`
+  - `400` with `The booking end must be after the start.`
   - `400` with the messages of `POST /event-bookings` for the event status, the event type and the other fields
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action

@@ -6,6 +6,7 @@ import { getEndOfDayInIndia, getStartOfDayInIndia } from "../lib/day-in-india.js
 import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
 import { eventCardSelect, readEventCards, toEventCard, type EventCard } from "./event-card.js";
+import { isBetween } from "./event-days.js";
 import { nameScore } from "./name-match.js";
 
 /** By `day`, as YYYY-MM-DD, or by `name`. Without both, all events. */
@@ -17,16 +18,6 @@ export type EventSearchResult = FoundEvents & { page: number; pageSize: number }
 
 const pageSize = 20;
 const newestFirst = buildCreatedAtDescCursorOrderBy();
-
-const isOnDay = (day: string): EventBookingWhereInput => {
-  const start = getStartOfDayInIndia(day);
-
-  return {
-    bookingStart: { lt: getEndOfDayInIndia(day) },
-    // The second is for old events whose end isn't after their start.
-    OR: [{ bookingEnd: { gt: start } }, { bookingStart: { gte: start } }],
-  };
-};
 
 const findEvents = async (
   where: EventBookingWhereInput,
@@ -42,6 +33,13 @@ const findEvents = async (
 
   return { eventCards: events.map(toEventCard), total };
 };
+
+const findEventsOfDay = (day: string, skip: number): Promise<FoundEvents> =>
+  findEvents(
+    isBetween({ from: getStartOfDayInIndia(day), before: getEndOfDayInIndia(day) }),
+    [{ bookingStart: "asc" }, { id: "asc" }],
+    skip,
+  );
 
 const findEventsByName = async (name: string, skip: number): Promise<FoundEvents> => {
   const events = await prisma.eventBooking.findMany({
@@ -64,7 +62,7 @@ export const searchEvents = async ({ day, name, page }: EventSearchInput): Promi
     name !== undefined
       ? await findEventsByName(name, skip)
       : day !== undefined
-        ? await findEvents(isOnDay(day), [{ bookingStart: "asc" }, { id: "asc" }], skip)
+        ? await findEventsOfDay(day, skip)
         : await findEvents({}, newestFirst, skip);
 
   return { ...found, page, pageSize };

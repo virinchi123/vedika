@@ -23,9 +23,10 @@ import { serializeDecimal } from "../lib/money.js";
 import { prisma } from "../lib/prisma.js";
 import { eventBookingNotFoundError, lockEventBooking, lockEventBookingForSave } from "./event-booking-lock.js";
 import { updateLockedEventBooking } from "./event-booking-update.js";
+import { isBetween } from "./event-days.js";
 import { assertServiceProvidersExist, saveWithServiceProviders, syncServices } from "./event-service-providers.js";
 import { assertStatusForNewEvent } from "./event-status-rules.js";
-import { assertTimesAllowed } from "./event-time-rules.js";
+import { assertEndsAfterStart, assertTimesAllowed } from "./event-time-rules.js";
 import { assertTypeForNewEvent } from "./event-type-rules.js";
 import {
   serializeServiceConfiguration,
@@ -127,8 +128,9 @@ export type EventBookingDetailResponse = Omit<
 export type EventBookingListCursor = CreatedAtCursor;
 export type ListEventBookingsInput = CursorPageParams<EventBookingListCursor> & {
   name: string | null;
-  fromDate: Date | null;
-  toDate: Date | null;
+  /** The list has the events that have a part in this time. */
+  from: Date | null;
+  before: Date | null;
   phoneNumber: string | null;
 };
 export type ListEventBookingsResponse = CursorListResult<EventBookingResponse>;
@@ -159,11 +161,11 @@ export const listEventBookings = async ({
   limit,
   cursor,
   name,
-  fromDate,
-  toDate,
+  from,
+  before,
   phoneNumber,
 }: ListEventBookingsInput): Promise<ListEventBookingsResponse> => {
-  const whereConditions: Prisma.EventBookingWhereInput[] = [];
+  const whereConditions: Prisma.EventBookingWhereInput[] = [isBetween({ from, before })];
   const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
@@ -195,31 +197,8 @@ export const listEventBookings = async ({
     });
   }
 
-  if (fromDate !== null) {
-    whereConditions.push({
-      bookingEnd: {
-        gte: fromDate,
-      },
-    });
-  }
-
-  if (toDate !== null) {
-    whereConditions.push({
-      bookingStart: {
-        lte: toDate,
-      },
-    });
-  }
-
   const eventBookings = await prisma.eventBooking.findMany({
-    where:
-      whereConditions.length === 0
-        ? undefined
-        : whereConditions.length === 1
-          ? whereConditions[0]
-          : {
-              AND: whereConditions,
-            },
+    where: { AND: whereConditions },
     orderBy: buildCreatedAtDescCursorOrderBy(),
     take: limit + 1,
     select: eventBookingSelect,
@@ -255,6 +234,7 @@ export const createEventBookingWithin = async (
   tx: Prisma.TransactionClient,
   { serviceProviderIds, ...details }: EventBookingPayload & { requestId?: string; requestCallId?: string },
 ): Promise<EventBookingResponse> => {
+  assertEndsAfterStart(details);
   await assertStatusForNewEvent(tx, details.eventStatusId);
   await assertTypeForNewEvent(tx, details.eventTypeId);
   await assertServiceProvidersExist(tx, serviceProviderIds);

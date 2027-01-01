@@ -192,6 +192,27 @@ describe("file routes", { skip: !fileEventBookingColumnExists }, () => {
     assert.equal(response.body.error, "extension must be a string.");
   });
 
+  it("returns 400 when a text has control characters", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const eventBooking = await createEventBookingRecord();
+    const file = {
+      gcsPath: `files/${crypto.randomUUID()}.pdf`,
+      extension: "pdf",
+      originalName: "booking-notes.pdf",
+      eventBookingId: eventBooking.id,
+    };
+
+    for (const field of ["gcsPath", "extension", "originalName"]) {
+      const response = await api
+        .post("/files")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ ...file, [field]: "a\0b" });
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: `${field} must not contain control characters.` });
+    }
+  });
+
   it("returns 409 when creating a file with a duplicate gcsPath", async () => {
     const accessToken = await registerAndAuthenticate();
     const eventBooking = await createEventBookingRecord();

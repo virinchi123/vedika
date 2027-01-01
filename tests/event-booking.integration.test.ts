@@ -423,15 +423,15 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       createdAt: new Date("2026-04-01T00:00:00.000Z"),
       customerName: "Overlap Start",
       phoneNumber1: "7000000002",
-      bookingStart: new Date("2026-04-09T23:00:00.000Z"),
-      bookingEnd: new Date("2026-04-10T02:00:00.000Z"),
+      bookingStart: new Date("2026-04-09T23:00:00.000+05:30"),
+      bookingEnd: new Date("2026-04-10T02:00:00.000+05:30"),
     });
     const overlapsEndBoundary = await createEventBookingRecord(references, {
       createdAt: new Date("2026-04-03T00:00:00.000Z"),
       customerName: "Overlap End",
       phoneNumber1: "7000000003",
-      bookingStart: new Date("2026-04-12T22:00:00.000Z"),
-      bookingEnd: new Date("2026-04-13T02:00:00.000Z"),
+      bookingStart: new Date("2026-04-12T22:00:00.000+05:30"),
+      bookingEnd: new Date("2026-04-13T02:00:00.000+05:30"),
     });
     await createEventBookingRecord(references, {
       createdAt: new Date("2026-04-04T00:00:00.000Z"),
@@ -469,7 +469,7 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       customerName: "Ends Before From Date",
       phoneNumber1: "7100000002",
       bookingStart: new Date("2026-04-08T10:00:00.000Z"),
-      bookingEnd: new Date("2026-04-09T23:59:59.000Z"),
+      bookingEnd: new Date("2026-04-09T23:59:59.000+05:30"),
     });
 
     const response = await api
@@ -490,13 +490,13 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
     const matchingBooking = await createEventBookingRecord(references, {
       customerName: "Starts Before To Date Ends After",
       phoneNumber1: "7200000001",
-      bookingStart: new Date("2026-04-12T23:59:59.000Z"),
+      bookingStart: new Date("2026-04-12T23:59:59.000+05:30"),
       bookingEnd: new Date("2026-04-13T03:00:00.000Z"),
     });
     await createEventBookingRecord(references, {
       customerName: "Starts After To Date",
       phoneNumber1: "7200000002",
-      bookingStart: new Date("2026-04-13T00:00:00.000Z"),
+      bookingStart: new Date("2026-04-13T00:00:00.000+05:30"),
       bookingEnd: new Date("2026-04-13T02:00:00.000Z"),
     });
 
@@ -510,6 +510,36 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       response.body.eventBookings.map((eventBooking: { id: string }) => eventBooking.id),
       [matchingBooking.id],
     );
+  });
+
+  it("lists an event on its days in India", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const createEvent = (customerName: string, start: string, end: string) =>
+      createEventBookingRecord(references, {
+        customerName,
+        bookingStart: new Date(`${start}:00+05:30`),
+        bookingEnd: new Date(`${end}:00+05:30`),
+      });
+    await createEvent("Early morning", "2026-04-20T01:30", "2026-04-20T04:00");
+    await createEvent("Until midnight", "2026-04-19T18:00", "2026-04-20T00:00");
+    await createEvent("Overnight", "2026-04-20T22:00", "2026-04-21T02:00");
+    // From before the end had to be after the start.
+    await createEvent("Ends first", "2026-04-21T10:00", "2026-04-18T10:00");
+
+    const listDays = async (fromDate: string, toDate: string) => {
+      const response = await api
+        .get("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .query({ fromDate, toDate });
+      assert.equal(response.status, 200);
+      return response.body.eventBookings.map(({ customerName }: { customerName: string }) => customerName).sort();
+    };
+
+    assert.deepEqual(await listDays("2026-04-19", "2026-04-19"), ["Until midnight"]);
+    assert.deepEqual(await listDays("2026-04-20", "2026-04-20"), ["Early morning", "Overnight"]);
+    assert.deepEqual(await listDays("2026-04-21", "2026-04-21"), ["Ends first", "Overnight"]);
+    assert.deepEqual(await listDays("2026-04-22", "2026-04-22"), []);
   });
 
   it("validates list date filters", async () => {
@@ -876,6 +906,64 @@ describe("event booking routes", { skip: !eventBookingTableExists }, () => {
       response.body.error,
       "bookingStart must be a valid ISO-8601 datetime string.",
     );
+  });
+
+  it("refuses a new event that doesn't end after it starts", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+
+    for (const bookingEnd of ["2026-03-20T12:00:00.000Z", "2026-04-20T10:00:00.000Z"]) {
+      const response = await api
+        .post("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildEventBookingPayload(references, { bookingStart: "2026-04-20T10:00:00.000Z", bookingEnd }));
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: "The booking end must be after the start." });
+    }
+
+    assert.equal(await prisma.eventBooking.count(), 0);
+  });
+
+  it("refuses control characters in the text of an event, except tabs and line breaks", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const references = await createReferences();
+    const { id } = await createEventBookingRecord(references);
+    const before = await prisma.eventBooking.findMany();
+    const save = (method: "post" | "put", url: string, changes: EventBookingPayloadOverrides) =>
+      api[method](url)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(buildEventBookingPayload(references, { serviceProviderIds: [], ...changes }));
+
+    for (const field of ["customerName", "phoneNumber1", "phoneNumber2", "phoneNumber3", "referredBy"] as const) {
+      for (const response of [
+        await save("post", "/event-bookings", { [field]: "98\u000076" }),
+        await save("put", `/event-bookings/${id}`, { [field]: "98\u001b76" }),
+      ]) {
+        assert.equal(response.status, 400);
+        assert.deepEqual(response.body, { error: `${field} must not contain control characters.` });
+      }
+    }
+    assert.deepEqual(await prisma.eventBooking.findMany(), before);
+
+    // A name that was pasted from a spreadsheet, which apps send back when something else changes.
+    const response = await save("put", `/event-bookings/${id}`, { customerName: "Priya\tSharma\n& family" });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.eventBooking.customerName, "Priya\tSharma\n& family");
+  });
+
+  it("refuses control characters in the filters of the list", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    for (const filter of ["name", "phoneNumber"]) {
+      const response = await api
+        .get("/event-bookings")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .query({ [filter]: "98\u000076" });
+
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { error: `${filter} must not contain control characters.` });
+    }
   });
 
   it("rejects missing required fields on create", async () => {

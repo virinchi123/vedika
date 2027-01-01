@@ -6,8 +6,15 @@ import {
   parseId,
   parseIds,
   parseIfSent,
+  parseOptionalText,
+  parseRequiredText,
 } from "../lib/crud-validation.js";
-import { parseDateOnly, parseDay, parseOptionalDateTime, parseRequiredDateTime } from "../lib/date-validation.js";
+import {
+  parseDay,
+  parseOptionalDateTime,
+  parseOptionalDayRange,
+  parseRequiredDateTime,
+} from "../lib/date-validation.js";
 import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
 import type {
   EventBookingListCursor,
@@ -19,45 +26,8 @@ import type { EventForCallPayload } from "./event-for-call.js";
 import type { EventSearchInput } from "./event-search.js";
 import { hasLetterOrDigit } from "./name-match.js";
 
-export const parseOptionalString = (value: unknown, fieldName: string): string | null => {
-  if (value === undefined || value === null) {
-    return null;
-  }
-
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a string.`);
-  }
-
-  const normalizedValue = value.trim();
-  return normalizedValue === "" ? null : normalizedValue;
-};
-
 const parseEventBookingListCursor = (value: string): EventBookingListCursor => {
   return parseCreatedAtCursor(value);
-};
-
-const startOfUtcDay = (value: Date): Date => {
-  return new Date(Date.UTC(
-    value.getUTCFullYear(),
-    value.getUTCMonth(),
-    value.getUTCDate(),
-    0,
-    0,
-    0,
-    0,
-  ));
-};
-
-const endOfUtcDay = (value: Date): Date => {
-  return new Date(Date.UTC(
-    value.getUTCFullYear(),
-    value.getUTCMonth(),
-    value.getUTCDate(),
-    23,
-    59,
-    59,
-    999,
-  ));
 };
 
 export const parseEventBookingMode = (value: unknown): EventBookingMode => {
@@ -91,11 +61,11 @@ const parseCommonFields = (
     bookingStart: parseRequiredDateTime(payload.bookingStart, "bookingStart"),
     bookingEnd: parseRequiredDateTime(payload.bookingEnd, "bookingEnd"),
     muhurat: parseOptionalDateTime(payload.muhurat, "muhurat"),
-    customerName: ensureRequiredString(payload.customerName, "customerName"),
-    phoneNumber1: ensureRequiredString(payload.phoneNumber1, "phoneNumber1"),
-    phoneNumber2: parseOptionalString(payload.phoneNumber2, "phoneNumber2"),
-    phoneNumber3: parseOptionalString(payload.phoneNumber3, "phoneNumber3"),
-    referredBy: parseOptionalString(payload.referredBy, "referredBy"),
+    customerName: parseRequiredText(payload.customerName, "customerName"),
+    phoneNumber1: parseRequiredText(payload.phoneNumber1, "phoneNumber1"),
+    phoneNumber2: parseOptionalText(payload.phoneNumber2, "phoneNumber2"),
+    phoneNumber3: parseOptionalText(payload.phoneNumber3, "phoneNumber3"),
+    referredBy: parseOptionalText(payload.referredBy, "referredBy"),
   };
 };
 
@@ -109,27 +79,11 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
     parseCursor: parseEventBookingListCursor,
   });
 
-  const fromDateValue = query.fromDate === undefined
-    ? null
-    : parseDateOnly(query.fromDate, "fromDate");
-  const toDateValue = query.toDate === undefined
-    ? null
-    : parseDateOnly(query.toDate, "toDate");
-
-  if (
-    fromDateValue !== null &&
-    toDateValue !== null &&
-    fromDateValue.getTime() > toDateValue.getTime()
-  ) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
-  }
-
   return {
     ...pageParams,
-    name: parseOptionalString(query.name, "name"),
-    fromDate: fromDateValue === null ? null : startOfUtcDay(fromDateValue),
-    toDate: toDateValue === null ? null : endOfUtcDay(toDateValue),
-    phoneNumber: parseOptionalString(query.phoneNumber, "phoneNumber"),
+    name: parseOptionalText(query.name, "name"),
+    ...parseOptionalDayRange(query),
+    phoneNumber: parseOptionalText(query.phoneNumber, "phoneNumber"),
   };
 };
 

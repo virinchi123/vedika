@@ -35,8 +35,8 @@ export type CalendarEventCursor = {
 };
 
 export type ListCalendarEventsInput = CursorPageParams<CalendarEventCursor> & {
-  fromDate: Date;
-  toDate: Date;
+  from: Date;
+  before: Date;
   includeDone: boolean;
 };
 
@@ -231,19 +231,19 @@ const mergeCalendarEvents = (
 export const listCalendarEvents = async ({
   limit,
   cursor,
-  fromDate,
-  toDate,
+  from,
+  before,
   includeDone,
 }: ListCalendarEventsInput): Promise<ListCalendarEventsResponse> => {
   const followupWhereConditions: Prisma.FollowupWhereInput[] = [
     {
       dueDate: {
-        gte: fromDate,
+        gte: from,
       },
     },
     {
       dueDate: {
-        lte: toDate,
+        lt: before,
       },
     },
   ];
@@ -265,12 +265,12 @@ export const listCalendarEvents = async ({
     },
     {
       muhurat: {
-        gte: fromDate,
+        gte: from,
       },
     },
     {
       muhurat: {
-        lte: toDate,
+        lt: before,
       },
     },
   ];

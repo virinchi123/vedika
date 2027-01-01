@@ -12,12 +12,14 @@ import {
   parseIfSent,
   parseList,
   parseOptionalId,
+  parseOptionalText,
+  parseRequiredText,
 } from "../lib/crud-validation.js";
 import { parseDay, parseOptionalDateTime, parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseEventDocumentPath, parseNewEventDocumentPath } from "../stored-file/stored-file.paths.js";
 import type { EventBookingChanges } from "./event-booking-changes.service.js";
 import type { EventDetails } from "./event-booking-update.js";
-import { parseEventBookingMode, parseOptionalString } from "./event-booking.validation.js";
+import { parseEventBookingMode } from "./event-booking.validation.js";
 import type { ServiceConfigurationInput } from "./service-configuration.js";
 
 const parseDetails = (value: unknown): Partial<EventDetails> => {
@@ -30,11 +32,11 @@ const parseDetails = (value: unknown): Partial<EventDetails> => {
     bookingStart: parseIfSent(details, "bookingStart", parseRequiredDateTime),
     bookingEnd: parseIfSent(details, "bookingEnd", parseRequiredDateTime),
     muhurat: parseIfSent(details, "muhurat", parseOptionalDateTime),
-    customerName: parseIfSent(details, "customerName", ensureRequiredString),
-    phoneNumber1: parseIfSent(details, "phoneNumber1", ensureRequiredString),
-    phoneNumber2: parseIfSent(details, "phoneNumber2", parseOptionalString),
-    phoneNumber3: parseIfSent(details, "phoneNumber3", parseOptionalString),
-    referredBy: parseIfSent(details, "referredBy", parseOptionalString),
+    customerName: parseIfSent(details, "customerName", parseRequiredText),
+    phoneNumber1: parseIfSent(details, "phoneNumber1", parseRequiredText),
+    phoneNumber2: parseIfSent(details, "phoneNumber2", parseOptionalText),
+    phoneNumber3: parseIfSent(details, "phoneNumber3", parseOptionalText),
+    referredBy: parseIfSent(details, "referredBy", parseOptionalText),
   };
 };
 

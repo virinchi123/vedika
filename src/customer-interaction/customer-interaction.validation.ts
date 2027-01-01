@@ -1,14 +1,14 @@
-import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import {
   ensureObject,
-  ensureRequiredString,
   parseId,
   parseIds,
   parseIfSent,
   parseOptionalBooleanQueryParam,
   parseOptionalId,
+  parseOptionalText,
+  parseRequiredText,
 } from "../lib/crud-validation.js";
 import { parseDayRange, parseOptionalDayRange, parseRequiredDateTime } from "../lib/date-validation.js";
 import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
@@ -59,11 +59,9 @@ const parseVoiceNoteInput = (value: unknown): VoiceNoteInput => {
   const payload = ensureObject(value, "voiceNote");
 
   return {
-    gcsPath: ensureRequiredString(payload.gcsPath, "voiceNote.gcsPath"),
-    extension: ensureRequiredString(payload.extension, "voiceNote.extension"),
-    originalName: parseOptionalString(payload.originalName, {
-      fieldName: "voiceNote.originalName",
-    }),
+    gcsPath: parseRequiredText(payload.gcsPath, "voiceNote.gcsPath"),
+    extension: parseRequiredText(payload.extension, "voiceNote.extension"),
+    originalName: parseOptionalText(payload.originalName, "voiceNote.originalName"),
   };
 };
 

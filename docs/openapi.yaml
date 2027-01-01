@@ -1960,7 +1960,7 @@ paths:
 
         The feed includes followups whose `dueDate` falls inside the requested date range and event bookings whose
         `muhurat` falls inside the requested date range. Both `fromDate` and `toDate` are required and inclusive
-        across the full UTC day. Followups that are done are left out unless `includeDone` is `true`.
+        whole days in Asia/Kolkata. Followups that are done are left out unless `includeDone` is `true`.
       security:
         - bearerAuth: []
       parameters:
@@ -1969,14 +1969,14 @@ paths:
         - name: fromDate
           in: query
           required: true
-          description: Lower inclusive date bound in `YYYY-MM-DD` format.
+          description: First day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
         - name: toDate
           in: query
           required: true
-          description: Upper inclusive date bound in `YYYY-MM-DD` format.
+          description: Last day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
@@ -2297,8 +2297,9 @@ paths:
       description: |
         Returns event bookings in descending created-at order using cursor pagination.
 
-        The `name`, `phoneNumber`, `fromDate`, and `toDate` filters can be combined. Date filtering uses overlap
-        semantics, so any booking touching the requested range is included.
+        The `name`, `phoneNumber`, `fromDate`, and `toDate` filters can be combined. `fromDate` and `toDate` are
+        inclusive whole days in Asia/Kolkata. They find every event booking whose time includes a part of these days,
+        by the same rule as `day` in `POST /event-bookings/search`.
       security:
         - bearerAuth: []
       parameters:
@@ -2316,13 +2317,13 @@ paths:
             type: string
         - name: fromDate
           in: query
-          description: Lower date bound in `YYYY-MM-DD` format.
+          description: First day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
         - name: toDate
           in: query
-          description: Upper date bound in `YYYY-MM-DD` format.
+          description: Last day, which is included, in `YYYY-MM-DD` format, interpreted in Asia/Kolkata.
           schema:
             type: string
             format: date
@@ -2349,8 +2350,8 @@ paths:
         `serviceProviderIds` can be supplied on create. Each selected provider is linked to the booking and
         automatically synced to a backing `Service` row. The response does not currently return provider ids.
 
-        The event status must be enabled and have the type `PURSUIT`, and the event type must be enabled. Otherwise the
-        answer is 400.
+        The event status must be enabled and have the type `PURSUIT`, the event type must be enabled, and `bookingEnd`
+        must be after `bookingStart`. Otherwise the answer is 400.
 
         The first followup is created with the event. It is due on the next day, counted in Asia/Kolkata.
       security:
@@ -3064,7 +3065,7 @@ paths:
                     error: Choose the muhurat date and time.
                 wrongOrder:
                   value:
-                    error: The booking must end after it starts.
+                    error: The booking end must be after the start.
         '401':
           $ref: '#/components/responses/UnauthorizedResponse'
         '403':
@@ -5196,17 +5197,17 @@ components:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
         grossCommission:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
         deduction:
           type: string
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
-          description: Non-negative decimal string with up to 2 fractional digits, or null.
+          description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
 
     Service:
       type: object

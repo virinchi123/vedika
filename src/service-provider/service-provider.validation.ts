@@ -1,6 +1,12 @@
-import { normalizeEmailAddress, parseOptionalString } from "../auth/auth.validation.js";
+import { normalizeEmailAddress } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
-import { createCrudValidators, ensureRequiredString, parseIds, parseIfSent } from "../lib/crud-validation.js";
+import {
+  createCrudValidators,
+  parseIds,
+  parseIfSent,
+  parseOptionalText,
+  parseRequiredText,
+} from "../lib/crud-validation.js";
 import { parseCreatedAtCursor } from "../lib/listing.js";
 import type {
   ListServiceProvidersInput,
@@ -24,11 +30,8 @@ const parseRequiredCommissionRate = (value: unknown): number => {
 
 const parseServiceProviderPayload = (payload: Record<string, unknown>) => {
   return {
-    name: ensureRequiredString(payload.name, "name"),
-    phoneNumber: parseOptionalString(payload.phoneNumber, {
-      fieldName: "phoneNumber",
-      maxLength: 40,
-    }),
+    name: parseRequiredText(payload.name, "name"),
+    phoneNumber: parseOptionalText(payload.phoneNumber, "phoneNumber")?.slice(0, 40) ?? null,
     email: parseOptionalEmail(payload.email),
     commissionRate: parseRequiredCommissionRate(payload.commissionRate),
     serviceCategoryIds: parseIfSent(payload, "serviceCategoryIds", parseIds),
@@ -36,10 +39,7 @@ const parseServiceProviderPayload = (payload: Record<string, unknown>) => {
 };
 
 const parseOptionalEmail = (value: unknown): string | null => {
-  const email = parseOptionalString(value, {
-    fieldName: "email",
-    maxLength: 320,
-  });
+  const email = parseOptionalText(value, "email")?.slice(0, 320) ?? null;
 
   if (email === null) {
     return null;

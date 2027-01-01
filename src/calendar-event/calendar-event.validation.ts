@@ -4,7 +4,7 @@ import {
   ensureRequiredString,
   parseOptionalBooleanQueryParam,
 } from "../lib/crud-validation.js";
-import { parseDateOnly } from "../lib/date-validation.js";
+import { parseDayRange } from "../lib/date-validation.js";
 import { decodeCursor, parseCursorDate, parseCursorPageParams } from "../lib/listing.js";
 import type {
   CalendarEventCursor,
@@ -29,30 +29,6 @@ const parseCalendarEventType = (
   return normalizedValue;
 };
 
-const startOfUtcDay = (value: Date): Date => {
-  return new Date(Date.UTC(
-    value.getUTCFullYear(),
-    value.getUTCMonth(),
-    value.getUTCDate(),
-    0,
-    0,
-    0,
-    0,
-  ));
-};
-
-const endOfUtcDay = (value: Date): Date => {
-  return new Date(Date.UTC(
-    value.getUTCFullYear(),
-    value.getUTCMonth(),
-    value.getUTCDate(),
-    23,
-    59,
-    59,
-    999,
-  ));
-};
-
 const parseCalendarEventCursor = (value: string): CalendarEventCursor => {
   const decodedCursor = decodeCursor<Record<string, unknown>>(value, "cursor");
   const objectId = ensureRequiredString(decodedCursor.objectId, "cursor.objectId");
@@ -71,17 +47,10 @@ export const parseListCalendarEventsInput = (
   const pageParams = parseCursorPageParams(value, {
     parseCursor: parseCalendarEventCursor,
   });
-  const fromDateValue = parseDateOnly(query.fromDate, "fromDate");
-  const toDateValue = parseDateOnly(query.toDate, "toDate");
-
-  if (fromDateValue.getTime() > toDateValue.getTime()) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
-  }
 
   return {
     ...pageParams,
-    fromDate: startOfUtcDay(fromDateValue),
-    toDate: endOfUtcDay(toDateValue),
+    ...parseDayRange(query),
     includeDone: parseOptionalBooleanQueryParam(query.includeDone, "includeDone"),
   };
 };

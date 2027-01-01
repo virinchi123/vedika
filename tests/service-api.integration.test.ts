@@ -424,6 +424,23 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
     });
   }
 
+  for (const fieldName of ["contractedAmount", "grossCommission", "deduction"] as const) {
+    it(`takes a ${fieldName} up to the largest amount`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { service } = await createServiceRecord();
+      const save = (amount: string) =>
+        api.patch(`/services/${service.id}`).set("Authorization", `Bearer ${accessToken}`).send({ [fieldName]: amount });
+
+      const saved = await save("99999999.99");
+      assert.equal(saved.status, 200);
+      assert.equal(saved.body.service[fieldName], "99999999.99");
+
+      const refused = await save("100000000");
+      assert.equal(refused.status, 400);
+      assert.deepEqual(refused.body, { error: `${fieldName} must be at most 99999999.99.` });
+    });
+  }
+
   it("rejects malformed decimal strings", async () => {
     const accessToken = await registerAndAuthenticate();
     const { service } = await createServiceRecord();

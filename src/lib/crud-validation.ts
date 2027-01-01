@@ -121,6 +121,20 @@ export const assertNoControlCharacters = (value: string, fieldName: string): voi
   }
 };
 
+/** Text that people write or paste, so it can have tabs and line breaks. */
+export const parseRequiredText = (value: unknown, fieldName: string): string => {
+  const text = ensureRequiredString(value, fieldName);
+  assertNoControlCharacters(text.replace(/[\t\r\n]/g, ""), fieldName);
+
+  return text;
+};
+
+/** The same, with null when it is left out or blank. */
+export const parseOptionalText = (value: unknown, fieldName: string): string | null =>
+  value === undefined || value === null || (typeof value === "string" && !value.trim())
+    ? null
+    : parseRequiredText(value, fieldName);
+
 export const parseId = (value: unknown, fieldName: string): string => {
   const id = ensureRequiredString(value, fieldName);
   assertNoControlCharacters(id, fieldName);

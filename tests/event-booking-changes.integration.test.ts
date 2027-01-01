@@ -298,6 +298,8 @@ describe("PATCH /event-bookings/:id", () => {
 
     for (const [fault, status, error, code] of [
       [withDetails({ customerName: " " }), 400, "customerName is required."],
+      [withDetails({ customerName: "Priya\0" }), 400, "customerName must not contain control characters."],
+      [withDetails({ referredBy: "a\0b" }), 400, "referredBy must not contain control characters."],
       [withDetails({ phoneNumber1: null }), 400, "phoneNumber1 must be a string."],
       [withDetails({ mode: "FAX" }), 400, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT."],
       [withDetails({ bookingEnd: changes.details.bookingStart }), 400, endBeforeStart.error],

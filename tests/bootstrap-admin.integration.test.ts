@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { isAllowed } from "../src/access/permissions.js";
 import { HttpError } from "../src/auth/http-error.js";
 import { databaseConfig } from "../src/config/database.js";
 import { prisma } from "../src/lib/prisma.js";
@@ -374,6 +375,26 @@ describe("withUserAdminLock", () => {
         withUserAdminLock(actorUserId, async () => assert.fail("must not run")),
         forbidden,
       );
+    }
+  });
+
+  it("lets in the same roles as the users.manage permission", async () => {
+    const category = await prisma.serviceCategory.create({ data: { name: "Lighting" } });
+
+    for (const role of ["ADMIN", "MANAGER", "VENDOR", "VIEWER"] as const) {
+      const { id } = await createTestUser({ roles: role === "VENDOR" ? [] : [role] });
+
+      if (role === "VENDOR") {
+        await prisma.vendorAssignment.create({ data: { userId: id, serviceCategoryId: category.id } });
+      }
+
+      const result = withUserAdminLock(id, async () => "done");
+
+      if (isAllowed([role], "users.manage")) {
+        assert.equal(await result, "done", role);
+      } else {
+        await assert.rejects(result, forbidden, role);
+      }
     }
   });
 

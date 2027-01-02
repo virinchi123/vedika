@@ -147,6 +147,40 @@ const deleteEventBookingsIfTableExists = async () => {
   }
 };
 
+// The base type that event types get by default, so it has to stay.
+const otherFunctionsId = "5be87c96-240a-4ee5-a389-5d4adcafb09e";
+
+const baseTypeNames = [
+  "Marriage",
+  "Reception",
+  "Teenage Functions",
+  "Wedding festivities",
+  "Corporate Event",
+  "Other Functions",
+  "Birthday",
+];
+
+// Leaves the seven base types as the migration creates them in an empty database.
+const resetEventBaseTypes = async () => {
+  // All in the past, so a base type that a test adds is always the newest.
+  const firstCreatedAt = Date.now() - baseTypeNames.length;
+  const baseTypes = baseTypeNames.map((name, index) => ({
+    name,
+    enabled: true,
+    defaultStartTime: new Date("1970-01-01T08:00:00.000Z"),
+    defaultDurationInMinutes: 240,
+    createdAt: new Date(firstCreatedAt + index),
+    updatedAt: new Date(firstCreatedAt + index),
+  }));
+
+  await prisma.eventBaseType.deleteMany({ where: { id: { not: otherFunctionsId } } });
+  await prisma.eventBaseType.update({
+    where: { id: otherFunctionsId },
+    data: baseTypes.find(({ name }) => name === "Other Functions")!,
+  });
+  await prisma.eventBaseType.createMany({ data: baseTypes.filter(({ name }) => name !== "Other Functions") });
+};
+
 export const resetDatabase = async () => {
   await assertSafeTestDatabase();
   await deleteVoiceNotesIfTableExists();
@@ -161,22 +195,27 @@ export const resetDatabase = async () => {
   await prisma.eventStatus.deleteMany();
   await prisma.serviceProvider.deleteMany();
   await prisma.eventType.deleteMany();
+  await resetEventBaseTypes();
+  await prisma.eventMatchSetting.update({ where: { id: 1 }, data: { window: "THREE_MONTHS" } });
   await prisma.session.deleteMany();
   await prisma.vendorAssignment.deleteMany();
   await prisma.userAuditEvent.deleteMany();
+  await prisma.servicePackage.deleteMany();
+  await prisma.serviceCategoryGrade.deleteMany();
+  await prisma.serviceGrade.deleteMany();
   await prisma.serviceCategory.deleteMany();
   await prisma.user.deleteMany();
 };
 
 // Resolves when a statement starting with this text waits for a lock that another transaction holds.
-export const waitForBlockedStatement = async (statementStart: string): Promise<void> => {
+export const waitForBlockedStatement = async (statementStart: string, blockedCount = 1): Promise<void> => {
   for (let attempt = 0; attempt < 150; attempt += 1) {
     const [row] = await prisma.$queryRaw<Array<{ count: number }>>`
       SELECT count(*)::int AS count FROM pg_stat_activity
       WHERE datname = current_database() AND wait_event_type = 'Lock' AND starts_with(ltrim(query, E' \\n'), ${statementStart})
     `;
 
-    if (row!.count > 0) {
+    if (row!.count >= blockedCount) {
       return;
     }
 
@@ -184,6 +223,31 @@ export const waitForBlockedStatement = async (statementStart: string): Promise<v
   }
 
   throw new Error(`No statement starting with ${statementStart} is waiting for a lock.`);
+};
+
+// Gives an event the services that it needs before it can be booked. Package Driven, so it needs no vendor.
+export const bookable = async (eventId: string): Promise<void> => {
+  const id = crypto.randomUUID();
+
+  await prisma.serviceCategory.create({
+    data: {
+      id,
+      name: `Category ${id}`,
+      grades: { create: { serviceGrade: { create: { id, name: `Grade ${id}` } } } },
+    },
+  });
+  await prisma.servicePackage.create({
+    data: { id, name: "Package", serviceCategoryId: id, serviceGradeId: id, vendorPrice: "100", customerPrice: "150" },
+  });
+  await prisma.eventBooking.update({
+    where: { id: eventId },
+    data: {
+      serviceMode: "PACKAGE_DRIVEN",
+      serviceCategories: {
+        create: { serviceCategoryId: id, servicePackageId: id, packageVendorPrice: "100", packageCustomerPrice: "150" },
+      },
+    },
+  });
 };
 
 let createdTestUserCount = 0;

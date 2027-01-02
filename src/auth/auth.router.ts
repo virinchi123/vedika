@@ -3,9 +3,16 @@ import { Router } from "express";
 import { appConfig } from "../config/app.js";
 import { asyncHandler } from "../lib/async-handler.js";
 import { requireAuth } from "./auth.middleware.js";
-import { loginUser, refreshAuthSession, revokeAuthSession, serializeUser } from "./auth.service.js";
+import {
+  isPhoneWhitelisted,
+  loginUser,
+  refreshAuthSession,
+  revokeAuthSession,
+  serializeUser,
+} from "./auth.service.js";
 import {
   parseDeviceName,
+  parseDevicePhoneNumber,
   parseLoginIdentifier,
   parsePassword,
   parseRefreshToken,
@@ -26,9 +33,16 @@ const refreshRateLimit = createRateLimitMiddleware({
   maxRequests: appConfig.authRateLimitMaxRequests,
 });
 
+const phoneWhitelistRateLimit = createRateLimitMiddleware({
+  name: "device-phone-whitelist",
+  windowMs: appConfig.phoneWhitelistRateLimitWindowMs,
+  maxRequests: appConfig.phoneWhitelistRateLimitMaxRequests,
+});
+
 export const resetAuthRateLimit = (): void => {
   loginRateLimit.reset();
   refreshRateLimit.reset();
+  phoneWhitelistRateLimit.reset();
   loginFailures.reset();
 };
 
@@ -43,6 +57,18 @@ authRouter.post(
     });
 
     response.status(200).json(result);
+  }),
+);
+
+authRouter.post(
+  "/device-phone-whitelist",
+  phoneWhitelistRateLimit,
+  asyncHandler(async (request, response) => {
+    const phoneNumber = parseDevicePhoneNumber(request.body?.phoneNumber);
+
+    response.status(200).json({
+      whitelisted: phoneNumber !== null && (await isPhoneWhitelisted(phoneNumber)),
+    });
   }),
 );
 

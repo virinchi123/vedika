@@ -1,11 +1,19 @@
-import { normalizeEmailAddress, parseOptionalString } from "../auth/auth.validation.js";
+import { normalizeEmailAddress } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
-import { createCrudValidators, ensureRequiredString } from "../lib/crud-validation.js";
-import { parseCreatedAtCursor } from "../lib/listing.js";
+import {
+  createCrudValidators,
+  ensureObject,
+  parseIds,
+  parseIfSent,
+  parseOptionalText,
+  parseRequiredText,
+} from "../lib/crud-validation.js";
+import { createdAtPaging } from "../lib/listing.js";
 import type {
   ListServiceProvidersInput,
   ServiceProviderListCursor,
   ServiceProviderPayload,
+  ServiceProviderUpdate,
 } from "./service-provider.service.js";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -22,23 +30,21 @@ const parseRequiredCommissionRate = (value: unknown): number => {
   return value;
 };
 
+const parseOptionalPhoneNumber = (value: unknown): string | null =>
+  parseOptionalText(value, "phoneNumber")?.slice(0, 40) ?? null;
+
 const parseServiceProviderPayload = (payload: Record<string, unknown>) => {
   return {
-    name: ensureRequiredString(payload.name, "name"),
-    phoneNumber: parseOptionalString(payload.phoneNumber, {
-      fieldName: "phoneNumber",
-      maxLength: 40,
-    }),
+    name: parseRequiredText(payload.name, "name"),
+    phoneNumber: parseOptionalPhoneNumber(payload.phoneNumber),
     email: parseOptionalEmail(payload.email),
     commissionRate: parseRequiredCommissionRate(payload.commissionRate),
+    serviceCategoryIds: parseIfSent(payload, "serviceCategoryIds", parseIds),
   };
 };
 
 const parseOptionalEmail = (value: unknown): string | null => {
-  const email = parseOptionalString(value, {
-    fieldName: "email",
-    maxLength: 320,
-  });
+  const email = parseOptionalText(value, "email")?.slice(0, 320) ?? null;
 
   if (email === null) {
     return null;
@@ -54,7 +60,7 @@ const parseOptionalEmail = (value: unknown): string | null => {
 };
 
 const parseServiceProviderListCursor = (value: string): ServiceProviderListCursor => {
-  return parseCreatedAtCursor(value);
+  return createdAtPaging.parseCursor(value);
 };
 
 const serviceProviderValidators = createCrudValidators<ServiceProviderPayload, ServiceProviderListCursor>({
@@ -67,4 +73,15 @@ export const parseServiceProviderId = serviceProviderValidators.parseId;
 export const parseListServiceProvidersInput: (value: unknown) => ListServiceProvidersInput =
   serviceProviderValidators.parseListInput;
 export const parseCreateServiceProviderInput = serviceProviderValidators.parseCreateInput;
-export const parseUpdateServiceProviderInput = serviceProviderValidators.parseUpdateInput;
+
+export const parseUpdateServiceProviderInput = (value: unknown): ServiceProviderUpdate => {
+  const body = ensureObject(value, "body");
+
+  return {
+    name: parseIfSent(body, "name", parseRequiredText),
+    phoneNumber: parseIfSent(body, "phoneNumber", parseOptionalPhoneNumber),
+    email: parseIfSent(body, "email", parseOptionalEmail),
+    commissionRate: parseIfSent(body, "commissionRate", parseRequiredCommissionRate),
+    serviceCategoryIds: parseIfSent(body, "serviceCategoryIds", parseIds),
+  };
+};

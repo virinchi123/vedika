@@ -11,6 +11,12 @@ datasource db {
 enum EventBookingMode {
   PHONE_IN
   WALK_IN
+  PHONE_OUT
+}
+
+enum EventServiceMode {
+  ALA_CARTE
+  PACKAGE_DRIVEN
 }
 
 enum CustomerInteractionType {
@@ -29,6 +35,45 @@ enum PaymentMode {
   CASH
   BANK_TRANSFER
   UPI
+}
+
+enum PaymentKind {
+  UNSORTED
+  CUSTOMER
+  COMMISSION
+}
+
+enum EventStatusType {
+  PURSUIT
+  CONFIRMED
+  CLOSED
+  CANCELLED
+  CLOSED_LOST
+}
+
+enum EventMatchWindow {
+  ONE_WEEK
+  TWO_WEEKS
+  ONE_MONTH
+  THREE_MONTHS
+  SIX_MONTHS
+  ONE_YEAR
+}
+
+/// The order decides which colour is the next free one, so a new colour goes at the end.
+enum EventTypeColor {
+  PINK
+  DARK_TEAL
+  LIGHT_BLUE
+  DARK_RED
+  OLIVE
+  STEEL_BLUE
+  ROYAL_BLUE
+  DARK_PURPLE
+  MAUVE
+  GREEN
+  ORANGE
+  VIOLET
 }
 
 enum StaffRole {
@@ -71,12 +116,59 @@ model UserRole {
 
 /// The migration also adds a unique index on lower("name"), which Prisma can't express here.
 model ServiceCategory {
-  id                String             @id @default(uuid())
+  id                String                    @id @default(uuid())
   name              String
-  enabled           Boolean            @default(true)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  enabled           Boolean                   @default(true)
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
   vendorAssignments VendorAssignment[]
+  grades            ServiceCategoryGrade[]
+  events            EventServiceCategory[]
+  serviceProviders  ServiceProviderCategory[]
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
+model ServiceGrade {
+  id         String                 @id @default(uuid())
+  name       String
+  createdAt  DateTime               @default(now())
+  updatedAt  DateTime               @updatedAt
+  categories ServiceCategoryGrade[]
+}
+
+model ServiceCategoryGrade {
+  id                String          @id @default(uuid())
+  serviceCategoryId String
+  serviceGradeId    String
+  enabled           Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  serviceCategory   ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+  serviceGrade      ServiceGrade    @relation(fields: [serviceGradeId], references: [id], onDelete: Restrict)
+  servicePackage    ServicePackage?
+
+  @@unique([serviceCategoryId, serviceGradeId])
+  @@index([serviceGradeId])
+}
+
+/// The migration also adds a unique index on ("serviceCategoryId", lower("name")) and checks that no price is negative, which Prisma can't express here.
+model ServicePackage {
+  id                   String               @id @default(uuid())
+  name                 String
+  serviceCategoryId    String
+  serviceGradeId       String
+  vendorPrice          Decimal              @db.Decimal(10, 2)
+  customerPrice        Decimal              @db.Decimal(10, 2)
+  comments             String?
+  enabled              Boolean              @default(true)
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  serviceCategoryGrade ServiceCategoryGrade @relation(fields: [serviceCategoryId, serviceGradeId], references: [serviceCategoryId, serviceGradeId], onDelete: Restrict, onUpdate: Restrict)
+  files                File[]
+  events               EventServiceCategory[]
+
+  @@unique([serviceCategoryId, serviceGradeId])
+  @@unique([id, serviceCategoryId])
 }
 
 model VendorAssignment {
@@ -120,19 +212,24 @@ model Session {
 }
 
 model File {
-  id             String        @id @default(uuid())
-  gcsPath        String        @unique
-  extension      String
-  originalName   String?
-  eventBookingId String?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  callRecords    CallRecord[]
-  eventBooking   EventBooking? @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
-  payments       Payment[]
-  voiceNotes     VoiceNote[]
+  id               String          @id @default(uuid())
+  gcsPath          String          @unique
+  extension        String
+  originalName     String?
+  eventBookingId   String?
+  servicePackageId String?
+  sizeInBytes      Int?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  removedAt        DateTime?
+  callRecords      CallRecord[]
+  eventBooking     EventBooking?   @relation(fields: [eventBookingId], references: [id], onDelete: SetNull)
+  servicePackage   ServicePackage? @relation(fields: [servicePackageId], references: [id], onDelete: Restrict)
+  payments         Payment[]
+  voiceNotes       VoiceNote[]
 
   @@index([eventBookingId])
+  @@index([servicePackageId])
 }
 
 model CallRecord {
@@ -142,6 +239,7 @@ model CallRecord {
   occurredAt            DateTime
   callerNumber          String
   receiverNumber        String
+  durationMs            Int?
   fileId                String?
   customerInteractionId String?
   file                  File?                @relation(fields: [fileId], references: [id], onDelete: SetNull)
@@ -153,27 +251,60 @@ model CallRecord {
 }
 
 model ServiceProvider {
-  id             String         @id @default(uuid())
-  name           String         @unique
-  phoneNumber    String?
-  email          String?        @unique
-  commissionRate Float
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  eventBookings  EventBooking[]
-  followups      Followup[]
-  services       Service[]
+  id                String                    @id @default(uuid())
+  name              String                    @unique
+  phoneNumber       String?
+  email             String?                   @unique
+  commissionRate    Float
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+  eventBookings     EventBooking[]
+  followups         Followup[]
+  services          Service[]
+  serviceCategories ServiceProviderCategory[]
 }
 
+model ServiceProviderCategory {
+  serviceProviderId String
+  serviceCategoryId String
+  createdAt         DateTime        @default(now())
+  serviceProvider   ServiceProvider @relation(fields: [serviceProviderId], references: [id], onDelete: Cascade)
+  serviceCategory   ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+
+  @@id([serviceProviderId, serviceCategoryId])
+  @@index([serviceCategoryId])
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
+model EventBaseType {
+  id                       String      @id @default(uuid())
+  name                     String
+  enabled                  Boolean     @default(true)
+  defaultStartTime         DateTime    @db.Time
+  defaultDurationInMinutes Int
+  createdAt                DateTime    @default(now())
+  updatedAt                DateTime    @updatedAt
+  eventTypes               EventType[]
+}
+
+/// The migration also adds a unique index on lower("name"), which Prisma can't express here.
 model EventType {
   id                          String                       @id @default(uuid())
   createdAt                   DateTime                     @default(now())
-  name                        String                       @unique
+  name                        String
+  enabled                     Boolean                      @default(true)
+  position                    Int?
+  /// Null until the next change of any event type stores the colour that fillColors gives it.
+  color                       EventTypeColor?
+  /// The default is Other Functions, for the previous backend version, which doesn't send a base type.
+  eventBaseTypeId             String                       @default("5be87c96-240a-4ee5-a389-5d4adcafb09e")
   updatedAt                   DateTime                     @updatedAt
+  eventBaseType               EventBaseType                @relation(fields: [eventBaseTypeId], references: [id], onDelete: Restrict)
   eventBookings               EventBooking[]
   defaultBookingConfiguration DefaultBookingConfiguration?
 }
 
+/// Only the previous backend version uses this table. Start times and lengths are in EventBaseType.
 model DefaultBookingConfiguration {
   id                       String    @id @default(uuid())
   createdAt                DateTime  @default(now())
@@ -184,14 +315,18 @@ model DefaultBookingConfiguration {
   eventType                EventType @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
 }
 
+/// The migration also adds a unique index on ("type", lower("name")), which Prisma can't express here.
 model EventStatus {
-  id            String         @id @default(uuid())
-  createdAt     DateTime       @default(now())
-  name          String         @unique
-  updatedAt     DateTime       @updatedAt
+  id            String          @id @default(uuid())
+  createdAt     DateTime        @default(now())
+  name          String
+  type          EventStatusType @default(PURSUIT)
+  enabled       Boolean         @default(true)
+  updatedAt     DateTime        @updatedAt
   eventBookings EventBooking[]
 }
 
+/// The migration also adds an index on phone_digits() of each phone number, a function that reads its ten digits, which Prisma can't express here.
 model EventBooking {
   id                   String                @id @default(uuid())
   createdAt            DateTime              @default(now())
@@ -207,6 +342,9 @@ model EventBooking {
   phoneNumber2         String?
   phoneNumber3         String?
   referredBy           String?
+  serviceMode          EventServiceMode?
+  requestId            String?               @unique
+  requestCallId        String?
   eventStatus          EventStatus           @relation(fields: [eventStatusId], references: [id], onDelete: Restrict)
   eventType            EventType             @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
   serviceProviders     ServiceProvider[]
@@ -214,6 +352,32 @@ model EventBooking {
   files                File[]
   followups            Followup[]
   services             Service[]
+  serviceCategories    EventServiceCategory[]
+}
+
+/// One row for everyone, which the migration adds. It also checks that the id is 1, which Prisma can't express here.
+model EventMatchSetting {
+  id        Int              @id @default(1)
+  window    EventMatchWindow
+  updatedAt DateTime         @updatedAt
+}
+
+/// A service category that applies to an event. The prices are the package's on the day it was chosen. The migration also checks that they are set exactly when a package is, which Prisma can't express here.
+model EventServiceCategory {
+  eventBookingId       String
+  serviceCategoryId    String
+  servicePackageId     String?
+  packageVendorPrice   Decimal?        @db.Decimal(10, 2)
+  packageCustomerPrice Decimal?        @db.Decimal(10, 2)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  eventBooking         EventBooking    @relation(fields: [eventBookingId], references: [id], onDelete: Cascade)
+  serviceCategory      ServiceCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+  servicePackage       ServicePackage? @relation(fields: [servicePackageId, serviceCategoryId], references: [id, serviceCategoryId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([eventBookingId, serviceCategoryId])
+  @@index([serviceCategoryId])
+  @@index([servicePackageId])
 }
 
 model Service {
@@ -245,6 +409,9 @@ model Payment {
   date               DateTime    @db.Date
   serviceId          String
   paymentProofFileId String?
+  kind               PaymentKind @default(UNSORTED)
+  requestId          String?     @unique
+  removedAt          DateTime?
   service            Service     @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   paymentProofFile   File?       @relation(fields: [paymentProofFileId], references: [id], onDelete: SetNull)
 
@@ -252,6 +419,7 @@ model Payment {
   @@index([paymentProofFileId])
 }
 
+/// The migration also adds a unique index that allows one event booking per interaction, which Prisma can't express here. It is missing while old interactions have several. `prisma migrate dev` wants to drop it: delete the line `DROP INDEX "CustomerInteraction_one_event_key";` from every new migration.
 model CustomerInteraction {
   id              String                  @id @default(uuid())
   createdAt       DateTime                @default(now())
@@ -279,6 +447,7 @@ model VoiceNote {
   @@index([fileId])
 }
 
+/// Only follow-ups of type BOOKING have a number and can be done. One without a number is from before there were any.
 model Followup {
   id                    String               @id @default(uuid())
   createdAt             DateTime             @default(now())
@@ -289,6 +458,8 @@ model Followup {
   eventBookingId        String?
   serviceProviderId     String?
   customerInteractionId String?
+  number                Int?
+  completedAt           DateTime?
   eventBooking          EventBooking?        @relation(fields: [eventBookingId], references: [id], onDelete: Restrict)
   serviceProvider       ServiceProvider?     @relation(fields: [serviceProviderId], references: [id], onDelete: Restrict)
   customerInteraction   CustomerInteraction? @relation(fields: [customerInteractionId], references: [id], onDelete: Restrict)

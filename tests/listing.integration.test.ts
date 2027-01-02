@@ -10,10 +10,9 @@ const lists: Array<[path: string, dateField: string, idField: string, otherField
   ["/users", "createdAt", "id"],
   ["/service-categories", "createdAt", "id"],
   ["/event-statuses", "createdAt", "id"],
-  ["/event-types", "createdAt", "id"],
   ["/service-providers", "createdAt", "id"],
-  ["/default-booking-configurations", "createdAt", "id"],
   ["/event-bookings", "createdAt", "id"],
+  ["/event-bookings/booked-services", "bookingStart", "id"],
   ["/payments", "createdAt", "id"],
   ["/followups", "createdAt", "id"],
   ["/call-records", "occurredAt", "id"],
@@ -53,6 +52,51 @@ describe("list cursors", () => {
         assert.equal(response.status, 400, JSON.stringify(cursor));
         assert.deepEqual(response.body, { error: "cursor must be a valid cursor." });
       }
+    });
+  }
+
+  for (const [path, dateField] of lists.filter(([path]) => path !== "/calendar-events")) {
+    it(`need an id for ${path}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const error = dateField === "createdAt" ? "cursor.id is required." : "cursor must be a valid cursor.";
+
+      for (const id of [undefined, " "]) {
+        const response = await api
+          .get(path)
+          .query({ cursor: Buffer.from(JSON.stringify({ [dateField]: validDate, id })).toString("base64url") })
+          .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(response.status, 400);
+        assert.deepEqual(response.body, { error });
+      }
+    });
+  }
+});
+
+// The app reads these from the first item to the last.
+const wholeLists = ["/event-bookings", "/followups"];
+
+describe("list limits", () => {
+  // The tests of booked-services count its events, because that list doesn't give its limit.
+  for (const [path, , , , query = {}] of lists.filter(([path]) => path !== "/event-bookings/booked-services")) {
+    const maxLimit = wholeLists.includes(path) ? 500 : 100;
+
+    it(`are 20 by default and at most ${maxLimit} for ${path}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const getLimit = async (limit?: number) => {
+        const response = await api
+          .get(path)
+          .query({ ...query, limit })
+          .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(response.status, 200, response.text);
+
+        return response.body.pageInfo.limit;
+      };
+
+      assert.equal(await getLimit(), 20);
+      assert.equal(await getLimit(maxLimit), maxLimit);
+      assert.equal(await getLimit(maxLimit + 1), maxLimit);
     });
   }
 });

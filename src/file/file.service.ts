@@ -1,6 +1,9 @@
 import { HttpError } from "../auth/http-error.js";
+import type { FileSelect } from "../generated/prisma/models/File.js";
 import { prisma } from "../lib/prisma.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
+import { keepStoredFile } from "../stored-file/stored-file.service.js";
+import { fileUseSelect, isDocumentOfEvent } from "./file-use.js";
 
 const fileConflictMessages = {
   gcsPath: "A file with that gcsPath already exists.",
@@ -45,28 +48,66 @@ const assertEventBookingExists = async (eventBookingId: string): Promise<void> =
   }
 };
 
-const hasFileWithGcsPath = async (gcsPath: string): Promise<boolean> => {
-  const file = await prisma.file.findUnique({
+const fileResponseSelect = {
+  id: true,
+  gcsPath: true,
+  extension: true,
+  originalName: true,
+  eventBookingId: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies FileSelect;
+
+// Older apps upload a document to the same path when they try again, and then rely on it being listed.
+const bringBackRemovedFile = async ({ gcsPath, originalName }: CreateFileInput): Promise<FileResponse> => {
+  // The deletion that follows a removal can still be on its way.
+  if (!(await keepStoredFile(gcsPath))) {
+    throw new HttpError(404, "This file isn't stored any more. Upload it again.");
+  }
+
+  return prisma.file.update({
+    where: { gcsPath },
+    data: { removedAt: null, originalName },
+    select: fileResponseSelect,
+  });
+};
+
+// Null when the path is free. Refuses a path whose file isn't a document of this event.
+const reuseRegisteredFile = async (data: CreateFileInput): Promise<FileResponse | null> => {
+  const { gcsPath, eventBookingId } = data;
+  const registered = await prisma.file.findUnique({
     where: {
       gcsPath,
     },
     select: {
-      id: true,
+      ...fileUseSelect,
+      ...fileResponseSelect,
+      removedAt: true,
     },
   });
 
-  return file !== null;
-};
+  if (registered === null) {
+    return null;
+  }
 
-const assertGcsPathAvailable = async (gcsPath: string): Promise<void> => {
-  if (await hasFileWithGcsPath(gcsPath)) {
+  if (!isDocumentOfEvent(registered, eventBookingId)) {
     throw fileConflictError();
   }
+
+  const { servicePackageId: _servicePackageId, _count, removedAt, ...file } = registered;
+
+  return removedAt === null ? file : bringBackRemovedFile(data);
 };
 
-export const createFile = async (data: CreateFileInput): Promise<FileResponse> => {
+/** A path that is already registered for the same event gives the file that is there. Only a removed one changes. */
+export const createFile = async (data: CreateFileInput): Promise<{ file: FileResponse; isNew: boolean }> => {
   await assertEventBookingExists(data.eventBookingId);
-  await assertGcsPathAvailable(data.gcsPath);
+
+  const registeredFile = await reuseRegisteredFile(data);
+
+  if (registeredFile !== null) {
+    return { file: registeredFile, isNew: false };
+  }
 
   const id = crypto.randomUUID();
   const createdAt = new Date();
@@ -93,9 +134,14 @@ export const createFile = async (data: CreateFileInput): Promise<FileResponse> =
       )
     `;
   } catch (error) {
-    const conflictMessage = findUniqueConstraintMessage(error, fileConflictMessages);
+    // The same path may have been registered since the check above.
+    const fileRegisteredMeanwhile = await reuseRegisteredFile(data);
 
-    if (conflictMessage !== null || (await hasFileWithGcsPath(data.gcsPath))) {
+    if (fileRegisteredMeanwhile !== null) {
+      return { file: fileRegisteredMeanwhile, isNew: false };
+    }
+
+    if (findUniqueConstraintMessage(error, fileConflictMessages) !== null) {
       throw fileConflictError();
     }
 
@@ -107,12 +153,15 @@ export const createFile = async (data: CreateFileInput): Promise<FileResponse> =
   }
 
   return {
-    id,
-    gcsPath: data.gcsPath,
-    extension: data.extension,
-    originalName: data.originalName,
-    eventBookingId: data.eventBookingId,
-    createdAt,
-    updatedAt: createdAt,
+    file: {
+      id,
+      gcsPath: data.gcsPath,
+      extension: data.extension,
+      originalName: data.originalName,
+      eventBookingId: data.eventBookingId,
+      createdAt,
+      updatedAt: createdAt,
+    },
+    isNew: true,
   };
 };

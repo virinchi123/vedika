@@ -41,6 +41,10 @@ flowchart LR
     Run -->|"Direct VPC egress<br/>TCP 5432"| DB["Compute Engine: vedika-db<br/>PostgreSQL, us-central1-a"]
     Run -->|"Secret references"| Secrets["Secret Manager<br/>DATABASE_URL + JWT_SECRET"]
     Run -->|"List call-record metadata"| Bucket["Firebase Storage bucket<br/>asia-south1"]
+    Plivo["Plivo"] -->|"Call recordings"| Run
+    Run -->|"Copy new recordings"| Bucket
+    Scheduler["Cloud Scheduler"] -->|"OIDC request"| FetchRoute["POST /call-records/events/fetch-due"]
+    FetchRoute --> Run
     Bucket -->|"object finalized"| Eventarc["Eventarc trigger<br/>asia-south1"]
     Eventarc -->|"OIDC push"| EventRoute["POST /call-records/events/storage-finalized"]
     EventRoute --> Run
@@ -51,7 +55,11 @@ flowchart LR
 The API is public at the Cloud Run IAM layer because it serves mobile clients.
 Application routes enforce their own authentication. The Eventarc route uses a
 separate Google OIDC check: both the exact audience and the Eventarc service
-account email must match.
+account email must match. The route for Cloud Scheduler checks its own audience and
+account in the same way.
+
+Plivo and Cloud Scheduler are part of this from the release that introduces the
+[recording fetch](#recording-fetch).
 
 ## Current resource inventory
 
@@ -149,11 +157,7 @@ The production container comes from:
 
 The Docker build installs the pinned Yarn dependencies, builds TypeScript, and
 copies `dist`, `prisma`, and the runtime Prisma configuration into the runtime
-image. Production starts with `node dist/server.js`.
-
-Do not use `yarn start` as the production container entrypoint. It currently
-sets localhost Eventarc values for local testing. The Dockerfile intentionally
-bypasses that script.
+image. Production starts with `node dist/server.js`, without Yarn.
 
 `gcloud run deploy --source` uploads the operator's local filesystem according
 to `.gcloudignore`; it does not mean "deploy the current remote Git commit."
@@ -385,6 +389,9 @@ Migration compatibility must be reviewed before deployment:
   using it.
 - Prisma does not automatically roll back a production migration.
 
+If this release introduces event base types, first do the check under
+[Event types](#event-types).
+
 Never pass `DATABASE_URL` with `--set-env-vars`, in a command argument, or via a
 copied local value. Earlier maintenance created Cloud Audit records containing
 a plaintext migration URL. Those locked records are retained even though the
@@ -564,10 +571,192 @@ gcloud secrets delete "$ADMIN_SECRET" \
   --project=vedika-494214
 ```
 
+## Event types
+
+The release that introduces event base types makes the names of event types
+unique without regard to capitals and outer spaces. Its migration stops if two
+names clash, and Prisma then refuses every later migration too.
+
+Before running the [migrations](#database-migrations), list the clashing names in
+the application's database:
+
+```sql
+SELECT array_agg("name") AS names
+FROM "EventType"
+GROUP BY lower(btrim("name"))
+HAVING count(*) > 1;
+```
+
+Rename event types until the query returns no rows.
+
+If the migration still stops, the job's log names the clashing event types. The
+failed migration changed nothing, but it has to be cleared:
+
+1. Rename one of each pair.
+2. Mark the migration as rolled back, with the migration job:
+
+   ```bash
+   PROJECT_ID="<project-id>"
+
+   gcloud run jobs execute "$MIGRATION_JOB" \
+     --project="$PROJECT_ID" \
+     --region=us-central1 \
+     --args=migrate,resolve,--rolled-back,20261230090000_add_event_base_types,--config=prisma.config.runtime.ts \
+     --wait
+   ```
+
+3. Execute the job again without `--args` to run the migrations.
+
+Older versions of the app can't create events once the new revision has traffic,
+so release the app right after it, as under [Payment kinds](#payment-kinds).
+
+## Payment kinds
+
+The release that introduces payment kinds needs this order:
+
+1. Run the [migrations](#database-migrations).
+2. Have the new app ready for every phone. Once the new revision has traffic,
+   older versions of the app can neither record payments nor create events.
+3. Tell staff not to change the amount of older payments or remove them until the
+   corrections are applied. They can record new payments as usual. With the new
+   revision, changing or removing a payment also changes its paid total, which may
+   already be right.
+4. [Promote the new revision](#promote-and-verify).
+5. Release the app to every phone right away.
+6. [Review the existing payments](#review-existing-payments).
+7. Once the corrections are applied, tell staff that they can change and remove
+   older payments again.
+
+## Edit Event
+
+The release that introduces `PATCH /event-bookings/{id}` changes three things for
+phones that still have an older version of the app:
+
+- "Followed Up" on the Follow-ups page can't book an Ala-Carte event, even when its
+  services are complete, because it sends no vendors. Book it in the new app, or on
+  the older app's Edit Details page.
+- After an Admin has changed the booking start or end, a Manager who opened the
+  event before that can't save it: "Only an Admin can change the booking start and
+  end." Open the page again and repeat the change.
+- Every new event gets a follow-up for the next day. Older versions can't mark it as
+  done, and changing the status leaves it in the list, also for a lost or cancelled
+  event. Clear its date.
+
+## Calls
+
+The release that introduces `POST /customer-interactions/{id}/event` changes how
+calls are listed, tagged and turned into events. It needs this order:
+
+1. Check that the [Edit Event](#edit-event) release is live. The new app takes a
+   single event off a call with a request of that release.
+2. Make a backup of the database and enter it in the
+   [release record](#release-record-template) as the recovery point, since
+   [none is on record](#backups-and-recovery).
+3. Run the [migrations](#database-migrations).
+4. Run `yarn calls:review-links` as the job under
+   [One event per call](#one-event-per-call). If it names calls, leave the index out
+   for now, and run the job with `--confirm` once staff have untagged them.
+5. [Promote the new revision](#promote-and-verify).
+6. Run the [fetch command](./recording-fetch.md#the-command) once, which fills in the
+   lengths of the calls that were fetched so far:
+
+   ```bash
+   node dist/commands/fetch-recordings.js --from <the day in PLIVO_FETCH_FROM> --confirm
+   ```
+
+   Never give it an earlier day: calls that came another way would be added twice.
+   In production it is a job with the server's image, service account and network,
+   its secrets and the three `PLIVO_` settings. Its log has only counts.
+7. Release the app to every phone right away.
+
+Until a phone has the new app:
+
+- Its Manual Match says nothing when a tagging is refused.
+- Its "Untag" in the list of calls takes **all** events off an old call that has
+  several.
+- Its Edit Interaction can be refused with `CALL_ALREADY_TAGGED`, when it adds an
+  event to a call that has one.
+- Its Create & Tag must not be used on a missed call: it makes the event, but the
+  call can't be tagged to it.
+
+The server before this release was tested on the migrated database. All its
+integration tests passed, except those that link two events to one call, which the
+index doesn't allow. Without the index, these passed too.
+
+## One event per call
+
+The release that introduces `PUT /customer-interactions/{id}/event-bookings/{eventBookingId}`
+lets a call belong to one event only. Its migration also makes a unique index for
+this, unless some calls have several events from before. Then it goes on without
+the index, and the server alone refuses a second event. No link is removed.
+
+Once the migrations have run, one command shows whether the index is there, and
+which calls have several events. It prints ids, and each call's direction and its day
+and time in India, never names or phone numbers. Set the values as in the
+[release procedure](#normal-release-procedure):
+
+```bash
+PROJECT_ID="<project-id>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud run jobs deploy vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --command=node \
+  --args=dist/commands/review-call-links.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+If it says that the index is there, nothing is left to do. Otherwise wait until staff
+have the app version that comes with this release. It shows each event of a call with
+its own "Untag". In an older version, "Untag" in the list of calls takes **all** events
+off the call, also the one that should stay.
+
+Give staff the direction and time of the listed calls, because the app shows no ids.
+They find each call under "Tagged", in the week of that day, and untag it from the
+wrong events until one is left. Then make the index:
+
+```bash
+gcloud run jobs execute vedika-review-call-links \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/review-call-links.js,--confirm \
+  --wait
+```
+
+While a call still has several events, this changes nothing and the job fails with
+their number. It can be run again at any time. In a checkout, the command is
+`yarn calls:review-links`.
+
 ## Promote and verify
 
 If this release introduces roles, first finish steps 1 to 3 under
 [First Admin](#first-admin). Otherwise everyone without a role is locked out.
+
+If this release introduces payment kinds, first finish steps 1 to 3 under
+[Payment kinds](#payment-kinds).
+
+If this release introduces the [calls changes](#calls), first finish steps 1 to 4
+there.
+
+If this release introduces the `/stored-files` requests, first give the server its
+[rights to stored files](#rights-to-stored-files).
+
+If this release introduces the [recording fetch](#recording-fetch), first look at
+the report of its command. Create the schedule only after the promotion.
 
 Promote only the explicit candidate revision:
 
@@ -580,6 +769,9 @@ gcloud run services update-traffic vedika \
 
 If this release created the [first Admin](#first-admin), run that job again now,
 then delete the job, its access and the secret.
+
+If this release introduces [payment kinds](#payment-kinds), release the app to
+every phone now.
 
 Then verify:
 
@@ -621,6 +813,240 @@ gcloud run services update-traffic vedika \
   --remove-tags=candidate
 ```
 
+If this release introduces payment kinds, now continue with step 6 under
+[Payment kinds](#payment-kinds).
+
+If this release introduces the [calls changes](#calls), now continue with step 6
+there.
+
+## Review existing payments
+
+Payments recorded before they had a kind may not say whether they were a customer
+payment or a commission, and some paid totals are wrong. One command reports
+them, and applies what the owner decides. Do this once, after the revision that
+introduces payment kinds has all traffic: the previous one still saves payments
+without a kind. Before the first report, check that staff know the rule in step 3
+under [Payment kinds](#payment-kinds).
+
+Someone with production access runs `report`, goes through it with the owner,
+fills in `decisions.json`, runs `apply`, compares the changes it shows, then runs
+it again with `--confirm`.
+
+The files hold customer names and amounts. Keep them private: not in this
+repository, tickets or chats. Delete them afterwards. The job logs show ids and
+amounts, never names.
+
+### Report
+
+Both jobs use one private bucket that exists only for this review. Pick a new name
+for it. Set the other values as in the [release procedure](#normal-release-procedure);
+`NEW_IMAGE` is the image of the revision that has all traffic.
+
+```bash
+PROJECT_ID="<project-id>"
+REVIEW_BUCKET="<new-private-bucket-name>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud storage buckets create "gs://${REVIEW_BUCKET}" \
+  --project="$PROJECT_ID" \
+  --location=us-central1 \
+  --uniform-bucket-level-access \
+  --public-access-prevention \
+  --soft-delete-duration=0
+
+gcloud storage buckets add-iam-policy-binding "gs://${REVIEW_BUCKET}" \
+  --member="serviceAccount:${RUNTIME_ACCOUNT}" \
+  --role=roles/storage.objectUser
+```
+
+Without `--soft-delete-duration=0`, deleted files would stay recoverable for seven
+days.
+
+Run the report. The mount path in `--add-volume-mount` must be the folder in
+`--args`:
+
+```bash
+gcloud run jobs deploy vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --add-volume="name=review,type=cloud-storage,bucket=${REVIEW_BUCKET}" \
+  --add-volume-mount=volume=review,mount-path=/review \
+  --command=node \
+  --args=dist/commands/review-payments.js,report,/review \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+It writes `payments.csv` and an empty `decisions.json`. Copy both to a private
+folder outside the checkout:
+
+```bash
+REVIEW_FOLDER="$(mktemp -d)"
+echo "$REVIEW_FOLDER"
+gcloud storage cp "gs://${REVIEW_BUCKET}/*" "$REVIEW_FOLDER/"
+```
+
+Note the folder's path. If you continue in a new shell, set `REVIEW_FOLDER` to
+that path. Don't run `mktemp` again: the first folder would be left behind, with
+customer names and amounts in it.
+
+Running the report again replaces `payments.csv` and keeps the `decisions.json`
+that is in the bucket. Copy only the new `payments.csv` to the same folder, as
+under [Clean up](#clean-up).
+
+### Decide
+
+`payments.csv` has one row per payment, and one row for a service without
+payments. It lists only services with at least one of these:
+
+- a payment of kind `UNSORTED`
+- a paid total that differs from the sum of its payments of that kind
+- payments with the same amount, date and mode, which may be one payment saved
+  twice
+
+Removed payments are left out. A total that differs isn't always wrong: it may
+have been typed for money that was never recorded as a payment.
+
+Fill in `decisions.json`. Leave a list empty if there is nothing to put in it:
+
+```json
+{
+  "customer": ["<payment id>"],
+  "commission": ["<payment id>"],
+  "remove": ["<payment id>"],
+  "totals": [
+    {
+      "serviceId": "<service id>",
+      "customerPaid": { "was": "<total in the report>", "correct": "<right total>" },
+      "commissionPaid": { "was": null, "correct": "<right total>" }
+    }
+  ]
+}
+```
+
+- `customer` and `commission` sort `UNSORTED` payments.
+- `remove` takes out payments of any kind that were recorded by mistake. The
+  records stay in the database.
+- None of these three lists changes a total. If a total has to change, also put
+  it in `totals`.
+- For every payment in `remove`, put the total it belongs to in `totals`, even if
+  that total is right: then `was` and `correct` are the same. If someone removes
+  the other copy of a doubled payment in the meantime, `apply` then refuses
+  instead of removing the last one. Without that total, `apply` refuses the whole
+  file, also in the first run that only shows the changes. For an `UNSORTED`
+  payment, either total of its service is enough.
+- `was` is the total in the report, or `null` where the report shows none.
+  `correct` is what it should be. Write both in quotes without separators, such as
+  `"1200.00"`. Leave out `customerPaid` or `commissionPaid` if that total is right
+  and no payment in `remove` belongs to it.
+
+Copy the file back:
+
+```bash
+gcloud storage cp "$REVIEW_FOLDER/decisions.json" "gs://${REVIEW_BUCKET}/decisions.json"
+```
+
+### Apply
+
+The first run only shows the changes:
+
+```bash
+gcloud run jobs deploy vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --network=vedika-net \
+  --subnet=vedika-run-us-central1 \
+  --vpc-egress=private-ranges-only \
+  --set-secrets="DATABASE_URL=vedika-runtime-database-url:${DB_SECRET_VERSION},JWT_SECRET=vedika-runtime-jwt-secret:${JWT_SECRET_VERSION}" \
+  --add-volume="name=review,type=cloud-storage,bucket=${REVIEW_BUCKET},readonly=true" \
+  --add-volume-mount=volume=review,mount-path=/review \
+  --command=node \
+  --args=dist/commands/review-payments.js,apply,/review/decisions.json \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=5m
+
+gcloud run jobs execute vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+Read its log, and raise the limit if there are more changes than that. For the
+report's log, use `vedika-payment-report`:
+
+```bash
+gcloud logging read \
+  'resource.type="cloud_run_job" AND resource.labels.job_name="vedika-payment-apply"' \
+  --project="$PROJECT_ID" \
+  --freshness=1h \
+  --order=asc \
+  --limit=1000 \
+  --format='value(textPayload)'
+```
+
+A `DeprecationWarning` in the log is harmless.
+
+Compare every line with what was decided. If they match, make the changes. No
+command undoes them, so have a [recovery point](#backups-and-recovery) first:
+
+```bash
+gcloud run jobs execute vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/review-payments.js,apply,/review/decisions.json,--confirm \
+  --wait
+```
+
+All changes are made together or, if one is refused, none is. The log gives the
+reason. If a total isn't what the report showed any more, run the report again,
+check that service with the owner, correct `decisions.json` and start again with
+the run that only shows the changes.
+
+### Clean up
+
+Run the report once more, and copy it to the same folder as before:
+
+```bash
+gcloud run jobs execute vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+
+gcloud storage cp "gs://${REVIEW_BUCKET}/payments.csv" "$REVIEW_FOLDER/"
+```
+
+`payments.csv` should list only what was left as it is on purpose. Then delete the
+jobs, the bucket with its files, and every local copy:
+
+```bash
+gcloud run jobs delete vedika-payment-report \
+  --project="$PROJECT_ID" \
+  --region=us-central1
+
+gcloud run jobs delete vedika-payment-apply \
+  --project="$PROJECT_ID" \
+  --region=us-central1
+
+gcloud storage rm --recursive "gs://${REVIEW_BUCKET}"
+
+rm -r "$REVIEW_FOLDER"
+```
+
 ## Application rollback
 
 **Don't roll back past the release that introduced roles if you can fix forward.**
@@ -633,6 +1059,40 @@ If you must roll back that far, return to the new revision as soon as possible.
 Then review every account created in the meantime and, if the
 [first Admin](#first-admin) job still exists, run it again, for the same reason as
 its second run.
+
+**Don't roll back past the release that introduced payment kinds once phones have
+the new app. Repair forward instead.** The previous version would save payments
+without changing a total, and a retry could save one twice. If a rollback can't be
+avoided, nobody records, changes or removes payments, and nobody takes a vendor
+off an event, until the new version is back: the previous version deletes that
+vendor's payments without a warning. Then
+[run the payment report again](#review-existing-payments) before anyone does any
+of this.
+
+**Don't roll back past the release that introduced the `PHONE_OUT` event mode once
+an event uses it. Repair forward instead.** The previous version can't read such an
+event, or a list that contains it. If a rollback can't be avoided, nobody creates an
+event from an outgoing call until the new version is back, and before traffic moves,
+the mode of the `PHONE_OUT` events is set to `PHONE_IN` with a reviewed statement.
+The added enum value can stay.
+
+**Don't roll back past the release that introduced `Followup.completedAt` once a
+follow-up has been marked as done. Repair forward instead.** The previous version
+takes every done follow-up for an open one, and deleting it there removes it for
+good. If a rollback can't be avoided, nobody changes or deletes a follow-up date
+until the new version is back. Until then, done follow-ups show up again, and so do
+documents that were uploaded but never saved, and removed documents whose file
+couldn't be deleted.
+
+**Don't roll back past the release that introduced the [calls changes](#calls) once
+phones have the new app. Repair forward instead.** The previous version has none of
+the new requests and ignores `state`, so all three lists show the same calls, and
+tagging, suggestions, search and creating an event from a call fail. Nothing is made
+twice or without its tag, because creating has a request of its own. If a rollback
+can't be avoided, nobody works on calls until the new version is back. Before phones
+have the new app, going back is safe, because the previous version ignores the new
+columns. Only a second event for a call is then answered as a success without being
+linked, where the [index](#one-event-per-call) is there.
 
 Traffic rollback is immediate and does not rebuild:
 
@@ -676,7 +1136,8 @@ For database credential rotation:
 Disabling a Secret Manager version does not invalidate a database password.
 
 JWT rotation invalidates existing access tokens signed by the old secret.
-Coordinate the user impact and refresh-token behavior before promotion.
+Refresh tokens keep working, but a refresh can't be repeated across the change.
+Coordinate the user impact before promotion.
 
 ## Eventarc call-record ingestion
 
@@ -724,16 +1185,45 @@ gcloud pubsub topics get-iam-policy \
   --project=vedika-494214
 
 gcloud logging read \
-  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND textPayload:"[call-records/eventarc]"' \
+  'resource.type="cloud_run_revision" AND resource.labels.service_name="vedika" AND (textPayload:"[call-records/eventarc]" OR textPayload:"[call-records] import failed")' \
   --project=vedika-494214 \
   --freshness=24h \
   --limit=100 \
   --order=desc
 ```
 
+`[call-records] import failed` can also come from the
+[recording fetch](#recording-fetch). Then `[recording-fetch] recording failed` with
+the same `objectId` usually follows it.
+
 The repository's local fixture script is ignored by Git and is not part of a
 clean checkout. Do not make production maintenance depend on that untracked
 helper until it is deliberately versioned and reviewed.
+
+## Recording fetch
+
+The server copies new call recordings from Plivo into the bucket, on a schedule and
+when someone presses Fetch Calls. [recording-fetch.md](./recording-fetch.md)
+describes the runs, the settings, the command and the log.
+
+What it needs in production:
+
+- the three `PLIVO_` settings. The password is a pinned Secret Manager reference,
+  like the other secrets
+- a service account of its own for Cloud Scheduler, and the two
+  `RECORDING_FETCH_` settings that name it and the exact route
+- one Cloud Scheduler job that sends `POST` without a body, with an OIDC token for
+  that audience, a limit of 300 seconds and one repeat
+
+Nothing else may copy the same recordings into the bucket: a call would be in
+Vedika twice.
+
+To stop it, pause the schedule. To turn it off completely, also remove all three
+`PLIVO_` settings together, because the server doesn't start with only some of
+them. Calls that were fetched stay and can be played.
+
+Before rolling back to a revision from before the recording fetch, pause the
+schedule: that revision doesn't know its request.
 
 ## Database host maintenance
 
@@ -803,10 +1293,97 @@ The Firebase Storage bucket was verified with:
 - legacy ACLs still present
 - runtime service account restricted to a custom metadata-listing role
 
-The call-record importer reads metadata and never downloads audio. Review
+The call-record importer reads metadata and never downloads audio. Copying audio
+from Plivo into the bucket is a part of its own, the
+[recording fetch](#recording-fetch). Review
 bucket ACLs, uniform access, object lifecycle, retention, and soft-delete costs
 before changing them because Firebase client behavior may depend on the current
 configuration.
+
+### Rights to stored files
+
+The server lists, describes, labels and deletes stored files, and signs links that
+read or upload one file. For this its service account needs:
+
+- `roles/storage.objectUser` on the file bucket only
+- `roles/iam.serviceAccountTokenCreator` on itself only, to sign links without a
+  key file
+- the IAM Service Account Credentials API, which does the signing
+
+```bash
+PROJECT_ID="<project-id>"
+FILE_BUCKET="<file-bucket-name>"
+RUNTIME_ACCOUNT="<runtime-service-account-email>"
+
+gcloud services enable iamcredentials.googleapis.com \
+  --project="$PROJECT_ID"
+
+gcloud storage buckets add-iam-policy-binding "gs://${FILE_BUCKET}" \
+  --member="serviceAccount:${RUNTIME_ACCOUNT}" \
+  --role=roles/storage.objectUser
+
+gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_ACCOUNT" \
+  --project="$PROJECT_ID" \
+  --member="serviceAccount:${RUNTIME_ACCOUNT}" \
+  --role=roles/iam.serviceAccountTokenCreator
+```
+
+### Remove download tokens
+
+One command goes through every file in the bucket and removes the label
+`firebaseStorageDownloadTokens`. It changes nothing else, and needs neither the
+database nor any secret. Without `--confirm` it only counts:
+
+```bash
+gcloud run jobs deploy vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --image="$NEW_IMAGE" \
+  --service-account="$RUNTIME_ACCOUNT" \
+  --command=node \
+  --args=dist/commands/remove-download-tokens.js \
+  --tasks=1 \
+  --max-retries=0 \
+  --task-timeout=1h
+
+gcloud run jobs execute vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --wait
+```
+
+`NEW_IMAGE` is the image of the revision that has all traffic. The log has one
+line with four numbers, never a file name:
+
+```bash
+gcloud logging read \
+  'resource.type="cloud_run_job" AND resource.labels.job_name="vedika-remove-download-tokens"' \
+  --project="$PROJECT_ID" \
+  --freshness=1h \
+  --order=asc \
+  --format='value(textPayload)'
+```
+
+To remove them:
+
+```bash
+gcloud run jobs execute vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1 \
+  --args=dist/commands/remove-download-tokens.js,--confirm \
+  --wait
+```
+
+The job fails if `Failed` isn't 0, or if the files can't be listed. It can be run
+again at any time, also after it was stopped, and goes on with the files that are
+left. Run it once more without `--confirm` to see `With token: 0`, then delete the
+job:
+
+```bash
+gcloud run jobs delete vedika-remove-download-tokens \
+  --project="$PROJECT_ID" \
+  --region=us-central1
+```
 
 ## IAM and identity boundaries
 
@@ -815,7 +1392,13 @@ Current intended boundaries:
 - Cloud Run is invokable by `allUsers`; application authentication protects
   normal API routes.
 - `vedika-runtime` runs the container and can access only the two runtime
-  secrets plus the bucket metadata-listing role needed by reconciliation.
+  secrets, the bucket metadata-listing role needed by reconciliation, and, from
+  the release that introduces `/stored-files`, its
+  [rights to stored files](#rights-to-stored-files). From the release that
+  introduces the [recording fetch](#recording-fetch), it can also read the secret
+  with Plivo's password.
+- the account of Cloud Scheduler can only call the service, and is the identity
+  expected by the scheduled fetch.
 - `eventarc-call-records` has Eventarc Event Receiver and is the identity
   expected by the ingestion route.
 - the Cloud Storage service agent publishes only to the generated Eventarc
@@ -840,7 +1423,13 @@ Useful application log markers:
 - `[call-records/sync] completed`
 - `[call-records/sync] failed`
 - `[call-records/eventarc] finalized object processed`
-- `[call-records/eventarc] finalized object persistence failed`
+- `[call-records] recording skipped`
+- `[call-records] import failed`
+- `[recording-fetch] finished`
+- `[recording-fetch] time was up while reading`
+- `[recording-fetch] recordings skipped`
+- `[recording-fetch] recording failed`
+- `[recording-fetch] provider request failed`
 - `[http] unhandled request error`
 
 Call-record logs contain timing breakdowns and hashed object identifiers rather
@@ -853,6 +1442,7 @@ At minimum, alert on:
 - instance startup failures
 - database connection failures
 - Eventarc push failures or growing undelivered-message age
+- failed or missing runs of the recording fetch
 - database VM stopped/unhealthy
 - disk utilization
 - PostgreSQL backup failures
@@ -892,11 +1482,26 @@ Monitoring project separately and assign ownership.
 2. Confirm the push audience, service-account email, endpoint, and application
    environment variables are identical.
 3. Search Cloud Run logs for Eventarc authentication, validation, and
-   persistence failures.
+   persistence failures. The last are `[call-records] import failed`.
 4. Check Pub/Sub delivery metrics and retry age.
 5. Confirm the Storage service agent still publishes to the generated topic.
 6. After recovery, run the authenticated reconciliation endpoint for the
    affected date range.
+
+### New calls stop arriving from Plivo
+
+1. Look for `[recording-fetch] finished` in the logs. If it is there after each
+   scheduled time, its counts and the lines before it say what happened to the
+   recordings.
+2. If it is missing, check that the schedule isn't paused, and the status of its
+   last run. `401` means that the audience or the account differs from the
+   server's settings, and `503` that settings are missing.
+3. `provider request failed` with `401` or `403` means that Plivo refused the
+   request: check the account id and the version of the password. With another
+   status, or `null`, check whether Plivo has an outage.
+4. Runs look back 7 days, so a shorter outage is made up by the next run. After a
+   longer one, use the [command](./recording-fetch.md#the-command) for the missing
+   days.
 
 ### Deployment builds but candidate does not start
 
@@ -966,6 +1571,7 @@ without replacing the behavior intentionally.
 - remove unneeded Token Creator access
 - review Artifact Registry growth and retention
 - review Firebase Storage soft-delete and lifecycle costs
+- look for [stored files that nobody uses](./unused-files.md)
 - verify Eventarc reconciliation readiness
 
 ### Quarterly
@@ -1017,6 +1623,7 @@ Migration execution:
 Database recovery point:
 Database secret version:
 JWT secret version:
+Plivo secret version:
 Pre-promotion checks:
 Traffic promotion time:
 Post-promotion checks:
@@ -1035,6 +1642,9 @@ Do not include secret payloads or customer data.
   application contract and trigger context
 - [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md):
   reconciliation importer contract
+- [recording-fetch.md](./recording-fetch.md): how call recordings come from Plivo
+- [unused-files.md](./unused-files.md): the command that finds stored files that
+  nobody uses
 - [api-reference.md](./api-reference.md): human-readable API reference
 - [openapi.yaml](./openapi.yaml): machine-readable public API contract
 

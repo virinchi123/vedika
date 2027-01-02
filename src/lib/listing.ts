@@ -2,6 +2,8 @@ import { HttpError } from "../auth/http-error.js";
 
 const defaultListLimit = 20;
 const maxListLimit = 100;
+/** For the lists that the app reads from the first item to the last. */
+export const wholeListMaxLimit = 500;
 
 type ParseCursorPageParamsOptions<TCursor> = {
   defaultLimit?: number;
@@ -14,15 +16,12 @@ export type CursorPageParams<TCursor> = {
   cursor: TCursor | null;
 };
 
-export type CreatedAtCursor = {
-  createdAt: Date;
-  id: string;
-};
+/** Where a page ends in a list that is sorted by this date and then by id. */
+export type DateCursor<TField extends string> = Record<TField, Date> & { id: string };
 
-export type OccurredAtCursor = {
-  occurredAt: Date;
-  id: string;
-};
+export type CreatedAtCursor = DateCursor<"createdAt">;
+
+export type OccurredAtCursor = DateCursor<"occurredAt">;
 
 export type PageInfo = {
   limit: number;
@@ -122,93 +121,49 @@ export const parseCursorDate = (value: unknown, fieldName: string): Date => {
   return date;
 };
 
-export const parseCreatedAtCursor = (value: string, fieldName = "cursor"): CreatedAtCursor => {
-  const decodedCursor = decodeCursor<Record<string, unknown>>(value, fieldName);
-  const id = parseOptionalQueryString(decodedCursor.id, `${fieldName}.id`);
+// Rows are sorted by age, so the ones added in one save are 1 ms apart, starting here.
+export const getFirstTime = (existing: { createdAt: Date }[]): number =>
+  Math.max(Date.now(), ...existing.map(({ createdAt }) => createdAt.getTime() + 1));
 
-  if (id === null || !id.trim()) {
-    throw new HttpError(400, `${fieldName}.id is required.`);
-  }
-
-  return {
-    createdAt: parseCursorDate(decodedCursor.createdAt, fieldName),
-    id: id.trim(),
-  };
-};
-
-export const buildCreatedAtDescCursorWhere = (cursor: CreatedAtCursor | null) => {
-  if (cursor === null) {
-    return undefined;
-  }
+/** For a list that has the newest first by this date. Those with the same date are sorted by id. */
+export const createNewestFirstPaging = <TField extends string>(
+  dateField: TField,
+  missingIdMessage = "cursor must be a valid cursor.",
+) => {
+  const withDate = <TValue>(value: TValue) => ({ [dateField]: value }) as Record<TField, TValue>;
 
   return {
-    OR: [
-      {
-        createdAt: {
-          lt: cursor.createdAt,
-        },
-      },
-      {
-        createdAt: cursor.createdAt,
-        id: {
-          lt: cursor.id,
-        },
-      },
-    ],
-  };
-};
+    parseCursor: (value: string): DateCursor<TField> => {
+      const decodedCursor = decodeCursor<Record<string, unknown>>(value, "cursor");
+      const id = parseOptionalQueryString(decodedCursor.id, "cursor.id");
 
-export const buildCreatedAtDescCursorOrderBy = () => {
-  return [
-    {
-      createdAt: "desc" as const,
+      if (id === null || !id.trim()) {
+        throw new HttpError(400, missingIdMessage);
+      }
+
+      return { ...withDate(parseCursorDate(decodedCursor[dateField], "cursor")), id: id.trim() };
     },
-    {
-      id: "desc" as const,
-    },
-  ];
-};
 
-export const getCreatedAtCursor = <TItem extends CreatedAtCursor>(item: TItem): CreatedAtCursor => {
-  return {
-    createdAt: item.createdAt,
-    id: item.id,
+    buildCursorWhere: (cursor: DateCursor<TField> | null) =>
+      cursor === null
+        ? undefined
+        : {
+            OR: [
+              withDate({ lt: cursor[dateField] }),
+              { ...withDate(cursor[dateField]), id: { lt: cursor.id } },
+            ],
+          },
+
+    orderBy: [withDate("desc" as const), { id: "desc" as const }],
+
+    getCursor: (item: DateCursor<TField>): DateCursor<TField> => ({ ...withDate(item[dateField]), id: item.id }),
   };
 };
 
-export const parseOccurredAtCursor = (value: string, fieldName = "cursor"): OccurredAtCursor => {
-  const decodedCursor = decodeCursor<Record<string, unknown>>(value, fieldName);
-  const id = parseOptionalQueryString(decodedCursor.id, `${fieldName}.id`);
+// These lists say what is missing, and the others only that the cursor is wrong. Apps may rely on either text.
+export const createdAtPaging = createNewestFirstPaging("createdAt", "cursor.id is required.");
 
-  if (id === null || !id.trim()) {
-    throw new HttpError(400, `${fieldName} must be a valid cursor.`);
-  }
-
-  return { occurredAt: parseCursorDate(decodedCursor.occurredAt, fieldName), id: id.trim() };
-};
-
-export const buildOccurredAtDescCursorWhere = (cursor: OccurredAtCursor | null) => {
-  if (cursor === null) {
-    return undefined;
-  }
-
-  return {
-    OR: [
-      { occurredAt: { lt: cursor.occurredAt } },
-      { occurredAt: cursor.occurredAt, id: { lt: cursor.id } },
-    ],
-  };
-};
-
-export const buildOccurredAtDescCursorOrderBy = () => [
-  { occurredAt: "desc" as const },
-  { id: "desc" as const },
-];
-
-export const getOccurredAtCursor = <TItem extends OccurredAtCursor>(item: TItem): OccurredAtCursor => ({
-  occurredAt: item.occurredAt,
-  id: item.id,
-});
+export const occurredAtPaging = createNewestFirstPaging("occurredAt");
 
 export const buildCursorPage = <TItem, TCursor>({
   items,

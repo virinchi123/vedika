@@ -1,29 +1,62 @@
-import { createCrudValidators, ensureRequiredString } from "../lib/crud-validation.js";
-import { parseCreatedAtCursor } from "../lib/listing.js";
-import type {
-  EventStatusListCursor,
-  EventStatusPayload,
-  ListEventStatusesInput,
-} from "./event-status.service.js";
+import { HttpError } from "../auth/http-error.js";
+import { EventStatusType } from "../generated/prisma/enums.js";
+import {
+  assertChangeCount,
+  assertNoRepeats,
+  ensureBoolean,
+  ensureObject,
+  parseChanges,
+  parseChoice,
+  parseId,
+} from "../lib/crud-validation.js";
+import { parseDisplayName } from "../lib/display-name.js";
+import { createdAtPaging, parseCursorPageParams } from "../lib/listing.js";
+import type { EventStatusChanges, ListEventStatusesInput } from "./event-status.service.js";
 
-const parseEventStatusPayload = (payload: Record<string, unknown>) => {
+const parseName = (value: unknown): string => parseDisplayName(value, "Event status name");
+
+const parseAdd = (value: unknown, itemName: string): EventStatusChanges["add"][number] => {
+  const { type, name, enabled } = ensureObject(value, itemName);
+
   return {
-    name: ensureRequiredString(payload.name, "name"),
+    type: parseChoice(type, "type", Object.values(EventStatusType)),
+    name: parseName(name),
+    ...(enabled === undefined ? {} : { enabled: ensureBoolean(enabled, "enabled") }),
   };
 };
 
-const parseEventStatusListCursor = (value: string): EventStatusListCursor => {
-  return parseCreatedAtCursor(value);
+const parseUpdate = (value: unknown, itemName: string): EventStatusChanges["update"][number] => {
+  const { id, type, name, enabled } = ensureObject(value, itemName);
+
+  if (type !== undefined) {
+    throw new HttpError(400, "An event status can't change its type.");
+  }
+
+  if (name === undefined && enabled === undefined) {
+    throw new HttpError(400, "At least one of name or enabled must be provided.");
+  }
+
+  return {
+    id: parseId(id, "eventStatusId"),
+    ...(name === undefined ? {} : { name: parseName(name) }),
+    ...(enabled === undefined ? {} : { enabled: ensureBoolean(enabled, "enabled") }),
+  };
 };
 
-const eventStatusValidators = createCrudValidators<EventStatusPayload, EventStatusListCursor>({
-  idFieldName: "eventStatusId",
-  parseCursor: parseEventStatusListCursor,
-  parseCreateBody: parseEventStatusPayload,
-});
+export const parseListEventStatusesInput = (value: unknown): ListEventStatusesInput =>
+  parseCursorPageParams(value, { parseCursor: createdAtPaging.parseCursor });
 
-export const parseEventStatusId = eventStatusValidators.parseId;
-export const parseListEventStatusesInput: (value: unknown) => ListEventStatusesInput =
-  eventStatusValidators.parseListInput;
-export const parseCreateEventStatusInput = eventStatusValidators.parseCreateInput;
-export const parseUpdateEventStatusInput = eventStatusValidators.parseUpdateInput;
+export const parseEventStatusChanges = (value: unknown): EventStatusChanges => {
+  const body = ensureObject(value, "body");
+  const add = parseChanges(body.add, "add", parseAdd);
+  const update = parseChanges(body.update, "update", parseUpdate);
+
+  if (add.length + update.length === 0) {
+    throw new HttpError(400, "At least one change must be provided.");
+  }
+
+  assertChangeCount(add.length + update.length);
+  assertNoRepeats(update.map(({ id }) => id), "event status");
+
+  return { add, update };
+};

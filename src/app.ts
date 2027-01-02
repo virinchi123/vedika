@@ -6,10 +6,9 @@ import {calendarEventRouter} from "./calendar-event/calendar-event.router.js";
 import {callRecordRouter} from "./call-record/call-record.router.js";
 import {appConfig} from "./config/app.js";
 import {customerInteractionRouter} from "./customer-interaction/customer-interaction.router.js";
-import {
-    defaultBookingConfigurationRouter
-} from "./default-booking-configuration/default-booking-configuration.router.js";
+import {eventBaseTypeRouter} from "./event-base-type/event-base-type.router.js";
 import {eventBookingRouter} from "./event-booking/event-booking.router.js";
+import {eventMatchWindowRouter} from "./event-match-window/event-match-window.router.js";
 import {eventStatusRouter} from "./event-status/event-status.router.js";
 import {eventTypeRouter} from "./event-type/event-type.router.js";
 import {fileRouter} from "./file/file.router.js";
@@ -19,7 +18,10 @@ import {paymentRouter} from "./payment/payment.router.js";
 import {roleAssignmentRouter} from "./role-assignment/role-assignment.router.js";
 import {serviceRouter} from "./service/service.router.js";
 import {serviceCategoryRouter} from "./service-category/service-category.router.js";
+import {serviceGradeRouter} from "./service-grade/service-grade.router.js";
+import {servicePackageRouter} from "./service-package/service-package.router.js";
 import {serviceProviderRouter} from "./service-provider/service-provider.router.js";
+import {storedFileRouter} from "./stored-file/stored-file.router.js";
 import {userRouter} from "./user/user.router.js";
 
 const allowedUnexpectedErrorClasses = new Set([
@@ -124,6 +126,8 @@ app.use((_request, response, next) => {
     const requestId = randomUUID();
     response.locals.requestId = requestId;
     response.setHeader("x-request-id", requestId);
+    // A phone whose clock is moved back takes a stored answer for a fresh one, and doesn't ask again.
+    response.setHeader("Cache-Control", "no-store");
     next();
 });
 
@@ -141,7 +145,8 @@ app.use("/event-bookings", eventBookingRouter);
 app.use("/calendar-events", calendarEventRouter);
 app.use("/call-records", callRecordRouter);
 app.use("/customer-interactions", customerInteractionRouter);
-app.use("/default-booking-configurations", defaultBookingConfigurationRouter);
+app.use("/event-base-types", eventBaseTypeRouter);
+app.use("/event-match-window", eventMatchWindowRouter);
 app.use("/event-statuses", eventStatusRouter);
 app.use("/event-types", eventTypeRouter);
 app.use("/files", fileRouter);
@@ -150,13 +155,17 @@ app.use("/payments", paymentRouter);
 app.use("/role-assignments", roleAssignmentRouter);
 app.use("/services", serviceRouter);
 app.use("/service-categories", serviceCategoryRouter);
+app.use("/service-grades", serviceGradeRouter);
+app.use("/service-packages", servicePackageRouter);
 app.use("/service-providers", serviceProviderRouter);
+app.use("/stored-files", storedFileRouter);
 app.use("/users", userRouter);
 
 app.use((error: unknown, request: express.Request, response: express.Response, _next: express.NextFunction) => {
     if (isHttpError(error)) {
         response.status(error.statusCode).json({
             error: error.message,
+            code: error.code, // JSON leaves it out when there is none.
         });
         return;
     }

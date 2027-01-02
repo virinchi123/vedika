@@ -1,0 +1,1 @@
+ALTER TYPE "EventBookingMode" ADD VALUE 'PHONE_OUT';

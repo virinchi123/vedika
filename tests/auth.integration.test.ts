@@ -6,6 +6,7 @@ import {afterEach, beforeEach, describe, it, type TestContext} from "node:test";
 import pg from "pg";
 
 import {appConfig} from "../src/config/app.js";
+import {resetAuthRateLimit} from "../src/auth/auth.router.js";
 import {hashPassword} from "../src/auth/password.js";
 import {signAccessToken} from "../src/auth/tokens.js";
 import {app} from "../src/app.js";
@@ -28,6 +29,15 @@ const invalidDetails = { error: "Invalid sign-in details." };
 
 const signIn = ({ phoneNumber, password }: { phoneNumber: string; password: string }) =>
   api.post("/auth/login").send({ phoneNumber, password });
+
+const refresh = (refreshToken: string) => api.post("/auth/refresh").send({ refreshToken });
+
+const assertRefreshRefused = async (refreshToken: string): Promise<void> => {
+  const response = await refresh(refreshToken);
+
+  assert.equal(response.status, 401);
+  assert.deepEqual(response.body, { error: "Invalid refresh token." });
+};
 
 const replaceScrypt = (context: TestContext, replacement: (...args: Parameters<typeof crypto.scrypt>) => void) => {
   const spy = context.mock.method(crypto, "scrypt", replacement);
@@ -255,7 +265,7 @@ describe("auth routes", () => {
     assert.equal((await api.post("/auth/refresh").send({ refreshToken: body.refreshToken })).status, 200);
   });
 
-  it("rotates refresh tokens and rejects reuse of the old token", async () => {
+  it("rotates the refresh token", async () => {
     const signedIn = await signIn(await createTestUser({ roles: ["MANAGER"] }));
     const refreshStartedAt = Date.now();
 
@@ -287,16 +297,53 @@ describe("auth routes", () => {
 
     assert.equal(session.deviceName, "Updated Device");
     assert.equal(session.expiresAt.getTime(), refreshResponse.body.refreshTokenExpiresAtMs);
-
-    const reusedRefreshResponse = await api.post("/auth/refresh").send({
-      refreshToken: signedIn.body.refreshToken,
-    });
-
-    assert.equal(reusedRefreshResponse.status, 401);
-    assert.equal(reusedRefreshResponse.body.error, "Invalid refresh token.");
   });
 
-  it("lets only one of two simultaneous refreshes with one token succeed", async (context) => {
+  it("gives the same new token when a refresh is repeated", async () => {
+    const { body } = await signIn(await createTestUser({ roles: ["MANAGER"] }));
+    const first = await refresh(body.refreshToken);
+    const repeated = await refresh(body.refreshToken);
+
+    assert.equal(first.status, 200);
+    assert.equal(repeated.status, 200);
+    assert.equal(repeated.body.refreshToken, first.body.refreshToken);
+
+    const session = await prisma.session.findFirstOrThrow();
+
+    assert.equal(await prisma.session.count(), 1);
+    assert.equal(session.expiresAt.getTime(), repeated.body.refreshTokenExpiresAtMs);
+
+    for (const { accessToken } of [first.body, repeated.body]) {
+      assert.equal((await api.get("/auth/me").set("Authorization", `Bearer ${accessToken}`)).status, 200);
+    }
+
+    assert.equal((await refresh(repeated.body.refreshToken)).status, 200);
+  });
+
+  it("refuses a refresh token once the one after it was used", async () => {
+    const { body: signedIn } = await signIn(await createTestUser());
+    const { body: second } = await refresh(signedIn.refreshToken);
+    const { body: third } = await refresh(second.refreshToken);
+
+    await assertRefreshRefused(signedIn.refreshToken);
+    assert.equal((await refresh(third.refreshToken)).status, 200);
+  });
+
+  it("repeats a refresh only for the session that the token belongs to", async () => {
+    const user = await createTestUser();
+    const { body: phone } = await signIn(user);
+    const { body: tablet } = await signIn(user);
+    const { body: refreshedPhone } = await refresh(phone.refreshToken);
+    const { body: refreshedTablet } = await refresh(tablet.refreshToken);
+
+    assert.notEqual(refreshedPhone.refreshToken, refreshedTablet.refreshToken);
+    await api.post("/auth/logout").send({ refreshToken: phone.refreshToken });
+
+    await assertRefreshRefused(phone.refreshToken);
+    assert.equal((await refresh(tablet.refreshToken)).body.refreshToken, refreshedTablet.refreshToken);
+  });
+
+  it("gives two simultaneous refreshes with one token the same working session", async (context) => {
     const { body } = await signIn(await createTestUser({ roles: ["MANAGER"] }));
     let waitingUpdates = 0;
     let releaseUpdates = (): void => undefined;
@@ -313,23 +360,33 @@ describe("auth routes", () => {
       return bothArrived;
     });
 
-    const responses = await Promise.all(
-      [1, 2].map(() => api.post("/auth/refresh").send({ refreshToken: body.refreshToken })),
-    );
+    const responses = await Promise.all([1, 2].map(() => refresh(body.refreshToken)));
     updates.mock.restore();
 
-    assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 401]);
+    assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
     assert.equal(waitingUpdates, 2);
+    assert.equal(responses[0]!.body.refreshToken, responses[1]!.body.refreshToken);
+    assert.equal(await prisma.session.count(), 1);
 
-    const winner = responses.find(({ status }) => status === 200)!;
-    const loser = responses.find(({ status }) => status === 401)!;
+    for (const response of responses) {
+      const me = await api.get("/auth/me").set("Authorization", `Bearer ${response.body.accessToken}`);
 
-    assert.deepEqual(loser.body, { error: "Invalid refresh token." });
+      assert.equal(me.status, 200);
+    }
 
-    const me = await api.get("/auth/me").set("Authorization", `Bearer ${winner.body.accessToken}`);
+    assert.equal((await refresh(responses[0]!.body.refreshToken)).status, 200);
+  });
 
-    assert.equal(me.status, 200);
-    assert.equal((await api.post("/auth/refresh").send({ refreshToken: winner.body.refreshToken })).status, 200);
+  it("answers 401 when the token after it is used during a repeated refresh", async (context) => {
+    const { body: signedIn } = await signIn(await createTestUser());
+    const { body: second } = await refresh(signedIn.refreshToken);
+    let third: { refreshToken: string } | undefined;
+    afterSessionLoads(context, async () => {
+      third = (await refresh(second.refreshToken)).body;
+    });
+
+    await assertRefreshRefused(signedIn.refreshToken);
+    assert.equal((await refresh(third!.refreshToken)).status, 200);
   });
 
   it("answers 401 when the session is signed out during a refresh", async (context) => {
@@ -417,6 +474,41 @@ describe("auth routes", () => {
 
     assert.equal(meResponse.status, 401);
     assert.equal(meResponse.body.error, "Invalid or expired access token.");
+  });
+
+  it("refuses the present refresh token and the one before it once the session has ended", async () => {
+    const endings = {
+      "signed out with the present token": (_replaced: string, present: string) =>
+        api.post("/auth/logout").send({ refreshToken: present }),
+      "signed out with the one before it": (replaced: string) =>
+        api.post("/auth/logout").send({ refreshToken: replaced }),
+      expired: () => prisma.session.updateMany({ data: { expiresAt: new Date() } }),
+      "user removed": () => prisma.user.deleteMany(),
+    };
+
+    for (const [ending, end] of Object.entries(endings)) {
+      resetAuthRateLimit();
+      const { body: signedIn } = await signIn(await createTestUser());
+      const { body: refreshed } = await refresh(signedIn.refreshToken);
+      await end(signedIn.refreshToken, refreshed.refreshToken);
+
+      for (const refreshToken of [signedIn.refreshToken, refreshed.refreshToken]) {
+        assert.equal((await refresh(refreshToken)).status, 401, ending);
+      }
+
+      const me = await api.get("/auth/me").set("Authorization", `Bearer ${refreshed.accessToken}`);
+
+      assert.equal(me.status, 401, ending);
+    }
+  });
+
+  it("leaves the session open when signing out with a refresh token from two refreshes ago", async () => {
+    const { body: signedIn } = await signIn(await createTestUser());
+    const { body: second } = await refresh(signedIn.refreshToken);
+    const { body: third } = await refresh(second.refreshToken);
+
+    assert.equal((await api.post("/auth/logout").send({ refreshToken: signedIn.refreshToken })).status, 204);
+    assert.equal((await refresh(third.refreshToken)).status, 200);
   });
 });
 
@@ -525,6 +617,61 @@ describe("POST /auth/login", () => {
     }
 
     assert.equal((await signIn({ phoneNumber: legacy.phoneNumber, password: defaultPassword })).status, 200);
+  });
+});
+
+describe("POST /auth/device-phone-whitelist", () => {
+  const checkPhone = (body: object) => api.post("/auth/device-phone-whitelist").send(body);
+
+  it("finds a user's number, however it is written and whatever their roles", async () => {
+    await createTestUser({ phoneNumber: "9876543210", roles: [] });
+
+    for (const phoneNumber of ["+91 98765 43210", "9876543210", "09876543210"]) {
+      const response = await checkPhone({ phoneNumber });
+
+      assert.equal(response.status, 200, phoneNumber);
+      assert.deepEqual(response.body, { whitelisted: true }, phoneNumber);
+    }
+  });
+
+  it("answers false for an unknown number and for text that isn't an Indian mobile number", async () => {
+    // The digits of the Singapore number below.
+    await createTestUser({ phoneNumber: "6591234567" });
+
+    for (const phoneNumber of ["9876543210", "+1 555 521 5570", "+65 9123 4567", "12345", ""]) {
+      const response = await checkPhone({ phoneNumber });
+
+      assert.equal(response.status, 200, phoneNumber);
+      assert.deepEqual(response.body, { whitelisted: false }, phoneNumber);
+    }
+  });
+
+  it("rejects a number that is missing or isn't text", async () => {
+    for (const body of [{}, { phoneNumber: null }, { phoneNumber: 9876543210 }, { phoneNumber: ["9876543210"] }]) {
+      const response = await checkPhone(body);
+
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.deepEqual(response.body, { error: "phoneNumber must be a string." });
+    }
+  });
+
+  it("allows 10 checks a minute from one address, counted apart from sign-ins", async (context) => {
+    const user = await createTestUser();
+    context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      assert.equal((await checkPhone({ phoneNumber: user.phoneNumber })).status, 200);
+    }
+
+    context.mock.timers.tick(59_999);
+    const response = await checkPhone({ phoneNumber: user.phoneNumber });
+
+    assert.equal(response.status, 429);
+    assert.deepEqual(response.body, tooManyAttempts);
+    assert.equal((await signIn(user)).status, 200);
+
+    context.mock.timers.tick(1);
+    assert.equal((await checkPhone({ phoneNumber: user.phoneNumber })).status, 200);
   });
 });
 

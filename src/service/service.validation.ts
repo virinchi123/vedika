@@ -1,18 +1,11 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
-import { ensureObject, parseId } from "../lib/crud-validation.js";
+import { ensureObject, parseId, parseIfSent } from "../lib/crud-validation.js";
+import { decimalPattern, largestAmount } from "../lib/money.js";
+import { serviceAmountKeys, type ServiceAmountChanges } from "./service-amounts.js";
 import type { ServiceUpdatePayload } from "./service.service.js";
 
-const editableFields = [
-  "contractedAmount",
-  "customerPaidAmount",
-  "grossCommission",
-  "deduction",
-  "commissionPaidAmount",
-] as const;
-const editableFieldSet = new Set<string>(editableFields);
-
-const decimalPattern = /^-?\d+(?:\.\d{1,2})?$/;
+const acceptedFields = new Set<string>([...serviceAmountKeys, "was"]);
 
 const parseOptionalDecimalField = (
   value: unknown,
@@ -39,35 +32,49 @@ const parseOptionalDecimalField = (
     throw new HttpError(400, `${fieldName} must be a decimal string with up to 2 decimal places or null.`);
   }
 
-  if (!decimalPattern.test(normalizedValue)) {
+  // Amounts below 0 are refused with a message of their own.
+  if (!decimalPattern.test(normalizedValue.replace(/^-/, ""))) {
     throw new HttpError(400, `${fieldName} must be a decimal string with up to 2 decimal places or null.`);
   }
 
-  return new Prisma.Decimal(normalizedValue);
+  const amount = new Prisma.Decimal(normalizedValue);
+
+  if (amount.greaterThan(largestAmount)) {
+    throw new HttpError(400, `${fieldName} must be at most ${largestAmount.toFixed(2)}.`);
+  }
+
+  return amount;
 };
 
 export const parseServiceId = (value: unknown): string => {
   return parseId(value, "serviceId");
 };
 
+const parseLoadedAmounts = (value: unknown, payload: Record<string, unknown>): ServiceAmountChanges => {
+  const was = ensureObject(value, "was");
+  const changedKeys = serviceAmountKeys.filter((key) => payload[key] !== undefined);
+
+  if (Object.keys(was).some((field) => !changedKeys.some((key) => key === field))) {
+    throw new HttpError(400, "was can only have amounts that are also being updated.");
+  }
+
+  return Object.fromEntries(changedKeys.map((key) => [key, parseOptionalDecimalField(was[key], `was.${key}`)]));
+};
+
 export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload => {
   const payload = ensureObject(value, "body");
-  const extraFields = Object.keys(payload).filter((field) => !editableFieldSet.has(field));
+  const extraFields = Object.keys(payload).filter((field) => !acceptedFields.has(field));
 
   if (extraFields.length > 0) {
     throw new HttpError(
       400,
-      "Only contractedAmount, customerPaidAmount, grossCommission, deduction, and commissionPaidAmount can be updated.",
+      "Only contractedAmount, grossCommission, and deduction can be updated. The server works out what was paid.",
     );
   }
 
   const contractedAmount = parseOptionalDecimalField(
     payload.contractedAmount,
     "contractedAmount",
-  );
-  const customerPaidAmount = parseOptionalDecimalField(
-    payload.customerPaidAmount,
-    "customerPaidAmount",
   );
   const grossCommission = parseOptionalDecimalField(
     payload.grossCommission,
@@ -77,29 +84,22 @@ export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload =>
     payload.deduction,
     "deduction",
   );
-  const commissionPaidAmount = parseOptionalDecimalField(
-    payload.commissionPaidAmount,
-    "commissionPaidAmount",
-  );
 
   if (
     contractedAmount === undefined &&
-    customerPaidAmount === undefined &&
     grossCommission === undefined &&
-    deduction === undefined &&
-    commissionPaidAmount === undefined
+    deduction === undefined
   ) {
     throw new HttpError(
       400,
-      "At least one of contractedAmount, customerPaidAmount, grossCommission, deduction, or commissionPaidAmount must be provided.",
+      "At least one of contractedAmount, grossCommission, or deduction must be provided.",
     );
   }
 
   return {
     contractedAmount,
-    customerPaidAmount,
     grossCommission,
     deduction,
-    commissionPaidAmount,
+    was: parseIfSent(payload, "was", (was) => parseLoadedAmounts(was, payload)),
   };
 };

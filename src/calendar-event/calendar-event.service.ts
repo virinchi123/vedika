@@ -14,7 +14,9 @@ import {
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
 
-export type CalendarEventType = "event_booking" | "followup";
+export const calendarEventTypes = ["event_booking", "followup"] as const;
+
+type CalendarEventType = (typeof calendarEventTypes)[number];
 
 type CalendarEventRecord = {
   date: Date;
@@ -35,8 +37,9 @@ export type CalendarEventCursor = {
 };
 
 export type ListCalendarEventsInput = CursorPageParams<CalendarEventCursor> & {
-  fromDate: Date;
-  toDate: Date;
+  from: Date;
+  before: Date;
+  includeDone: boolean;
 };
 
 export type ListCalendarEventsResponse = CursorListResult<CalendarEventResponse>;
@@ -230,18 +233,19 @@ const mergeCalendarEvents = (
 export const listCalendarEvents = async ({
   limit,
   cursor,
-  fromDate,
-  toDate,
+  from,
+  before,
+  includeDone,
 }: ListCalendarEventsInput): Promise<ListCalendarEventsResponse> => {
   const followupWhereConditions: Prisma.FollowupWhereInput[] = [
     {
       dueDate: {
-        gte: fromDate,
+        gte: from,
       },
     },
     {
       dueDate: {
-        lte: toDate,
+        lt: before,
       },
     },
   ];
@@ -249,6 +253,10 @@ export const listCalendarEvents = async ({
 
   if (followupCursorWhere !== undefined) {
     followupWhereConditions.push(followupCursorWhere);
+  }
+
+  if (!includeDone) {
+    followupWhereConditions.push({ completedAt: null });
   }
 
   const eventBookingWhereConditions: Prisma.EventBookingWhereInput[] = [
@@ -259,12 +267,12 @@ export const listCalendarEvents = async ({
     },
     {
       muhurat: {
-        gte: fromDate,
+        gte: from,
       },
     },
     {
       muhurat: {
-        lte: toDate,
+        lt: before,
       },
     },
   ];

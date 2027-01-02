@@ -3,6 +3,7 @@ import {
   createPayment,
   getPaymentById,
   listPayments,
+  removePayment,
   updatePayment,
 } from "./payment.service.js";
 import {
@@ -33,5 +34,9 @@ export const paymentRouter = createCrudRouter({
     parseId: parsePaymentId,
     parseInput: parseUpdatePaymentInput,
     handler: updatePayment,
+  },
+  delete: {
+    parseId: parsePaymentId,
+    handler: removePayment,
   },
 });

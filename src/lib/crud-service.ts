@@ -1,21 +1,23 @@
-import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
 } from "./listing.js";
-import { findUniqueConstraintMessage } from "./prisma-errors.js";
+import { findUniqueConstraintMessage, isMissingRecordError } from "./prisma-errors.js";
 
 type UniqueConstraintMessages = Readonly<Record<string, string>>;
 
 type CrudModelDelegate<TPayload, TSelect, TResponse, TUpdatePayload> = {
   create(args: { data: TPayload; select: TSelect }): Promise<TResponse>;
-  findMany(args: unknown): Promise<TResponse[]>;
+  findMany(args: {
+    where: ReturnType<typeof createdAtPaging.buildCursorWhere>;
+    orderBy: typeof createdAtPaging.orderBy;
+    take: number;
+    select: TSelect;
+  }): Promise<TResponse[]>;
   update(args: { where: { id: string }; data: TUpdatePayload; select: TSelect }): Promise<TResponse>;
   delete(args: { where: { id: string } }): Promise<unknown>;
 };
@@ -25,10 +27,6 @@ type CreateCreatedAtCrudServiceOptions<TPayload, TSelect, TResponse, TUpdatePayl
   select: TSelect;
   notFoundMessage: string;
   uniqueConstraintMessages?: UniqueConstraintMessages;
-};
-
-const isMissingRecordError = (error: unknown): boolean => {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
 };
 
 const toConflictError = (error: unknown, messages: UniqueConstraintMessages): HttpError | null => {
@@ -64,8 +62,8 @@ export const createCreatedAtCrudService = <
       cursor,
     }: CursorPageParams<CreatedAtCursor>): Promise<CursorListResult<TResponse>> => {
       const items = await delegate.findMany({
-        where: buildCreatedAtDescCursorWhere(cursor),
-        orderBy: buildCreatedAtDescCursorOrderBy(),
+        where: createdAtPaging.buildCursorWhere(cursor),
+        orderBy: createdAtPaging.orderBy,
         take: limit + 1,
         select,
       });
@@ -73,7 +71,7 @@ export const createCreatedAtCrudService = <
       return buildCursorPage({
         items,
         limit,
-        getCursor: getCreatedAtCursor,
+        getCursor: createdAtPaging.getCursor,
       });
     },
 

@@ -1,13 +1,20 @@
-import { parseOptionalString } from "../auth/auth.validation.js";
 import { HttpError } from "../auth/http-error.js";
 import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import {
   ensureObject,
-  ensureRequiredString,
+  parseChoice,
   parseId,
+  parseIds,
+  parseIfSent,
+  parseOptionalBooleanQueryParam,
   parseOptionalId,
+  parseOptionalText,
+  parseRequiredText,
+  parseTrimmedChoice,
 } from "../lib/crud-validation.js";
-import { parseCursorPageParams, parseOccurredAtCursor } from "../lib/listing.js";
+import { parseDayRange, parseOptionalDayRange, parseRequiredDateTime } from "../lib/date-validation.js";
+import { occurredAtPaging, parseCursorPageParams } from "../lib/listing.js";
+import { callStates, type CallPeriod, type CallState } from "./call-list.js";
 import type {
   CreateCustomerInteractionInput,
   CustomerInteractionEventBookingReplacementInput,
@@ -18,91 +25,24 @@ import type {
   VoiceNoteInput,
 } from "./customer-interaction.service.js";
 
-const parseRequiredDateTime = (value: unknown, fieldName: string): Date => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (!normalizedValue) {
-    throw new HttpError(400, `${fieldName} is required.`);
-  }
-
-  const date = new Date(normalizedValue);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new HttpError(400, `${fieldName} must be a valid ISO-8601 datetime string.`);
-  }
-
-  return date;
-};
-
-const parseInteractionType = (value: unknown): CustomerInteractionType => {
-  if (typeof value !== "string") {
-    throw new HttpError(
-      400,
-      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
-    );
-  }
-
-  const normalizedValue = value.trim();
-
-  if (
-    !Object.values(CustomerInteractionType).includes(
-      normalizedValue as CustomerInteractionType,
-    )
-  ) {
-    throw new HttpError(
-      400,
-      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
-    );
-  }
-
-  return normalizedValue as CustomerInteractionType;
-};
-
-const parseEventBookingIds = (value: unknown): string[] => {
-  if (value === undefined) {
-    return [];
-  }
-
-  if (!Array.isArray(value)) {
-    throw new HttpError(400, "eventBookingIds must be an array.");
-  }
-
-  return [
-    ...new Set(
-      value.map((item, index) => {
-        const eventBookingId = parseOptionalId(item, `eventBookingIds[${index}]`);
-
-        if (eventBookingId === null) {
-          throw new HttpError(400, `eventBookingIds[${index}] is required.`);
-        }
-
-        return eventBookingId;
-      }),
-    ),
-  ];
-};
+const parseInteractionType = (value: unknown): CustomerInteractionType =>
+  parseTrimmedChoice(value, "interactionType", Object.values(CustomerInteractionType));
 
 const parseRequiredEventBookingIds = (value: unknown): string[] => {
   if (value === undefined) {
     throw new HttpError(400, "eventBookingIds must be an array.");
   }
 
-  return parseEventBookingIds(value);
+  return parseIds(value, "eventBookingIds");
 };
 
 const parseVoiceNoteInput = (value: unknown): VoiceNoteInput => {
   const payload = ensureObject(value, "voiceNote");
 
   return {
-    gcsPath: ensureRequiredString(payload.gcsPath, "voiceNote.gcsPath"),
-    extension: ensureRequiredString(payload.extension, "voiceNote.extension"),
-    originalName: parseOptionalString(payload.originalName, {
-      fieldName: "voiceNote.originalName",
-    }),
+    gcsPath: parseRequiredText(payload.gcsPath, "voiceNote.gcsPath"),
+    extension: parseRequiredText(payload.extension, "voiceNote.extension"),
+    originalName: parseOptionalText(payload.originalName, "voiceNote.originalName"),
   };
 };
 
@@ -156,7 +96,7 @@ const parseCreateCustomerInteractionPayload = (
   return {
     interactionType,
     occurredAt: parseRequiredDateTime(payload.occurredAt, "occurredAt"),
-    eventBookingIds: parseEventBookingIds(payload.eventBookingIds),
+    eventBookingIds: parseIds(payload.eventBookingIds, "eventBookingIds"),
     voiceNote,
   };
 };
@@ -164,7 +104,7 @@ const parseCreateCustomerInteractionPayload = (
 const parseUpdateCustomerInteractionPayload = (
   payload: Record<string, unknown>,
 ): UpdateCustomerInteractionInput => {
-  const interactionType = parseInteractionType(payload.interactionType);
+  const interactionType = parseIfSent(payload, "interactionType", parseInteractionType);
   const voiceNote = parseUpdateVoiceNoteInput(payload.voiceNote);
   const clearVoiceNote = parseOptionalBoolean(
     payload.clearVoiceNote,
@@ -180,8 +120,8 @@ const parseUpdateCustomerInteractionPayload = (
 
   return {
     interactionType,
-    occurredAt: parseRequiredDateTime(payload.occurredAt, "occurredAt"),
-    eventBookingIds: parseEventBookingIds(payload.eventBookingIds),
+    occurredAt: parseIfSent(payload, "occurredAt", parseRequiredDateTime),
+    eventBookingIds: parseIfSent(payload, "eventBookingIds", parseIds),
     voiceNote,
     clearVoiceNote,
   };
@@ -190,84 +130,23 @@ const parseUpdateCustomerInteractionPayload = (
 const parseCustomerInteractionListCursor = (
   value: string,
 ): CustomerInteractionListCursor => {
-  return parseOccurredAtCursor(value);
+  return occurredAtPaging.parseCursor(value);
 };
 
-type CalendarDate = {
-  year: number;
-  month: number;
-  day: number;
-};
+const filtersReplacedByState = ["ignored", "unlinkedOnly", "eventBookingId"];
 
-const indiaUtcOffsetMilliseconds = 5.5 * 60 * 60 * 1000;
-
-const parseDateOnly = (value: unknown, fieldName: string): CalendarDate => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a string.`);
+const parseCallState = (query: Record<string, unknown>): CallState | null => {
+  if (query.state === undefined) {
+    return null;
   }
 
-  if (!value) {
-    throw new HttpError(400, `${fieldName} is required.`);
+  const state = parseChoice(query.state, "state", callStates);
+
+  if (filtersReplacedByState.some((name) => query[name] !== undefined)) {
+    throw new HttpError(400, "state cannot be used together with ignored, unlinkedOnly or eventBookingId.");
   }
 
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-
-  if (match === null || match[0] !== value) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  const [, yearString, monthString, dayString] = match;
-  const date = new Date(Date.UTC(Number(yearString), Number(monthString) - 1, Number(dayString)));
-
-  if (
-    date.getUTCFullYear() !== Number(yearString) ||
-    date.getUTCMonth() !== Number(monthString) - 1 ||
-    date.getUTCDate() !== Number(dayString)
-  ) {
-    throw new HttpError(400, `${fieldName} must be a valid date in YYYY-MM-DD format.`);
-  }
-
-  return { year: Number(yearString), month: Number(monthString), day: Number(dayString) };
-};
-
-const compareDate = (left: CalendarDate, right: CalendarDate): number =>
-  Date.UTC(left.year, left.month - 1, left.day) - Date.UTC(right.year, right.month - 1, right.day);
-
-const addCalendarDays = (date: CalendarDate, days: number): CalendarDate => {
-  const result = new Date(Date.UTC(date.year, date.month - 1, date.day + days));
-  return {
-    year: result.getUTCFullYear(),
-    month: result.getUTCMonth() + 1,
-    day: result.getUTCDate(),
-  };
-};
-
-const getStartOfIndiaCalendarDate = ({ year, month, day }: CalendarDate): Date =>
-  new Date(Date.UTC(year, month - 1, day) - indiaUtcOffsetMilliseconds);
-
-const parseOptionalBooleanQueryParam = (
-  value: unknown,
-  fieldName: string,
-): boolean => {
-  if (value === undefined || value === null) {
-    return false;
-  }
-
-  if (Array.isArray(value) || typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be a boolean.`);
-  }
-
-  const normalizedValue = value.trim().toLowerCase();
-
-  if (normalizedValue === "true") {
-    return true;
-  }
-
-  if (normalizedValue === "false" || normalizedValue === "") {
-    return false;
-  }
-
-  throw new HttpError(400, `${fieldName} must be a boolean.`);
+  return state;
 };
 
 const parseNullableBooleanQueryParam = (
@@ -312,9 +191,9 @@ export const parseListCustomerInteractionsInput = (
   });
 
   const eventBookingId = parseOptionalId(query.eventBookingId, "eventBookingId");
-  const fromDate = query.fromDate === undefined ? null : parseDateOnly(query.fromDate, "fromDate");
   const ignored = parseNullableBooleanQueryParam(query.ignored, "ignored");
-  const toDate = query.toDate === undefined ? null : parseDateOnly(query.toDate, "toDate");
+  const state = parseCallState(query);
+  const { from, before } = parseOptionalDayRange(query);
   const unlinkedOnly = parseOptionalBooleanQueryParam(
     query.unlinkedOnly,
     "unlinkedOnly",
@@ -327,19 +206,18 @@ export const parseListCustomerInteractionsInput = (
     );
   }
 
-  if (fromDate !== null && toDate !== null && compareDate(fromDate, toDate) > 0) {
-    throw new HttpError(400, "fromDate must be less than or equal to toDate.");
-  }
-
   return {
     ...pageParams,
     eventBookingId,
-    fromDate: fromDate === null ? null : getStartOfIndiaCalendarDate(fromDate),
+    fromDate: from,
     ignored,
-    toDate: toDate === null ? null : getStartOfIndiaCalendarDate(addCalendarDays(toDate, 1)),
+    state,
+    toDate: before,
     unlinkedOnly,
   };
 };
+
+export const parseCallPeriod = (value: unknown): CallPeriod => parseDayRange(ensureObject(value, "query"));
 
 export const parseCustomerInteractionId = (value: unknown): string => {
   return parseId(value, "customerInteractionId");

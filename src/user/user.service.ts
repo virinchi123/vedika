@@ -182,7 +182,8 @@ export const createUser = async (
   });
 };
 
-// An Admin always remains: the lock proves that the actor is still one, and they can't delete themselves.
+// An Admin always remains while only Admins have users.manage: the lock proves that the actor still has it,
+// and they can't delete themselves. Another role with it would need the check of role-assignment.service.ts here.
 export const deleteUser = async (actor: PublicUser, userId: string): Promise<void> => {
   await withUserAdminLock(actor.id, async (transactionClient) => {
     if (userId === actor.id) {

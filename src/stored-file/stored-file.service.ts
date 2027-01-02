@@ -247,11 +247,22 @@ const removeUnlessChanged = (file: StoredObject): Promise<void> =>
     }
   });
 
-const deleteUnsavedFile = async (gcsPath: string): Promise<void> => {
+/**
+ * Leaves a path that has a record. With `onlyIfSettled` it also leaves a file that was uploaded so recently that the
+ * request that saves it may still be on its way.
+ */
+export const deleteUnsavedFile = async (
+  gcsPath: string,
+  { onlyIfSettled }: { onlyIfSettled: boolean },
+): Promise<void> => {
   // Read before the record is made: whoever takes the path back after that changes the file's version.
   const file = await callStorage("find", () => storage.find(gcsPath));
 
-  if (file !== null && (await recordAsRemoved(gcsPath))) {
+  if (file === null || (onlyIfSettled && !hasSettled(file, Date.now()))) {
+    return;
+  }
+
+  if (await recordAsRemoved(gcsPath)) {
     await removeUnlessChanged(file);
   }
 };
@@ -262,7 +273,7 @@ const deleteUnsavedFile = async (gcsPath: string): Promise<void> => {
  */
 export const deleteStoredFile = async ({ gcsPath, onlyIfUnsaved }: StoredFileDeletionInput): Promise<void> => {
   if (onlyIfUnsaved) {
-    return deleteUnsavedFile(gcsPath);
+    return deleteUnsavedFile(gcsPath, { onlyIfSettled: false });
   }
 
   // Read first, as above. A failure is only thrown once the document is recorded as removed.

@@ -1,7 +1,7 @@
 import { isHttpError } from "../auth/http-error.js";
 import { findRemovedFiles } from "../file/removed-files.js";
 import { prisma } from "../lib/prisma.js";
-import { deleteRemovedFile, deleteStoredFile, listFolder } from "./stored-file.service.js";
+import { deleteRemovedFile, deleteUnsavedFile, listFolder } from "./stored-file.service.js";
 import { canHoldRemovedFile, hasSettled, isUnsavedUpload } from "./unused-file-rules.js";
 
 // Recordings and walk-in voice notes are outside it.
@@ -41,7 +41,7 @@ export const findUnusedFiles = async (): Promise<UnusedFiles> => {
 export const deleteUnusedFiles = async ({ removed, unsavedPaths }: UnusedFiles): Promise<{ failed: number }> => {
   const deletions = [
     ...removed.map(({ gcsPath }) => () => deleteRemovedFile(gcsPath)),
-    ...unsavedPaths.map((gcsPath) => () => deleteStoredFile({ gcsPath, onlyIfUnsaved: true })),
+    ...unsavedPaths.map((gcsPath) => () => deleteUnsavedFile(gcsPath, { onlyIfSettled: true })),
   ];
   let failed = 0;
 

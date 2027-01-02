@@ -247,6 +247,22 @@ describe("unused files", () => {
       assert.deepEqual(readPaths(), [path]);
     });
 
+    for (const [name, uploadPath, labels] of [
+      ["draft", documentPath("draft"), draft],
+      ["package upload", packagePath("unsaved"), {}],
+    ] as const) {
+      it(`stay when a ${name} was just uploaded again, and can still be saved`, async () => {
+        addObject(uploadPath, labels);
+        const unused = await findUnusedFiles();
+        assert.deepEqual(unused.unsavedPaths, [uploadPath]);
+        addObject(uploadPath, labels, new Date().toISOString());
+
+        assert.deepEqual(await deleteUnusedFiles({ ...unused, removed: [] }), { failed: 0 });
+        assert.deepEqual(readPaths(), [path, uploadPath].sort());
+        assert.equal(await prisma.file.count({ where: { gcsPath: uploadPath } }), 0);
+      });
+    }
+
     it("stay when an upload is saved after they were found", async () => {
       const draftPath = documentPath("draft");
       addObject(draftPath, draft);

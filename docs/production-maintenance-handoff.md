@@ -1574,6 +1574,7 @@ without replacing the behavior intentionally.
 - remove unneeded Token Creator access
 - review Artifact Registry growth and retention
 - review Firebase Storage soft-delete and lifecycle costs
+- look for [stored files that nobody uses](./unused-files.md)
 - verify Eventarc reconciliation readiness
 
 ### Quarterly
@@ -1645,6 +1646,8 @@ Do not include secret payloads or customer data.
 - [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md):
   reconciliation importer contract
 - [recording-fetch.md](./recording-fetch.md): how call recordings come from Plivo
+- [unused-files.md](./unused-files.md): the command that finds stored files that
+  nobody uses
 - [api-reference.md](./api-reference.md): human-readable API reference
 - [openapi.yaml](./openapi.yaml): machine-readable public API contract
 

@@ -646,7 +646,8 @@ paths:
         files that aren't listed stay as they are.
 
         The same request can be sent again: a path that the package already has is not added a second time, and an id in
-        `removeFileIds` that no longer exists is ignored. Only the record of a file is removed, not the stored file.
+        `removeFileIds` that no longer exists is ignored. The stored file of each removed file is deleted once the package
+        is saved. The answer is 200 also when the storage fails then.
 
         A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an
         event uses it.

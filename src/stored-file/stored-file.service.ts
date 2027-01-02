@@ -1,9 +1,10 @@
 import { HttpError } from "../auth/http-error.js";
 import { releaseFile } from "../file/release-file.js";
+import { isStillRemoved } from "../file/removed-files.js";
 import { getErrorCode } from "../lib/error-code.js";
 import { prisma } from "../lib/prisma.js";
 import { withRecordedName } from "./document-name.js";
-import { draftState } from "./stored-file.labels.js";
+import { draftState, restoredAtLabelName } from "./stored-file.labels.js";
 import { isRegistrablePath, readEventFolder, readExtension } from "./stored-file.paths.js";
 import {
   GoogleStoredFileStorage,
@@ -17,6 +18,7 @@ import type {
   StoredFileUploadInput,
   VoiceNoteBindingInput,
 } from "./stored-file.validation.js";
+import { hasSettled } from "./unused-file-rules.js";
 import { decideBinding, isBound } from "./voice-note-binding.js";
 
 export type StoredFileLink = { url: string; expiresAt: string };
@@ -93,7 +95,7 @@ const toStoredFile = ({ gcsPath, sizeInBytes, contentType, createdAt, labels }: 
   labels,
 });
 
-const listFolder = async (prefix: string): Promise<StoredObject[]> => {
+export const listFolder = async (prefix: string): Promise<StoredObject[]> => {
   const files = await callStorage("list", () => storage.list(prefix));
 
   // A name that ends with a slash is an empty folder made in Google's console.
@@ -281,6 +283,17 @@ export const deleteStoredFile = async ({ gcsPath, onlyIfUnsaved }: StoredFileDel
   }
 };
 
+/** Deletes the file of a document that `findRemovedFiles` gave, unless the document is needed again by now. */
+export const deleteRemovedFile = async (gcsPath: string): Promise<void> => {
+  // Read before the record is: whoever brings the document back after that changes the file's version, and whoever began
+  // to just before has left the time on it.
+  const file = await callStorage("find", () => storage.find(gcsPath));
+
+  if (file !== null && hasSettled(file, Date.now()) && (await isStillRemoved(gcsPath))) {
+    await removeUnlessChanged(file);
+  }
+};
+
 /**
  * Gives a function that deletes the file as it is now. However late it runs, it leaves a file that was uploaded again
  * or kept with `keepStoredFile` in the meantime.
@@ -304,8 +317,8 @@ export const keepStoredFile = async (gcsPath: string): Promise<boolean> => {
       return false;
     }
 
-    // Any new label would do: it makes this another version of the file.
-    const labels = { restoredAt: new Date().toISOString() };
+    // Any new label makes this another version of the file. `hasSettled` reads the time of this one.
+    const labels = { [restoredAtLabelName]: new Date().toISOString() };
 
     if ((await callStorage("setLabels", () => storage.setLabels(gcsPath, labels, file.metageneration))) === "saved") {
       return true;

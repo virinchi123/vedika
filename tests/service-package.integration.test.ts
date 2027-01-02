@@ -1,16 +1,30 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
+import {
+  resetStoredFileStorageForTesting,
+  setStoredFileStorageForTesting,
+} from "../src/stored-file/stored-file.service.js";
 import {
   api,
   authenticateAs,
   setupIntegrationTestLifecycle,
   waitForBlockedStatement,
 } from "./integration-test-utils.js";
+import { MemoryStorage } from "./memory-storage.js";
+
+let storage: MemoryStorage;
 
 setupIntegrationTestLifecycle();
+
+beforeEach(() => {
+  storage = new MemoryStorage();
+  setStoredFileStorageForTesting(storage);
+});
+
+afterEach(resetStoredFileStorageForTesting);
 
 type PackageResponse = {
   id: string;
@@ -648,6 +662,79 @@ describe("PUT /service-packages/:id", () => {
       assert.deepEqual(await readAll(), before);
     }
   });
+});
+
+describe("the stored files of a package's attachments", () => {
+  const files = packageFiles(3);
+  const paths = files.map(({ gcsPath }) => gcsPath);
+
+  const createStoredPackage = async (accessToken: string): Promise<PackageResponse> => {
+    paths.forEach((path) => storage.add(path));
+
+    return createPackage(accessToken, { ...gold, addFiles: files });
+  };
+
+  it("are deleted once the package is saved without them", async () => {
+    const accessToken = await setUp();
+    const created = await createStoredPackage(accessToken);
+    let recordsAtDeletion = -1;
+    storage.beforeRemove = async () => {
+      recordsAtDeletion = await prisma.file.count();
+    };
+    const body = { removeFileIds: [created.files[1]!.id] };
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.deepEqual(getPaths(await savePackage(accessToken, created.id, body)), [paths[0], paths[2]]);
+      assert.deepEqual([...storage.files.keys()], [paths[0], paths[2]]);
+      assert.equal(recordsAtDeletion, 2);
+    }
+
+    // The app asks for the same deletion itself.
+    const response = await send("post", "/stored-files/deletions", accessToken, { gcsPath: paths[1] });
+    assert.equal(response.status, 204, response.text);
+  });
+
+  it("stay when the save is refused", async () => {
+    const accessToken = await setUp();
+    const created = await createStoredPackage(accessToken);
+    const other = await createPackage(accessToken, { ...silver, addFiles: [packageFile("other")] });
+
+    for (const [changes, status] of [
+      [{ removeFileIds: [created.files[0]!.id], addFiles: [packageFile("other")] }, 409],
+      [{ removeFileIds: [created.files[0]!.id, other.files[0]!.id] }, 404],
+      [{ removeFileIds: [created.files[0]!.id], addFiles: packageFiles(9, "new") }, 400],
+    ] as const) {
+      assert.equal((await send("put", `/service-packages/${created.id}`, accessToken, changes)).status, status);
+    }
+
+    assert.deepEqual([...storage.files.keys()], paths);
+    assert.deepEqual(storage.calls, []);
+  });
+
+  it("stay when the same save attaches them again", async () => {
+    const accessToken = await setUp();
+    const created = await createStoredPackage(accessToken);
+    const body = { removeFileIds: [created.files[0]!.id], addFiles: [files[0]] };
+
+    assert.equal((await savePackage(accessToken, created.id, body)).files.length, 3);
+    assert.deepEqual([...storage.files.keys()], paths);
+  });
+
+  for (const operation of ["find", "remove"] as const) {
+    it(`don't fail the save when the storage fails to ${operation} one`, async (context) => {
+      context.mock.method(console, "error", () => undefined);
+      const accessToken = await setUp();
+      const created = await createStoredPackage(accessToken);
+      storage.failures.set(operation, new Error("no"));
+
+      const saved = await savePackage(accessToken, created.id, { removeFileIds: [created.files[0]!.id] });
+
+      assert.deepEqual(getPaths(saved), paths.slice(1));
+      assert.equal(await prisma.file.count(), 2);
+      assert.ok(storage.calls.includes(operation));
+      assert.deepEqual([...storage.files.keys()], paths);
+    });
+  }
 });
 
 describe("PATCH /service-packages/:id", () => {

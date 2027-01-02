@@ -6,6 +6,7 @@ import { parsePackageFilePath } from "../service-package/package-files.js";
 const maxPathBytes = 1_024;
 const areaPattern = /^(?:call-recordings\/(?:incoming|outgoing)|documents|walk-ins)\//;
 const recordingPrefix = "call-recordings/";
+const packagePrefix = "documents/service-packages/";
 const id = "[A-Za-z0-9_-]{1,128}";
 const documentFolder = "(?:pdfs|images|files|service-invoices|payment-proofs|voice-notes)";
 const eventFilePattern = new RegExp(`^(?:documents/(${id})/${documentFolder}|walk-ins/(${id}))/${id}\\.([a-z0-9]{1,15})$`);
@@ -64,6 +65,9 @@ const parsePathInEvent = (value: unknown, eventBookingId: string): { gcsPath: st
 
 /** Whether an event can have this file registered. A voice note is saved with its interaction instead. */
 export const isRegistrablePath = (gcsPath: string): boolean => registrablePattern.test(gcsPath);
+
+/** Whether it lies in the folder of the files of all service packages. */
+export const isPackagePath = (gcsPath: string): boolean => gcsPath.startsWith(packagePrefix);
 
 /** A file that can be registered for its event. */
 export const parseEventFilePath = (value: unknown, eventBookingId: string): string => {

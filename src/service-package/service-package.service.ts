@@ -4,6 +4,7 @@ import type { ServicePackageGetPayload, ServicePackageSelect } from "../generate
 import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { deleteStoredFile } from "../stored-file/stored-file.service.js";
 import { packageFileConflictMessages, savePackageFiles, type PackageFileChanges } from "./package-files.js";
 import {
   assertCanMove,
@@ -150,11 +151,12 @@ export const createServicePackage = ({
     return id;
   });
 
-export const updateServicePackage = (
+export const updateServicePackage = async (
   id: string,
   { addFiles, removeFileIds, ...data }: ServicePackageUpdate & PackageFileChanges,
-): Promise<ServicePackageResponse> =>
-  savePackage(async (transactionClient) => {
+): Promise<ServicePackageResponse> => {
+  let removedPaths: string[] = [];
+  const servicePackage = await savePackage(async (transactionClient) => {
     const [current] = await transactionClient.$queryRaw<Array<PackageCombination & { name: string }>>`
       SELECT "serviceCategoryId", "serviceGradeId", "name" FROM "ServicePackage" WHERE "id" = ${id} FOR NO KEY UPDATE
     `;
@@ -174,10 +176,16 @@ export const updateServicePackage = (
     await assertCombinationAllowed(transactionClient, next, current);
     await assertNotTaken(transactionClient, next, id);
     await transactionClient.servicePackage.update({ where: { id }, data: { ...data, ...next }, select: { id: true } });
-    await savePackageFiles(transactionClient, id, { addFiles, removeFileIds });
+    removedPaths = await savePackageFiles(transactionClient, id, { addFiles, removeFileIds });
 
     return id;
   });
+
+  // The package is saved, so a failure, which is logged there, doesn't matter to it.
+  await Promise.allSettled(removedPaths.map((gcsPath) => deleteStoredFile({ gcsPath, onlyIfUnsaved: false })));
+
+  return servicePackage;
+};
 
 export const setServicePackageEnabled = (id: string, enabled: boolean): Promise<ServicePackageResponse> =>
   prisma.$transaction(async (transactionClient) => {

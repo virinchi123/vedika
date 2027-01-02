@@ -779,7 +779,7 @@ Changes a package's details, and adds and removes files. Everything is saved tog
   - `id: string`
 - Request body: the fields of `POST /service-packages`, all optional, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
 - The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
-- Only the record of a file is removed. Delete the stored file with `POST /stored-files/deletions`.
+- The stored file of each removed file is deleted once the package is saved. The answer is `200` also when the storage fails then. An app that also sends `POST /stored-files/deletions` for it gets `204`, as for any file that is already gone.
 - A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an event uses it.
 - Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
 - A name, category or grade that is sent is checked together with the ones that stay.

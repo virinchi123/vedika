@@ -62,7 +62,7 @@ yarn build
 yarn start
 ```
 
-`yarn dev` and `yarn start` read their settings from the environment of the shell, never from a file. The defaults are enough for everything except stored files and the routes that Google calls.
+`yarn dev` and `yarn start` read their settings from the environment of the shell, never from a file. The defaults are enough for everything except stored files, fetching calls from Plivo ([settings](docs/recording-fetch.md#settings)) and the routes that Google calls.
 
 To work with stored files, set [`FILE_BUCKET_NAME`](#prisma-workflow), for example:
 

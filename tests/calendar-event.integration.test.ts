@@ -210,6 +210,30 @@ describe("calendar event routes", { skip: !calendarEventDependenciesExist }, () 
     assert.equal(response.body.error, "fromDate must be less than or equal to toDate.");
   });
 
+  it("needs a cursor with a type that is known, and ignores spaces around it", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const list = (type: unknown) =>
+      api
+        .get("/calendar-events")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .query({
+          fromDate: "2026-04-10",
+          toDate: "2026-04-12",
+          cursor: Buffer.from(
+            JSON.stringify({ date: "2026-04-10T10:00:00.000Z", type, objectId: "some-id" }),
+          ).toString("base64url"),
+        });
+
+    for (const type of ["payment", "", 1, null, undefined]) {
+      const response = await list(type);
+
+      assert.equal(response.status, 400);
+      assert.equal(response.body.error, "cursor.type must be one of event_booking, followup.");
+    }
+
+    assert.equal((await list(" followup ")).status, 200);
+  });
+
   it("includes followups and event bookings inside the range", async () => {
     const accessToken = await registerAndAuthenticate();
     const references = await createReferences();

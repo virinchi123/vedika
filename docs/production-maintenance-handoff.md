@@ -948,7 +948,9 @@ Fill in `decisions.json`. Leave a list empty if there is nothing to put in it:
 - For every payment in `remove`, put the total it belongs to in `totals`, even if
   that total is right: then `was` and `correct` are the same. If someone removes
   the other copy of a doubled payment in the meantime, `apply` then refuses
-  instead of removing the last one.
+  instead of removing the last one. Without that total, `apply` refuses the whole
+  file, also in the first run that only shows the changes. For an `UNSORTED`
+  payment, either total of its service is enough.
 - `was` is the total in the report, or `null` where the report shows none.
   `correct` is what it should be. Write both in quotes without separators, such as
   `"1200.00"`. Leave out `customerPaid` or `commissionPaid` if that total is right
@@ -1138,7 +1140,8 @@ For database credential rotation:
 Disabling a Secret Manager version does not invalidate a database password.
 
 JWT rotation invalidates existing access tokens signed by the old secret.
-Coordinate the user impact and refresh-token behavior before promotion.
+Refresh tokens keep working, but a refresh can't be repeated across the change.
+Coordinate the user impact before promotion.
 
 ## Eventarc call-record ingestion
 
@@ -1572,6 +1575,7 @@ without replacing the behavior intentionally.
 - remove unneeded Token Creator access
 - review Artifact Registry growth and retention
 - review Firebase Storage soft-delete and lifecycle costs
+- look for [stored files that nobody uses](./unused-files.md)
 - verify Eventarc reconciliation readiness
 
 ### Quarterly
@@ -1643,6 +1647,8 @@ Do not include secret payloads or customer data.
 - [call-records-firebase-sync-spec.md](./call-records-firebase-sync-spec.md):
   reconciliation importer contract
 - [recording-fetch.md](./recording-fetch.md): how call recordings come from Plivo
+- [unused-files.md](./unused-files.md): the command that finds stored files that
+  nobody uses
 - [api-reference.md](./api-reference.md): human-readable API reference
 - [openapi.yaml](./openapi.yaml): machine-readable public API contract
 

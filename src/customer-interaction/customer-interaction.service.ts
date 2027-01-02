@@ -107,10 +107,11 @@ export type CreateCustomerInteractionInput = {
   voiceNote?: VoiceNoteInput;
 };
 
+// A field that is left out keeps its value.
 export type UpdateCustomerInteractionInput = {
-  interactionType: CustomerInteractionType;
-  occurredAt: Date;
-  eventBookingIds?: string[]; // Left out: the interaction keeps its events.
+  interactionType?: CustomerInteractionType;
+  occurredAt?: Date;
+  eventBookingIds?: string[];
   voiceNote?: VoiceNoteInput | null;
   clearVoiceNote: boolean;
 };
@@ -444,14 +445,15 @@ export const updateCustomerInteraction = async (
   id: string,
   data: UpdateCustomerInteractionInput,
 ): Promise<CustomerInteractionResponse> => {
-  const { eventBookingIds, voiceNote, clearVoiceNote, ...customerInteractionData } = data;
+  const { occurredAt, eventBookingIds, voiceNote, clearVoiceNote } = data;
 
   try {
     return await prisma.$transaction(async (tx) => {
       const call = await lockInteraction(tx, id);
+      const interactionType = data.interactionType ?? call.interactionType;
       const existingVoiceNote = (await getCustomerInteractionForMutation(tx, id))?.voiceNote ?? null;
 
-      if (existingVoiceNote !== null && data.interactionType !== "WALK_IN" && !clearVoiceNote) {
+      if (existingVoiceNote !== null && interactionType !== "WALK_IN" && !clearVoiceNote) {
         throw clearVoiceNoteRequiredError();
       }
 
@@ -459,7 +461,10 @@ export const updateCustomerInteraction = async (
         where: {
           id,
         },
-        data: customerInteractionData,
+        data: {
+          interactionType,
+          occurredAt,
+        },
         select: {
           id: true,
         },
@@ -467,7 +472,7 @@ export const updateCustomerInteraction = async (
 
       if (eventBookingIds !== undefined) {
         // Whether it is a missed call counts as this request leaves it.
-        await replaceEvents(tx, { ...call, interactionType: data.interactionType }, eventBookingIds);
+        await replaceEvents(tx, { ...call, interactionType }, eventBookingIds);
       }
 
       if (clearVoiceNote && existingVoiceNote !== null) {

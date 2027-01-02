@@ -8,7 +8,7 @@ import type { LoginIdentifier } from "./auth.validation.js";
 import { HttpError } from "./http-error.js";
 import { unmatchablePasswordHash, verifyPassword } from "./password.js";
 import { loginFailures } from "./rate-limit.js";
-import { generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
+import { deriveNextRefreshToken, generateRefreshToken, hashRefreshToken, signAccessToken } from "./tokens.js";
 
 type AuthResponse = {
   accessToken: string;
@@ -176,11 +176,17 @@ export const isPhoneWhitelisted = async (phoneNumber: string): Promise<boolean> 
   return user !== null;
 };
 
+// A session's present token, or the one before it: then the present token is the one derived from it. So a
+// refresh can be repeated when its answer was lost, until the new token is used.
+const heldByRefreshToken = (refreshToken: string) => ({
+  refreshTokenHash: {
+    in: [refreshToken, deriveNextRefreshToken(refreshToken)].map(hashRefreshToken),
+  },
+}) satisfies Prisma.SessionWhereInput;
+
 const loadSessionByRefreshToken = async (refreshToken: string): Promise<SessionRecord | null> => {
-  return prisma.session.findUnique({
-    where: {
-      refreshTokenHash: hashRefreshToken(refreshToken),
-    },
+  return prisma.session.findFirst({
+    where: heldByRefreshToken(refreshToken),
     select: {
       id: true,
       userId: true,
@@ -210,14 +216,14 @@ export const refreshAuthSession = async ({
 }): Promise<AuthResponse> => {
   const invalidMessage = "Invalid refresh token.";
   const session = assertSessionIsActive(await loadSessionByRefreshToken(refreshToken), invalidMessage);
-  const nextRefreshToken = generateRefreshToken();
+  const nextRefreshToken = deriveNextRefreshToken(refreshToken);
   const refreshTokenExpiresAt = buildRefreshTokenExpiry();
 
-  // Matches nothing if another refresh, a sign-out or a deletion got there first.
+  // Matches nothing if a sign-out, a deletion or a refresh with the next token got there first.
   const { count } = await prisma.session.updateMany({
     where: {
+      ...heldByRefreshToken(refreshToken),
       id: session.id,
-      refreshTokenHash: hashRefreshToken(refreshToken),
       revokedAt: null,
     },
     data: {
@@ -242,7 +248,7 @@ export const refreshAuthSession = async ({
 export const revokeAuthSession = async (refreshToken: string): Promise<void> => {
   await prisma.session.updateMany({
     where: {
-      refreshTokenHash: hashRefreshToken(refreshToken),
+      ...heldByRefreshToken(refreshToken),
       revokedAt: null,
     },
     data: {

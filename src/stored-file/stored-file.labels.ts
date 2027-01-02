@@ -2,6 +2,8 @@ export const packedLabelName = "vedika";
 export const downloadTokenLabelName = "firebaseStorageDownloadTokens";
 /** The label `state` of a file that was uploaded before its event was saved with it. It keeps the label afterwards. */
 export const draftState = "draft";
+/** The label with the time at which a removed document was last brought back. */
+export const restoredAtLabelName = "restoredAt";
 
 const readTexts = (value: unknown): Record<string, string> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {

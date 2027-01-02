@@ -1,16 +1,30 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
+import {
+  resetStoredFileStorageForTesting,
+  setStoredFileStorageForTesting,
+} from "../src/stored-file/stored-file.service.js";
 import {
   api,
   authenticateAs,
   setupIntegrationTestLifecycle,
   waitForBlockedStatement,
 } from "./integration-test-utils.js";
+import { MemoryStorage } from "./memory-storage.js";
+
+let storage: MemoryStorage;
 
 setupIntegrationTestLifecycle();
+
+beforeEach(() => {
+  storage = new MemoryStorage();
+  setStoredFileStorageForTesting(storage);
+});
+
+afterEach(resetStoredFileStorageForTesting);
 
 type PackageResponse = {
   id: string;
@@ -358,15 +372,25 @@ describe("invalid package data", () => {
   const typeError = "Attachments must be PDF, JPG, PNG, DOC or DOCX files.";
   const file = packageFile("x");
 
-  const invalidPrices = [undefined, null, "", "abc", 100, "-1", "-0.01", "1.234", "1,000", "1e3", "100000000", "NaN"];
+  const invalidPrices = [null, "", "abc", 100, "-1", "-0.01", "1.234", "1,000", "1e3", "100000000", "NaN"];
+
+  // A PUT keeps a field that is left out.
+  const missingFields: Array<[changes: object, error: string]> = [
+    [{ name: undefined }, "Service package name must be a string."],
+    [{ serviceCategoryId: undefined }, "serviceCategoryId must be a string."],
+    [{ serviceGradeId: undefined }, "serviceGradeId must be a string."],
+    [{ vendorPrice: undefined }, priceError("vendorPrice")],
+    [{ customerPrice: undefined }, priceError("customerPrice")],
+  ];
 
   const cases: Array<[changes: object | null, error: string]> = [
     [null, "body must be an object."],
-    [{ name: undefined }, "Service package name must be a string."],
+    [{ name: null }, "Service package name must be a string."],
     [{ name: "  " }, "Service package name is required."],
     [{ name: "x".repeat(81) }, "Service package name must be 80 characters or fewer."],
     [{ name: "Go\0ld" }, "Service package name must not contain control characters."],
-    [{ serviceCategoryId: undefined }, "serviceCategoryId must be a string."],
+    [{ serviceCategoryId: null }, "serviceCategoryId must be a string."],
+    [{ serviceGradeId: null }, "serviceGradeId must be a string."],
     [{ serviceGradeId: " " }, "serviceGradeId is required."],
     ...["vendorPrice", "customerPrice"].flatMap((field) =>
       invalidPrices.map((price): [object, string] => [{ [field]: price }, priceError(field)]),
@@ -420,6 +444,10 @@ describe("invalid package data", () => {
       }
     }
 
+    for (const [changes, error] of missingFields) {
+      assertRefused(await send("post", "/service-packages", accessToken, { ...gold, ...changes }), 400, error);
+    }
+
     for (const [removeFileIds, error] of [
       ["x", "removeFileIds must be an array."],
       [[""], "removeFileIds[0] is required."],
@@ -467,6 +495,56 @@ describe("PUT /service-packages/:id", () => {
       serviceCategory: { id: "sound", name: "Sound", enabled: true },
       updatedAt: saved.updatedAt,
     });
+  });
+
+  it("changes the fields that are sent, and keeps those that are left out", async () => {
+    const accessToken = await setUp();
+    let expected: object = await createPackage(accessToken, { ...gold, comments: "Old", addFiles: [packageFile("x")] });
+    const { id } = expected as PackageResponse;
+
+    for (const [changes, answered] of [
+      [{}, {}],
+      [{ name: "Platinum" }, { name: "Platinum" }],
+      [{ vendorPrice: "0" }, { vendorPrice: "0.00" }],
+      [{ customerPrice: "2.5" }, { customerPrice: "2.50" }],
+      [{ serviceGradeId: "b" }, { serviceGrade: { id: "b", name: "B", enabled: true } }],
+      [{ comments: "New" }, { comments: "New" }],
+      [{ comments: null }, { comments: null }],
+      [{ removeFileIds: [(expected as PackageResponse).files[0]!.id] }, { files: [] }],
+    ] as const) {
+      const saved = await savePackage(accessToken, id, changes);
+      expected = { ...expected, ...answered, updatedAt: saved.updatedAt };
+
+      assert.deepEqual(saved, expected);
+    }
+  });
+
+  it("checks a name, category or grade that is sent alone against the ones that stay", async () => {
+    const accessToken = await setUp();
+    const { id } = await createPackage(accessToken, silver);
+    await createPackage(accessToken, gold);
+    await createPackage(accessToken, { ...silver, serviceCategoryId: "sound", serviceGradeId: "a" });
+    const before = await readAll();
+
+    for (const [changes, status, error] of [
+      [{ name: "gold" }, 409, nameTaken],
+      [{ serviceGradeId: "a" }, 409, combinationTaken],
+      [{ serviceCategoryId: "sound" }, 400, gradeNotInCategory],
+      [{ serviceCategoryId: "sound", serviceGradeId: "a" }, 409, nameTaken],
+    ] as const) {
+      assertRefused(await send("put", `/service-packages/${id}`, accessToken, changes), status, error);
+    }
+
+    assert.deepEqual(await readAll(), before);
+  });
+
+  it("keeps a disabled category and grade that are left out", async () => {
+    const accessToken = await setUp();
+    const { id } = await createPackage(accessToken);
+    await disableCategory("lighting");
+    await disableLink("lighting-a");
+
+    assert.equal((await savePackage(accessToken, id, { name: "Renamed" })).name, "Renamed");
   });
 
   it("accepts its own name, category and grade, also when both are disabled by now", async () => {
@@ -586,6 +664,79 @@ describe("PUT /service-packages/:id", () => {
   });
 });
 
+describe("the stored files of a package's attachments", () => {
+  const files = packageFiles(3);
+  const paths = files.map(({ gcsPath }) => gcsPath);
+
+  const createStoredPackage = async (accessToken: string): Promise<PackageResponse> => {
+    paths.forEach((path) => storage.add(path));
+
+    return createPackage(accessToken, { ...gold, addFiles: files });
+  };
+
+  it("are deleted once the package is saved without them", async () => {
+    const accessToken = await setUp();
+    const created = await createStoredPackage(accessToken);
+    let recordsAtDeletion = -1;
+    storage.beforeRemove = async () => {
+      recordsAtDeletion = await prisma.file.count();
+    };
+    const body = { removeFileIds: [created.files[1]!.id] };
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.deepEqual(getPaths(await savePackage(accessToken, created.id, body)), [paths[0], paths[2]]);
+      assert.deepEqual([...storage.files.keys()], [paths[0], paths[2]]);
+      assert.equal(recordsAtDeletion, 2);
+    }
+
+    // The app asks for the same deletion itself.
+    const response = await send("post", "/stored-files/deletions", accessToken, { gcsPath: paths[1] });
+    assert.equal(response.status, 204, response.text);
+  });
+
+  it("stay when the save is refused", async () => {
+    const accessToken = await setUp();
+    const created = await createStoredPackage(accessToken);
+    const other = await createPackage(accessToken, { ...silver, addFiles: [packageFile("other")] });
+
+    for (const [changes, status] of [
+      [{ removeFileIds: [created.files[0]!.id], addFiles: [packageFile("other")] }, 409],
+      [{ removeFileIds: [created.files[0]!.id, other.files[0]!.id] }, 404],
+      [{ removeFileIds: [created.files[0]!.id], addFiles: packageFiles(9, "new") }, 400],
+    ] as const) {
+      assert.equal((await send("put", `/service-packages/${created.id}`, accessToken, changes)).status, status);
+    }
+
+    assert.deepEqual([...storage.files.keys()], paths);
+    assert.deepEqual(storage.calls, []);
+  });
+
+  it("stay when the same save attaches them again", async () => {
+    const accessToken = await setUp();
+    const created = await createStoredPackage(accessToken);
+    const body = { removeFileIds: [created.files[0]!.id], addFiles: [files[0]] };
+
+    assert.equal((await savePackage(accessToken, created.id, body)).files.length, 3);
+    assert.deepEqual([...storage.files.keys()], paths);
+  });
+
+  for (const operation of ["find", "remove"] as const) {
+    it(`don't fail the save when the storage fails to ${operation} one`, async (context) => {
+      context.mock.method(console, "error", () => undefined);
+      const accessToken = await setUp();
+      const created = await createStoredPackage(accessToken);
+      storage.failures.set(operation, new Error("no"));
+
+      const saved = await savePackage(accessToken, created.id, { removeFileIds: [created.files[0]!.id] });
+
+      assert.deepEqual(getPaths(saved), paths.slice(1));
+      assert.equal(await prisma.file.count(), 2);
+      assert.ok(storage.calls.includes(operation));
+      assert.deepEqual([...storage.files.keys()], paths);
+    });
+  }
+});
+
 describe("PATCH /service-packages/:id", () => {
   it("changes only the switch, also while the category and grade are disabled", async () => {
     const accessToken = await setUp();
@@ -654,9 +805,10 @@ describe("a package that is saved while something else changes", () => {
   const lockLighting = (transactionClient: Prisma.TransactionClient) =>
     transactionClient.$queryRaw`SELECT "id" FROM "ServiceCategory" WHERE "id" = 'lighting' FOR NO KEY UPDATE`;
 
-  const packageLock = 'SELECT "serviceCategoryId", "serviceGradeId" FROM "ServicePackage"';
+  const packageLock = 'SELECT "serviceCategoryId", "serviceGradeId", "name" FROM "ServicePackage"';
   const categoryLock = 'SELECT "enabled" FROM "ServiceCategory"';
   const linkLock = 'SELECT "enabled" FROM "ServiceCategoryGrade"';
+  const savesLock = "SELECT pg_advisory_xact_lock";
   const packageInsert = 'INSERT INTO "public"."ServicePackage"';
   const fileInsert = 'INSERT INTO "public"."File"';
   const switchUpdate = 'UPDATE "public"."ServicePackage"';
@@ -749,6 +901,35 @@ describe("a package that is saved while something else changes", () => {
     );
 
     assertRefused(response!, 409, gradeDisabled);
+  });
+
+  it("keeps both changes when two people change different fields", async () => {
+    const accessToken = await setUp();
+    const created = await createPackage(accessToken, { ...gold, comments: "Old" });
+    const save = (changes: object) => send("put", `/service-packages/${created.id}`, accessToken, changes);
+
+    const responses = await sendDuring(
+      (transactionClient) =>
+        transactionClient.$queryRaw`SELECT 1 FROM "ServicePackage" WHERE "id" = ${created.id} FOR UPDATE`,
+      [
+        [packageLock, () => save({ vendorPrice: "7", serviceGradeId: "b" })],
+        [savesLock, () => save({ name: "Renamed", addFiles: [packageFile("x")] })],
+      ],
+    );
+
+    assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
+    const { packages, files } = await readAll();
+    assert.deepEqual(
+      packages.map(({ name, serviceGradeId, vendorPrice, customerPrice, comments }) => [
+        name,
+        serviceGradeId,
+        vendorPrice.toFixed(2),
+        customerPrice.toFixed(2),
+        comments,
+      ]),
+      [["Renamed", "b", "7.00", "120000.00", "Old"]],
+    );
+    assert.deepEqual(files.map(({ gcsPath }) => gcsPath), [packageFile("x").gcsPath]);
   });
 
   it("keeps a switch that has just been changed", async () => {

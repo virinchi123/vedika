@@ -3,7 +3,7 @@ import type {
   EventBookingWhereInput,
 } from "../generated/prisma/models/EventBooking.js";
 import { getEndOfDayInIndia, getStartOfDayInIndia } from "../lib/day-in-india.js";
-import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
+import { createdAtPaging } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
 import { eventCardSelect, readEventCards, toEventCard, type EventCard } from "./event-card.js";
 import { isBetween } from "./event-days.js";
@@ -17,7 +17,7 @@ type FoundEvents = { eventCards: EventCard[]; total: number };
 export type EventSearchResult = FoundEvents & { page: number; pageSize: number };
 
 const pageSize = 20;
-const newestFirst = buildCreatedAtDescCursorOrderBy();
+const newestFirst = createdAtPaging.orderBy;
 
 const findEvents = async (
   where: EventBookingWhereInput,

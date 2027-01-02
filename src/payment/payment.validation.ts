@@ -4,13 +4,15 @@ import { HttpError } from "../auth/http-error.js";
 import {
   ensureObject,
   ensureRequiredString,
+  parseChoice,
   parseId,
+  parseIfSent,
   parseOptionalId,
 } from "../lib/crud-validation.js";
-import { parseDateOnly } from "../lib/date-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { parseDateOnly, parseRequiredDateTime } from "../lib/date-validation.js";
+import { createdAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import { decimalPattern } from "../lib/money.js";
-import { assertAmountFits, type PaidTotalKind } from "./paid-totals.js";
+import { assertAmountFits, paidTotalKinds } from "./paid-totals.js";
 import type {
   ListPaymentsInput,
   PaymentCreatePayload,
@@ -20,15 +22,8 @@ import type {
 
 const requestIdPattern = /^[A-Za-z0-9-]{8,100}$/;
 
-const parsePaymentMode = (value: unknown): PaymentMode => {
-  const normalizedValue = ensureRequiredString(value, "mode");
-
-  if (!Object.values(PaymentMode).includes(normalizedValue as PaymentMode)) {
-    throw new HttpError(400, "mode must be one of CASH, BANK_TRANSFER, UPI.");
-  }
-
-  return normalizedValue as PaymentMode;
-};
+const parsePaymentMode = (value: unknown): PaymentMode =>
+  parseChoice(ensureRequiredString(value, "mode"), "mode", Object.values(PaymentMode));
 
 const parseAmount = (value: unknown): Prisma.Decimal => {
   const stringValue = ensureRequiredString(value, "amount");
@@ -48,14 +43,6 @@ const parseAmount = (value: unknown): Prisma.Decimal => {
   return amount;
 };
 
-const parseKind = (value: unknown): PaidTotalKind => {
-  if (value !== "CUSTOMER" && value !== "COMMISSION") {
-    throw new HttpError(400, "kind must be one of CUSTOMER, COMMISSION.");
-  }
-
-  return value;
-};
-
 const parseRequestId = (value: unknown): string => {
   if (typeof value !== "string" || !requestIdPattern.test(value)) {
     throw new HttpError(400, "requestId must be 8 to 100 letters, digits or hyphens.");
@@ -72,7 +59,7 @@ const parsePaymentDetails = (payload: Record<string, unknown>) => ({
 });
 
 const parsePaymentListCursor = (value: string): PaymentListCursor => {
-  return parseCreatedAtCursor(value);
+  return createdAtPaging.parseCursor(value);
 };
 
 export const parsePaymentId = (value: unknown): string => {
@@ -90,7 +77,7 @@ export const parseCreatePaymentInput = (value: unknown): PaymentCreatePayload =>
   return {
     ...parsePaymentDetails(payload),
     amount: parseAmount(payload.amount),
-    kind: parseKind(payload.kind),
+    kind: parseChoice(payload.kind, "kind", paidTotalKinds),
     requestId: parseRequestId(payload.requestId),
   };
 };
@@ -101,6 +88,7 @@ export const parseUpdatePaymentInput = (value: unknown): PaymentUpdatePayload =>
   return {
     ...parsePaymentDetails(payload),
     amount: payload.amount === undefined ? undefined : parseAmount(payload.amount),
+    baseUpdatedAt: parseIfSent(payload, "baseUpdatedAt", parseRequiredDateTime),
   };
 };
 

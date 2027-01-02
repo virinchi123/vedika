@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 import { SignJWT, errors, jwtVerify, type JWTPayload } from "jose";
 
@@ -14,6 +14,12 @@ type AccessTokenPayload = {
 };
 
 export const generateRefreshToken = (): string => randomBytes(32).toString("base64url");
+
+// Always the same for one token, so a repeated refresh gives the token of the first one again. The purpose
+// at the start keeps this use of the secret apart from signing access tokens.
+export const deriveNextRefreshToken = (refreshToken: string): string => {
+  return createHmac("sha256", secretKey).update(`next refresh token:${refreshToken}`).digest("base64url");
+};
 
 export const hashRefreshToken = (refreshToken: string): string => {
   return createHash("sha256").update(refreshToken).digest("hex");

@@ -7,6 +7,7 @@ import {
 import type { Prisma } from "../generated/prisma/client.js";
 import type { EventTypeColor } from "../generated/prisma/enums.js";
 import type { EventTypeGetPayload, EventTypeSelect } from "../generated/prisma/models/EventType.js";
+import { lockFor } from "../lib/advisory-locks.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { assertColorAllowed, fillColors, nextColor } from "./event-type.colors.js";
@@ -36,6 +37,9 @@ export type EventTypePayload = {
   eventBaseTypeId: string;
   color: EventTypeColor | undefined; // Undefined when it is left out.
 };
+
+// A field that is left out keeps its value.
+export type EventTypeUpdate = Partial<EventTypePayload>;
 
 type SaveOptions = { mayChooseColor: boolean };
 
@@ -76,14 +80,10 @@ const storeMissingColors = async (
   `;
 };
 
-// Any fixed number works, as long as nothing else in this database locks the same one.
-const eventTypeChangesLockKey = 1_920_003;
-
 // Makes changes run one at a time, and returns the event types as they are then, with their colours stored. All rows
 // are locked at once, in the order of their ids. Locking them one by one as they are written could end in a deadlock.
 const lockEventTypes = async (transactionClient: Prisma.TransactionClient): Promise<EventTypeResponse[]> => {
-  // $queryRaw can't read this function's void result.
-  await transactionClient.$executeRaw`SELECT pg_advisory_xact_lock(${eventTypeChangesLockKey}::bigint)`;
+  await lockFor(transactionClient, "eventTypeChanges");
   await transactionClient.$queryRaw`SELECT "id" FROM "EventType" ORDER BY "id" FOR NO KEY UPDATE`;
 
   const eventTypes = await readEventTypes(transactionClient);
@@ -177,14 +177,14 @@ export const createEventType = (
 
 export const updateEventType = (
   id: string,
-  data: EventTypePayload,
+  data: EventTypeUpdate,
   { mayChooseColor }: SaveOptions,
 ): Promise<EventTypeResponse> =>
   prisma.$transaction(async (transactionClient) => {
     const current = await lockEventTypes(transactionClient);
     const { eventBaseType, color } = findEventType(current, id);
     assertColorAllowed(color, data.color, mayChooseColor);
-    const nextBaseType = await lockEventBaseType(transactionClient, data.eventBaseTypeId);
+    const nextBaseType = await lockEventBaseType(transactionClient, data.eventBaseTypeId ?? eventBaseType.id);
 
     if (!nextBaseType.enabled && nextBaseType.id !== eventBaseType.id) {
       throw baseTypeDisabledError(409);

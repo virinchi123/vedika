@@ -15,7 +15,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `SERVICE_CHANGED`, `PAYMENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -54,13 +54,9 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `defaultStartTime` responses use `HH:mm:ss`
   - `defaultStartTime` requests accept `HH:mm` or `HH:mm:ss`
 - `PUT` endpoints are full replacements, except those that say they keep omitted fields:
-  - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
-  - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, and the linked events when `eventBookingIds` is
+  - `PUT /service-categories/{id}`, `PUT /customer-interactions/{id}`, `PUT /event-types/{id}`, `PUT /service-packages/{id}` and `PUT /service-providers/{id}` keep every omitted field
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
-  - `PUT /event-types/{id}` keeps the colour when `color` is omitted
   - `PUT /payments/{id}` keeps an omitted `amount`
-  - `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list
-  - `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create, with or without a call
@@ -207,6 +203,8 @@ The phone number may include spaces, `+91` or a leading `0`. Any other text, suc
 
 Rotates a refresh token in place and returns a new access token plus a new refresh token for the same session. The response includes epoch-millisecond expiry timestamps for both tokens.
 
+A refresh can be repeated when its answer was lost: the same refresh token gives the same new refresh token, also when two requests run at once. This ends once the new refresh token is used, or the session ends.
+
 - Auth: none
 - Request body:
 
@@ -240,12 +238,12 @@ Rotates a refresh token in place and returns a new access token plus a new refre
 - Common errors:
   - `400` missing or invalid `refreshToken` type
   - `400` with `deviceName must not contain control characters.`
-  - `401` invalid refresh token
+  - `401` invalid refresh token, or one whose refresh can no longer be repeated
   - `429` too many authentication attempts
 
 ### POST /auth/logout
 
-Revokes the session identified by the supplied refresh token. This route is idempotent and returns `204` even if the token does not match an active session.
+Revokes the session identified by the supplied refresh token, or by the one that it replaced. This route is idempotent and returns `204` even if the token does not match an active session.
 
 - Auth: none
 - Request body:
@@ -776,17 +774,18 @@ Creates a service package, which is enabled. The package and its files are saved
 
 ### PUT /service-packages/{id}
 
-Replaces a package's details, and adds and removes files. Everything is saved together or not at all. The switch stays as it is.
+Changes a package's details, and adds and removes files. Everything is saved together or not at all. A field that is left out keeps its value, so two requests that change different fields both take effect. The switch stays as it is.
 
 - Auth: bearer access token required
 - Path params:
   - `id: string`
-- Request body: the same as for `POST /service-packages`, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
+- Request body: the fields of `POST /service-packages`, all optional, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
 - The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
-- Only the record of a file is removed. Delete the stored file with `POST /stored-files/deletions`.
+- The stored file of each removed file is deleted once the package is saved. The answer is `200` also when the storage fails then. An app that also sends `POST /stored-files/deletions` for it gets `204`, as for any file that is already gone.
 - A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an event uses it.
 - Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
-- Common errors: the same as for `POST /service-packages`, apart from these:
+- A name, category or grade that is sent is checked together with the ones that stay.
+- Common errors: the same as for `POST /service-packages`, but none for a field that is left out, and apart from these:
   - `400` with `servicePackageId must not contain control characters.`
   - `400` with a message such as `removeFileIds must be an array.` or `removeFileIds[0] is required.`
   - `404` with `Service package not found.`
@@ -1002,15 +1001,15 @@ Removes one vendor assignment. Removing someone's last one removes their Vendor 
 
 ### GET /event-statuses
 
-Lists enabled and disabled event statuses using cursor pagination. `nextTypes` holds the types to which an event with that status may move:
+Lists enabled and disabled event statuses using cursor pagination. `nextTypes` holds the types to which an event with that status may move. `needsNextFollowup` says whether an event with that status needs a next followup:
 
-| Type of the event's status | `nextTypes` |
-|---|---|
-| `PURSUIT` | `CONFIRMED`, `CLOSED_LOST` |
-| `CONFIRMED` | `CANCELLED`, `CLOSED` |
-| `CLOSED` | none |
-| `CANCELLED` | `CONFIRMED` |
-| `CLOSED_LOST` | `PURSUIT` |
+| Type of the event's status | `nextTypes` | `needsNextFollowup` |
+|---|---|---|
+| `PURSUIT` | `CONFIRMED`, `CLOSED_LOST` | `true` |
+| `CONFIRMED` | `CANCELLED`, `CLOSED` | `true` |
+| `CLOSED` | none | `false` |
+| `CANCELLED` | `CONFIRMED` | `false` |
+| `CLOSED_LOST` | `PURSUIT` | `false` |
 
 - Auth: bearer access token required
 - Query params:
@@ -1028,7 +1027,8 @@ Lists enabled and disabled event statuses using cursor pagination. `nextTypes` h
       "enabled": true,
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z",
-      "nextTypes": ["CANCELLED", "CLOSED"]
+      "nextTypes": ["CANCELLED", "CLOSED"],
+      "needsNextFollowup": true
     }
   ],
   "pageInfo": {
@@ -1086,7 +1086,8 @@ Adds, renames, enables and disables event statuses. Every change in the request 
       "enabled": true,
       "createdAt": "2026-04-12T10:05:00.000Z",
       "updatedAt": "2026-04-12T10:05:00.000Z",
-      "nextTypes": ["CONFIRMED", "CLOSED_LOST"]
+      "nextTypes": ["CONFIRMED", "CLOSED_LOST"],
+      "needsNextFollowup": true
     },
     {
       "id": "uuid",
@@ -1095,7 +1096,8 @@ Adds, renames, enables and disables event statuses. Every change in the request 
       "enabled": false,
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:05:00.000Z",
-      "nextTypes": ["CANCELLED", "CLOSED"]
+      "nextTypes": ["CANCELLED", "CLOSED"],
+      "needsNextFollowup": true
     }
   ]
 }
@@ -1354,9 +1356,9 @@ Puts event types in a new order, and enables or disables them. Every change in t
 
 ### PUT /event-types/{id}
 
-Replaces the name and the base type of an event type. Both are always required. Its place in the list, and whether it is enabled, stay the same.
+Changes the name, the base type and the colour of an event type. A field that is left out keeps its value, so two requests that change different fields both take effect. Its place in the list, and whether it is enabled, stay the same.
 
-An event type keeps its colour when `color` is left out. Only an Admin can change it. Anyone who can change event types can send the colour that the event type already has.
+Only an Admin can change the colour. Anyone who can change event types can send the colour that the event type already has.
 
 - Auth: bearer access token required
 - Path params:
@@ -1536,7 +1538,7 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
 
 ### PUT /service-providers/{id}
 
-Replaces a service provider record. `name` and `commissionRate` are required; blank optional strings become `null`. `serviceCategoryIds` replaces all categories of the provider, and omitting it keeps them.
+Changes a service provider. A field that is left out keeps its value, so two requests that change different fields both take effect. `phoneNumber` and `email` are cleared with `null` or a blank string. `serviceCategoryIds` replaces all categories of the provider.
 
 - Auth: bearer access token required
 - Path params:
@@ -1571,7 +1573,7 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
 ```
 
 - Common errors:
-  - `400` invalid or missing `name`, invalid optional fields, or invalid/missing `commissionRate`
+  - `400` invalid `name`, `phoneNumber`, `email`, or `commissionRate`. `name` and `commissionRate` can't be `null`.
   - `400` with `serviceCategoryIds must be an array.`, or with a message naming `serviceCategoryIds[0]`, for example, when that id is invalid
   - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -2200,10 +2202,12 @@ Replaces a payment's details. A new amount changes the matching total on its ser
 - `amount` may be left out, and then stays as it is.
 - `serviceId` must be the service that the payment already belongs to. The kind can't change either: `kind` and `requestId` are ignored.
 - The date, mode and proof of an `UNSORTED` payment can change, but not its amount.
+- `baseUpdatedAt` is optional. It is the payment's `updatedAt` when it was read. When the payment has changed since, nothing is saved. Every save changes `updatedAt`.
 - Request body:
 
 ```json
 {
+  "baseUpdatedAt": "2026-04-12T10:00:00.000Z",
   "mode": "CASH",
   "amount": "950.25",
   "date": "2026-04-15",
@@ -2213,13 +2217,14 @@ Replaces a payment's details. A new amount changes the matching total on its ser
 ```
 
 - Common errors:
-  - `400` invalid mode, amount, date, or payload shape
+  - `400` invalid mode, amount, date, `baseUpdatedAt`, or payload shape
   - `400` with `A payment can't move to another service.`
   - `400` with `The amount is too large.` when the amount or the new total would be over `99999999.99`
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` payment, service, or file not found, the file belongs to a service package or was removed, or the payment was removed
+  - `409` with the code `PAYMENT_CHANGED` and `Someone else has changed this payment. Check it and save again.`
   - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
   - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 
@@ -2279,6 +2284,14 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
 and `deduction` are accepted; omitted fields are left unchanged. `customerPaidAmount` and `commissionPaidAmount`
 can't be sent: the server changes them when a payment is saved or removed.
 
+`was` is optional. It has, for each amount that is being updated, the value that was loaded before, or `null` when it was
+empty. An empty amount and an amount of 0 aren't the same. When the stored amount is neither this value nor the new one,
+someone else has changed it since, and nothing is saved. So the same request can be sent again when its answer was lost.
+Leave out `was`, or an amount in it, when the loaded value isn't known: that amount is then replaced without a comparison.
+Payments never cause this refusal.
+
+When an amount changes, the event's `updatedAt` changes too.
+
 - Auth: bearer access token required
 - Path params:
   - `id: string`
@@ -2287,7 +2300,11 @@ can't be sent: the server changes them when a payment is saved or removed.
 ```json
 {
   "contractedAmount": "14000.00",
-  "grossCommission": "1000.50"
+  "grossCommission": "1000.50",
+  "was": {
+    "contractedAmount": "12000.00",
+    "grossCommission": null
+  }
 }
 ```
 
@@ -2315,10 +2332,12 @@ can't be sent: the server changes them when a payment is saved or removed.
   - `400` with `At least one of contractedAmount, grossCommission, or deduction must be provided.`
   - `400` invalid decimal strings or negative amounts
   - `400` with a message such as `contractedAmount must be at most 99999999.99.`
+  - `400` with `was can only have amounts that are also being updated.`
   - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service not found
+  - `409` with the code `SERVICE_CHANGED` and `Someone else has changed these amounts. Check them and save again.`
 
 ## Event Bookings
 
@@ -2535,6 +2554,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
       "number": 2,
       "dueDate": "2026-04-24",
       "ruleDate": "2026-04-23",
+      "ruleDays": 3,
       "isSuggested": false
     }
   }
@@ -2542,7 +2562,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
 ```
 
 - `mode` is `null` until one is chosen. `servicePackage` is `null` when none is chosen, and always in the mode `ALA_CARTE`.
-- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `ruleDate` is the day that this rule gives for the followup, also when that is in the past or another day was chosen. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
+- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `ruleDate` is the day that this rule gives for the followup, also when that is in the past or another day was chosen. `ruleDays` is how many days the rule counts to get there: `1` from the day the event was created, or `3` from the last followup that is done. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
 - Common errors:
   - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -2770,6 +2790,8 @@ Saves all changes of an event at once: either all of them or none. What is left 
 ### PATCH /event-bookings/{id}/status
 
 Changes only the event status. The event's other fields, linked providers, `Service` rows and payments stay as they are. The status rules are those of [PUT /event-bookings/{id}](#put-event-bookingsid).
+
+When no followup is open, an event whose status then has the type `PURSUIT` or `CONFIRMED` gets the followup that `GET /event-bookings/{id}` suggests. `PUT /event-bookings/{id}` creates none.
 
 - Auth: bearer access token required
 - Path params:
@@ -3056,7 +3078,7 @@ Creates a customer interaction, with at most one event booking. Omitted `eventBo
 
 ### PUT /customer-interactions/{id}
 
-Replaces a customer interaction. This route replaces the full `eventBookingIds` set instead of appending to it, and omitting `eventBookingIds` keeps the set. Whether the interaction is a missed call counts as this request leaves it. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
+Changes a customer interaction. A field that is left out keeps its value, so two requests that change different fields both take effect. This route replaces the full `eventBookingIds` set instead of appending to it. Whether the interaction is a missed call, or a walk-in, counts as this request leaves it. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
 
 - Auth: bearer access token required
 - Path params:

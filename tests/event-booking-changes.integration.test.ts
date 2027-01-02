@@ -475,6 +475,20 @@ describe("an event that was changed since it was loaded", () => {
       assert.deepEqual(await readAll(id), before);
     }
   });
+
+  it("counts an amount that was agreed with a vendor, so the page before it can't take the vendor off", async () => {
+    const token = await authenticateAs("MANAGER");
+    await createCatalogue();
+    const id = await createEvent("PURSUIT", { vendorIds: ["lamps"] });
+    const base = await loadedAt(id);
+    const serviceId = (await readAll(id)).event.services[0]!.id;
+    const amounts = { contractedAmount: "500000.00", grossCommission: "50000.00" };
+    assertAnswer(await send("patch", `/services/${serviceId}`, token, amounts), 200);
+    const before = await readAll(id);
+
+    assertAnswer(await patch(token, id, { serviceProviderIds: [] }, base), 409, eventChanged);
+    assert.deepEqual(await readAll(id), before);
+  });
 });
 
 describe("the booking start and end", () => {
@@ -604,6 +618,33 @@ describe("the next follow-up", () => {
 
     assertAnswer(await patch(token, lostId, { details: { eventStatusId: await createStatus("CLOSED_LOST") } }), 200);
     assert.deepEqual(await readFollowups(lostId), []);
+  });
+
+  it("is created when the status is changed alone to one that needs it, and isn't doubled", async () => {
+    const token = await authenticateAs("MANAGER");
+    const id = await createEvent("CLOSED_LOST");
+    await createFollowup(id, "2030-01-02", { number: 1, completedAt: new Date() });
+    const changeStatus = async (type: EventStatusType) =>
+      assertAnswer(
+        await send("patch", `/event-bookings/${id}/status`, token, { eventStatusId: await createStatus(type) }),
+        200,
+      );
+
+    await changeStatus("PURSUIT");
+    assert.deepEqual(await readFollowups(id), ["1 2030-01-02 done", "2 2030-01-05"]);
+
+    await bookable(id);
+    await changeStatus("CONFIRMED");
+    assert.deepEqual(await readFollowups(id), ["1 2030-01-02 done", "2 2030-01-05"]);
+  });
+
+  it("is left to the app that changes the status with PUT", async () => {
+    const token = await authenticateAs("MANAGER");
+    const id = await createEvent("CLOSED_LOST");
+    await createFollowup(id, "2030-01-02", { number: 1, completedAt: new Date() });
+
+    assertAnswer(await put(token, id, { eventStatusId: await createStatus("PURSUIT") }), 200);
+    assert.deepEqual(await readFollowups(id), ["1 2030-01-02 done"]);
   });
 
   it("gets the date that was chosen, stored or not, and counts from the done ones", async () => {

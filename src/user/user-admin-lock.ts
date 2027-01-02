@@ -1,15 +1,13 @@
+import { isAllowed } from "../access/permissions.js";
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
+import { lockFor } from "../lib/advisory-locks.js";
 import { prisma } from "../lib/prisma.js";
-
-// Any fixed number works, as long as nothing else in this database locks the same one.
-const userAdministrationLockKey = 1_920_001;
+import { toRoles, userRolesSelect } from "./user-roles.js";
 
 // Makes changes to users and roles run one at a time. The lock is released when the transaction ends.
-export const lockUserAdministration = async (transactionClient: Prisma.TransactionClient): Promise<void> => {
-  // $queryRaw can't read this function's void result.
-  await transactionClient.$executeRaw`SELECT pg_advisory_xact_lock(${userAdministrationLockKey}::bigint)`;
-};
+export const lockUserAdministration = (transactionClient: Prisma.TransactionClient): Promise<void> =>
+  lockFor(transactionClient, "userAdministration");
 
 export const withUserAdminLock = async <T>(
   actorUserId: string,
@@ -18,12 +16,10 @@ export const withUserAdminLock = async <T>(
   return prisma.$transaction(async (transactionClient) => {
     await lockUserAdministration(transactionClient);
 
-    // Read after taking the lock, because the role may have been removed while waiting for it.
-    const adminRole = await transactionClient.userRole.findUnique({
-      where: { userId_role: { userId: actorUserId, role: "ADMIN" } },
-    });
+    // Read after taking the lock, because a role may have been removed while waiting for it.
+    const actor = await transactionClient.user.findUnique({ where: { id: actorUserId }, select: userRolesSelect });
 
-    if (adminRole === null) {
+    if (actor === null || !isAllowed(toRoles(actor), "users.manage")) {
       throw new HttpError(403, "You are not authorized to perform this action.");
     }
 

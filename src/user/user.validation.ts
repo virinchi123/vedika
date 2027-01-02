@@ -6,7 +6,7 @@ import {
 import { HttpError } from "../auth/http-error.js";
 import { StaffRole } from "../generated/prisma/enums.js";
 import { assertNoControlCharacters, ensureObject, ensureRequiredString, parseId } from "../lib/crud-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { createdAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import type { CreateUserInput, ListUsersInput, UserRoleFilter } from "./user.service.js";
 
 const maxNameLength = 120;
@@ -34,7 +34,7 @@ const parseOptionalChoice = <T extends string>(
 
 export const parseListUsersInput = (value: unknown): ListUsersInput => {
   const query = ensureObject(value, "query");
-  const pageParams = parseCursorPageParams(value, { parseCursor: parseCreatedAtCursor });
+  const pageParams = parseCursorPageParams(value, { parseCursor: createdAtPaging.parseCursor });
   const search = parseOptionalString(query.search, { fieldName: "search" });
   const role = parseOptionalChoice(
     query.role,

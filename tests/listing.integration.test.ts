@@ -54,6 +54,23 @@ describe("list cursors", () => {
       }
     });
   }
+
+  for (const [path, dateField] of lists.filter(([path]) => path !== "/calendar-events")) {
+    it(`need an id for ${path}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const error = dateField === "createdAt" ? "cursor.id is required." : "cursor must be a valid cursor.";
+
+      for (const id of [undefined, " "]) {
+        const response = await api
+          .get(path)
+          .query({ cursor: Buffer.from(JSON.stringify({ [dateField]: validDate, id })).toString("base64url") })
+          .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(response.status, 400);
+        assert.deepEqual(response.body, { error });
+      }
+    });
+  }
 });
 
 // The app reads these from the first item to the last.

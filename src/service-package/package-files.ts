@@ -70,15 +70,15 @@ export const parseNewPackageFile = (value: unknown, itemName: string): NewPackag
 };
 
 // Call this only while the package is locked. The same changes can be saved again: a file that is already removed or
-// attached is skipped.
+// attached is skipped. Gives the paths of the files that it removed: delete them only once the transaction has ended.
 export const savePackageFiles = async (
   transactionClient: Prisma.TransactionClient,
   servicePackageId: string,
   { addFiles, removeFileIds }: PackageFileChanges,
-): Promise<void> => {
+): Promise<string[]> => {
   const removed = await transactionClient.file.findMany({
     where: { id: { in: removeFileIds } },
-    select: { servicePackageId: true },
+    select: { servicePackageId: true, gcsPath: true },
   });
 
   if (removed.some((file) => file.servicePackageId !== servicePackageId)) {
@@ -108,4 +108,6 @@ export const savePackageFiles = async (
       createdAt: new Date(firstTime + index),
     })),
   });
+
+  return removed.map(({ gcsPath }) => gcsPath);
 };

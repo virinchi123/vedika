@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
-import { buildCreatedAtDescCursorOrderBy, getFirstTime } from "../lib/listing.js";
+import { createdAtPaging, getFirstTime } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { lockUserAdministration } from "../user/user-admin-lock.js";
@@ -126,7 +126,7 @@ const saveCategories = async (
   }
 
   const newest = await transactionClient.serviceCategory.findMany({
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: createdAtPaging.orderBy,
     take: 1,
     select: { createdAt: true },
   });
@@ -218,7 +218,7 @@ export const saveServiceCategoryChanges = async (
       await saveLinks(transactionClient, changes, currentById, addedCategories);
 
       return transactionClient.serviceCategory.findMany({
-        orderBy: buildCreatedAtDescCursorOrderBy(),
+        orderBy: createdAtPaging.orderBy,
         select: serviceCategorySelect,
       });
     });

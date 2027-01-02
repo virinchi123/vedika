@@ -173,7 +173,7 @@ describe("service provider routes", () => {
     assert.equal(response.body.error, "Invalid or missing access token.");
   });
 
-  it("updates a service provider with a full replacement payload", async () => {
+  it("updates a service provider with a request that has every field", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingServiceProvider = await prisma.serviceProvider.create({
       data: {
@@ -256,27 +256,6 @@ describe("service provider routes", () => {
 
     assert.equal(response.status, 409);
     assert.equal(response.body.error, "A service provider with that email already exists.");
-  });
-
-  it("requires name on full replacement updates", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const existingServiceProvider = await prisma.serviceProvider.create({
-      data: {
-        name: "Acme Services",
-        commissionRate: 10,
-      },
-    });
-
-    const response = await api
-      .put(`/service-providers/${existingServiceProvider.id}`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send({
-        email: "new@example.com",
-        commissionRate: 20,
-      });
-
-    assert.equal(response.status, 400);
-    assert.equal(response.body.error, "name must be a string.");
   });
 
   it("refuses control characters in the text of a provider, except tabs and line breaks", async () => {
@@ -412,26 +391,6 @@ describe("service provider routes", () => {
     assert.equal(response.body.error, "commissionRate must be a number.");
   });
 
-  it("rejects missing commissionRate on update", async () => {
-    const accessToken = await registerAndAuthenticate();
-    const existingServiceProvider = await prisma.serviceProvider.create({
-      data: {
-        name: "Acme Services",
-        commissionRate: 10,
-      },
-    });
-
-    const response = await api
-      .put(`/service-providers/${existingServiceProvider.id}`)
-      .set("Authorization", `Bearer ${accessToken}`)
-      .send({
-        name: "Updated Services",
-      });
-
-    assert.equal(response.status, 400);
-    assert.equal(response.body.error, "commissionRate must be a number.");
-  });
-
   it("rejects non-numeric commissionRate values", async () => {
     const accessToken = await registerAndAuthenticate();
 
@@ -475,6 +434,115 @@ describe("service provider routes", () => {
 
     assert.equal(response.status, 400);
     assert.equal(response.body.error, "commissionRate must be between 0 and 100.");
+  });
+});
+
+describe("PUT /service-providers/:id", () => {
+  const stored = { name: "Acme Services", phoneNumber: "1111111111", email: "acme@example.com", commissionRate: 10 };
+
+  const setUp = async () => {
+    await prisma.serviceCategory.createMany({
+      data: ["lighting", "sound", "tent"].map((id) => ({ id, name: id })),
+    });
+    const { id } = await prisma.serviceProvider.create({
+      data: { ...stored, serviceCategories: { create: [{ serviceCategoryId: "lighting" }] } },
+    });
+    const authorization = `Bearer ${await registerAndAuthenticate()}`;
+
+    return {
+      update: async (body: object) => api.put(`/service-providers/${id}`).set("Authorization", authorization).send(body),
+      read: async () => {
+        const { name, phoneNumber, email, commissionRate, serviceCategories } =
+          await prisma.serviceProvider.findUniqueOrThrow({ where: { id }, include: { serviceCategories: true } });
+
+        return {
+          name,
+          phoneNumber,
+          email,
+          commissionRate,
+          serviceCategoryIds: serviceCategories.map(({ serviceCategoryId }) => serviceCategoryId).sort(),
+        };
+      },
+      // Holds the provider until both requests are waiting, the first one in front.
+      updateTogether: async (first: object, second: object) => {
+        const send = (body: object) =>
+          api.put(`/service-providers/${id}`).set("Authorization", authorization).send(body).then((response) => response);
+        const responses: Array<ReturnType<typeof send>> = [];
+
+        await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT 1 FROM "ServiceProvider" WHERE "id" = ${id} FOR UPDATE`;
+
+          for (const body of [first, second]) {
+            responses.push(send(body));
+            await waitForBlockedStatement('UPDATE "public"."ServiceProvider"', responses.length);
+          }
+        });
+
+        return Promise.all(responses);
+      },
+    };
+  };
+
+  it("changes the fields that are sent, and keeps those that are left out", async () => {
+    const { update, read } = await setUp();
+    let expected: object = { ...stored, serviceCategoryIds: ["lighting"] };
+
+    for (const changes of [
+      {},
+      { name: "Acme Decorators" },
+      { phoneNumber: "2222222222" },
+      { email: "new@example.com" },
+      { commissionRate: 0 },
+      { serviceCategoryIds: ["sound"] },
+      { phoneNumber: null },
+      { email: null },
+    ]) {
+      const response = await update(changes);
+      expected = { ...expected, ...changes };
+
+      assert.equal(response.status, 200, response.text);
+      assert.deepEqual(await read(), expected);
+    }
+  });
+
+  it("refuses null for a required field", async () => {
+    const { update, read } = await setUp();
+    const before = await read();
+
+    for (const [field, error] of [
+      ["name", "name must be a string."],
+      ["commissionRate", "commissionRate must be a number."],
+    ] as const) {
+      const response = await update({ phoneNumber: "3333333333", [field]: null });
+
+      assert.deepEqual([response.status, response.body], [400, { error }]);
+      assert.deepEqual(await read(), before);
+    }
+  });
+
+  it("keeps both changes when two people change different fields at the same time", async () => {
+    const { updateTogether, read } = await setUp();
+
+    const responses = await updateTogether({ name: "Acme Decorators" }, { serviceCategoryIds: ["lighting", "sound"] });
+
+    assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
+    assert.deepEqual(await read(), {
+      ...stored,
+      name: "Acme Decorators",
+      serviceCategoryIds: ["lighting", "sound"],
+    });
+  });
+
+  it("leaves the categories of the later request when two people replace them at the same time", async () => {
+    const { updateTogether, read } = await setUp();
+
+    const responses = await updateTogether(
+      { serviceCategoryIds: ["lighting", "sound"] },
+      { serviceCategoryIds: ["lighting", "tent"] },
+    );
+
+    assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
+    assert.deepEqual((await read()).serviceCategoryIds, ["lighting", "tent"]);
   });
 });
 

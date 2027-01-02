@@ -1,9 +1,7 @@
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -15,8 +13,8 @@ type UniqueConstraintMessages = Readonly<Record<string, string>>;
 type CrudModelDelegate<TPayload, TSelect, TResponse, TUpdatePayload> = {
   create(args: { data: TPayload; select: TSelect }): Promise<TResponse>;
   findMany(args: {
-    where: ReturnType<typeof buildCreatedAtDescCursorWhere>;
-    orderBy: ReturnType<typeof buildCreatedAtDescCursorOrderBy>;
+    where: ReturnType<typeof createdAtPaging.buildCursorWhere>;
+    orderBy: typeof createdAtPaging.orderBy;
     take: number;
     select: TSelect;
   }): Promise<TResponse[]>;
@@ -64,8 +62,8 @@ export const createCreatedAtCrudService = <
       cursor,
     }: CursorPageParams<CreatedAtCursor>): Promise<CursorListResult<TResponse>> => {
       const items = await delegate.findMany({
-        where: buildCreatedAtDescCursorWhere(cursor),
-        orderBy: buildCreatedAtDescCursorOrderBy(),
+        where: createdAtPaging.buildCursorWhere(cursor),
+        orderBy: createdAtPaging.orderBy,
         take: limit + 1,
         select,
       });
@@ -73,7 +71,7 @@ export const createCreatedAtCrudService = <
       return buildCursorPage({
         items,
         limit,
-        getCursor: getCreatedAtCursor,
+        getCursor: createdAtPaging.getCursor,
       });
     },
 

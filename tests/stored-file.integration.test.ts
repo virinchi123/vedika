@@ -930,8 +930,8 @@ describe("POST /stored-files/deletions", () => {
     const packagePath = "documents/service-packages/menu.pdf";
 
     for (const path of [gcsPath, voiceNotePath, packagePath]) {
-      it(`deletes ${path} when nothing has it, also when it is already gone`, async () => {
-        storage.add(path);
+      it(`deletes ${path} right after its upload when nothing has it, also when it is already gone`, async () => {
+        storage.add(path, { createdAt: new Date().toISOString() });
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const response = await remove({ gcsPath: path, onlyIfUnsaved: true });

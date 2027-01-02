@@ -244,6 +244,26 @@ describe("PUT /event-types/:id", () => {
     assertList(listed, ["1 A, Marriage", "2 First birthday, Birthday (disabled)", "3 C, Marriage"]);
   });
 
+  it("changes the fields that are sent, and keeps those that are left out", async () => {
+    const accessToken = await authenticateAs("ADMIN");
+    await createABC();
+    await storeColor("b", "VIOLET");
+    await disableBaseType("Reception");
+
+    for (const [changes, line, color] of [
+      [{}, "2 B, Reception", "VIOLET"],
+      [{ name: "Renamed" }, "2 Renamed, Reception", "VIOLET"],
+      [{ color: "ORANGE" }, "2 Renamed, Reception", "ORANGE"],
+      [{ eventBaseTypeId: await findBaseTypeId("Birthday") }, "2 Renamed, Birthday", "ORANGE"],
+    ] as const) {
+      const response = await edit(accessToken, "b", changes);
+
+      assert.equal(response.status, 200, response.text);
+      assert.deepEqual([toLine(response.body.eventType), response.body.eventType.color], [line, color]);
+      assertList(await list(accessToken), ["1 A, Marriage", line, "3 C, Birthday"]);
+    }
+  });
+
   it("numbers the types that have no position", async () => {
     const accessToken = await authenticateAs("ADMIN");
     await createEventTypes(["A", "Marriage", null], ["B", "Marriage", 1]);
@@ -274,11 +294,10 @@ describe("the name, base type and colour of an event type", () => {
     for (const [body, status, error] of [
       [undefined, 400, "body must be an object."],
       [[valid], 400, "body must be an object."],
-      [{ eventBaseTypeId }, 400, "Event type name must be a string."],
+      [{ ...valid, name: null }, 400, "Event type name must be a string."],
       [{ ...valid, name: " \u200b " }, 400, "Event type name is required."],
       [{ ...valid, name: "x".repeat(81) }, 400, "Event type name must be 80 characters or fewer."],
       [{ ...valid, name: "Hindu\0Marriage" }, 400, "Event type name must not contain control characters."],
-      [{ name: valid.name }, 400, "eventBaseTypeId is required."],
       [{ ...valid, eventBaseTypeId: null }, 400, "eventBaseTypeId is required."],
       [{ ...valid, eventBaseTypeId: " " }, 400, "eventBaseTypeId is required."],
       [{ ...valid, eventBaseTypeId: 7 }, 400, "eventBaseTypeId must be a string."],
@@ -292,6 +311,8 @@ describe("the name, base type and colour of an event type", () => {
       assertRefused(await edit(accessToken, "a", body), status, error);
     }
 
+    assertRefused(await add(accessToken, { eventBaseTypeId }), 400, "Event type name must be a string.");
+    assertRefused(await add(accessToken, { name: valid.name }), 400, "eventBaseTypeId is required.");
     assert.deepEqual(await readEventTypes(), before);
   });
 
@@ -661,6 +682,25 @@ describe("event type changes at the same time", () => {
       [
         [200, "A", "VIOLET"],
         [200, "Renamed", "VIOLET"],
+      ],
+    );
+  });
+
+  it("keep both the name and the base type when two people change one each", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventBaseTypeId = await findBaseTypeId("Birthday");
+    await createABC();
+
+    const responses = await sendTogether(
+      () => edit(accessToken, "a", { eventBaseTypeId }),
+      () => edit(accessToken, "a", { name: "Renamed" }),
+    );
+
+    assert.deepEqual(
+      responses.map(({ status, body }) => [status, toLine(body.eventType)]),
+      [
+        [200, "1 A, Birthday"],
+        [200, "1 Renamed, Birthday"],
       ],
     );
   });

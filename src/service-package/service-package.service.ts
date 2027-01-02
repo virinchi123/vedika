@@ -1,9 +1,11 @@
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import type { ServicePackageGetPayload, ServicePackageSelect } from "../generated/prisma/models/ServicePackage.js";
-import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
+import { lockFor } from "../lib/advisory-locks.js";
+import { createdAtPaging } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
+import { deleteStoredFile } from "../stored-file/stored-file.service.js";
 import { packageFileConflictMessages, savePackageFiles, type PackageFileChanges } from "./package-files.js";
 import {
   assertCanMove,
@@ -67,6 +69,9 @@ export type ServicePackagePayload = PackageCombination & {
   comments: string | null;
 };
 
+// A field that is left out keeps its value.
+export type ServicePackageUpdate = Partial<ServicePackagePayload>;
+
 const servicePackageNotFound = (): HttpError => new HttpError(404, "Service package not found.");
 
 const serializeServicePackage = ({
@@ -93,9 +98,6 @@ const readServicePackage = async (
     await transactionClient.servicePackage.findUniqueOrThrow({ where: { id }, select: servicePackageSelect }),
   );
 
-// Any fixed number works, as long as nothing else in this database locks the same one.
-const servicePackageChangesLockKey = 1_920_004;
-
 // Makes saves run one at a time. Two that swap names or grades could otherwise end in a deadlock on the unique indexes.
 // The work returns the id of the saved package.
 const savePackage = async (
@@ -103,8 +105,7 @@ const savePackage = async (
 ): Promise<ServicePackageResponse> => {
   try {
     return await prisma.$transaction(async (transactionClient) => {
-      // $queryRaw can't read this function's void result.
-      await transactionClient.$executeRaw`SELECT pg_advisory_xact_lock(${servicePackageChangesLockKey}::bigint)`;
+      await lockFor(transactionClient, "servicePackageChanges");
 
       return readServicePackage(transactionClient, await work(transactionClient));
     });
@@ -124,7 +125,7 @@ export const listServicePackages = async (): Promise<ServicePackageResponse[]> =
   const servicePackages = await prisma.$transaction(
     (transactionClient) =>
       transactionClient.servicePackage.findMany({
-        orderBy: buildCreatedAtDescCursorOrderBy(),
+        orderBy: createdAtPaging.orderBy,
         select: servicePackageSelect,
       }),
     { isolationLevel: "RepeatableRead" },
@@ -147,27 +148,41 @@ export const createServicePackage = ({
     return id;
   });
 
-export const updateServicePackage = (
+export const updateServicePackage = async (
   id: string,
-  { addFiles, removeFileIds, ...data }: ServicePackagePayload & PackageFileChanges,
-): Promise<ServicePackageResponse> =>
-  savePackage(async (transactionClient) => {
-    const [current] = await transactionClient.$queryRaw<PackageCombination[]>`
-      SELECT "serviceCategoryId", "serviceGradeId" FROM "ServicePackage" WHERE "id" = ${id} FOR NO KEY UPDATE
+  { addFiles, removeFileIds, ...data }: ServicePackageUpdate & PackageFileChanges,
+): Promise<ServicePackageResponse> => {
+  let removedPaths: string[] = [];
+  const servicePackage = await savePackage(async (transactionClient) => {
+    const [current] = await transactionClient.$queryRaw<Array<PackageCombination & { name: string }>>`
+      SELECT "serviceCategoryId", "serviceGradeId", "name" FROM "ServicePackage" WHERE "id" = ${id} FOR NO KEY UPDATE
     `;
 
     if (current === undefined) {
       throw servicePackageNotFound();
     }
 
-    await assertCanMove(transactionClient, id, data, current);
-    await assertCombinationAllowed(transactionClient, data, current);
-    await assertNotTaken(transactionClient, data, id);
-    await transactionClient.servicePackage.update({ where: { id }, data, select: { id: true } });
-    await savePackageFiles(transactionClient, id, { addFiles, removeFileIds });
+    // The rules compare these three with other packages, so they need the ones that stay too.
+    const next = {
+      name: data.name ?? current.name,
+      serviceCategoryId: data.serviceCategoryId ?? current.serviceCategoryId,
+      serviceGradeId: data.serviceGradeId ?? current.serviceGradeId,
+    };
+
+    await assertCanMove(transactionClient, id, next, current);
+    await assertCombinationAllowed(transactionClient, next, current);
+    await assertNotTaken(transactionClient, next, id);
+    await transactionClient.servicePackage.update({ where: { id }, data: { ...data, ...next }, select: { id: true } });
+    removedPaths = await savePackageFiles(transactionClient, id, { addFiles, removeFileIds });
 
     return id;
   });
+
+  // The package is saved, so a failure, which is logged there, doesn't matter to it.
+  await Promise.allSettled(removedPaths.map((gcsPath) => deleteStoredFile({ gcsPath, onlyIfUnsaved: false })));
+
+  return servicePackage;
+};
 
 export const setServicePackageEnabled = (id: string, enabled: boolean): Promise<ServicePackageResponse> =>
   prisma.$transaction(async (transactionClient) => {

@@ -6,10 +6,8 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { PaymentMode } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -51,6 +49,8 @@ export type PaymentCreatePayload = PaymentDetails & {
 // Without an amount, the stored one stays.
 export type PaymentUpdatePayload = PaymentDetails & {
   amount?: Prisma.Decimal;
+  // The payment's updatedAt when it was read, for a change that is only saved while it is still the same.
+  baseUpdatedAt?: Date;
 };
 
 export type PaymentResponse = Omit<PaymentRecord, "amount" | "date"> & {
@@ -164,14 +164,14 @@ export const getPaymentById = async (id: string): Promise<PaymentResponse> => {
 
 export const updatePayment = (
   id: string,
-  { serviceId, ...data }: PaymentUpdatePayload,
+  { serviceId, baseUpdatedAt, ...data }: PaymentUpdatePayload,
 ): Promise<PaymentResponse> =>
   writePayment(async (tx) => {
     // Before the payment is read, so that its amount can't change in between.
     const totals = await lockServicePaidTotals(tx, serviceId);
     const storedPayment = await tx.payment.findUnique({
       where: { id, removedAt: null },
-      select: { serviceId: true, amount: true, kind: true },
+      select: { serviceId: true, amount: true, kind: true, updatedAt: true },
     });
 
     if (storedPayment === null) {
@@ -180,6 +180,10 @@ export const updatePayment = (
 
     if (storedPayment.serviceId !== serviceId) {
       throw new HttpError(400, "A payment can't move to another service.");
+    }
+
+    if (baseUpdatedAt !== undefined && storedPayment.updatedAt.getTime() !== baseUpdatedAt.getTime()) {
+      throw new HttpError(409, "Someone else has changed this payment. Check it and save again.", "PAYMENT_CHANGED");
     }
 
     const change = (data.amount ?? storedPayment.amount).minus(storedPayment.amount);
@@ -237,7 +241,7 @@ export const listPayments = async ({
   serviceId,
 }: ListPaymentsInput): Promise<ListPaymentsResponse> => {
   const whereConditions: Prisma.PaymentWhereInput[] = [{ removedAt: null }];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = createdAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -253,7 +257,7 @@ export const listPayments = async ({
     where: {
       AND: whereConditions,
     },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: createdAtPaging.orderBy,
     take: limit + 1,
     select: paymentSelect,
   });
@@ -261,6 +265,6 @@ export const listPayments = async ({
   return buildCursorPage({
     items: payments.map(serializePayment),
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: createdAtPaging.getCursor,
   });
 };

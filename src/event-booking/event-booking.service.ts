@@ -6,15 +6,14 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { EventBookingMode } from "../generated/prisma/enums.js";
 import {
   createSuggestedFollowup,
+  ensureNextFollowup,
   getNextFollowup,
   nextFollowupSelect,
   type NextFollowup,
 } from "../followup/next-followup.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -132,7 +131,7 @@ export const listEventBookings = async ({
   phoneNumber,
 }: ListEventBookingsInput): Promise<ListEventBookingsResponse> => {
   const whereConditions: Prisma.EventBookingWhereInput[] = [isBetween({ from, before })];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = createdAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -165,7 +164,7 @@ export const listEventBookings = async ({
 
   const eventBookings = await prisma.eventBooking.findMany({
     where: { AND: whereConditions },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: createdAtPaging.orderBy,
     take: limit + 1,
     select: eventBookingSelect,
   });
@@ -173,7 +172,7 @@ export const listEventBookings = async ({
   return buildCursorPage({
     items: eventBookings,
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: createdAtPaging.getCursor,
   });
 };
 
@@ -225,6 +224,7 @@ export const changeEventBookingStatus = (id: string, eventStatusId: string): Pro
   prisma.$transaction(async (tx) => {
     const current = await lockEventBooking(tx, id);
     await updateLockedEventBooking(tx, id, current, { details: { eventStatusId } });
+    await ensureNextFollowup(tx, id);
 
     return readEventBooking(tx, id);
   });
@@ -237,6 +237,7 @@ export const updateEventBooking = (
   saveWithServiceProviders(serviceProviderIds, async (tx) => {
     const current = await lockEventBookingForSave(tx, id);
     assertTimesAllowed(current, details, mayChangeTimes);
+    // Without ensureNextFollowup: only an older app uses this, and it then creates the next follow-up itself.
     await updateLockedEventBooking(tx, id, current, { details, serviceProviderIds });
 
     return readEventBooking(tx, id);

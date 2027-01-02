@@ -2,6 +2,7 @@ import { HttpError } from "../auth/http-error.js";
 import { CustomerInteractionType } from "../generated/prisma/enums.js";
 import {
   ensureObject,
+  parseChoice,
   parseId,
   parseIds,
   parseIfSent,
@@ -9,6 +10,7 @@ import {
   parseOptionalId,
   parseOptionalText,
   parseRequiredText,
+  parseTrimmedChoice,
 } from "../lib/crud-validation.js";
 import { parseDayRange, parseOptionalDayRange, parseRequiredDateTime } from "../lib/date-validation.js";
 import { occurredAtPaging, parseCursorPageParams } from "../lib/listing.js";
@@ -23,29 +25,8 @@ import type {
   VoiceNoteInput,
 } from "./customer-interaction.service.js";
 
-const parseInteractionType = (value: unknown): CustomerInteractionType => {
-  if (typeof value !== "string") {
-    throw new HttpError(
-      400,
-      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
-    );
-  }
-
-  const normalizedValue = value.trim();
-
-  if (
-    !Object.values(CustomerInteractionType).includes(
-      normalizedValue as CustomerInteractionType,
-    )
-  ) {
-    throw new HttpError(
-      400,
-      "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
-    );
-  }
-
-  return normalizedValue as CustomerInteractionType;
-};
+const parseInteractionType = (value: unknown): CustomerInteractionType =>
+  parseTrimmedChoice(value, "interactionType", Object.values(CustomerInteractionType));
 
 const parseRequiredEventBookingIds = (value: unknown): string[] => {
   if (value === undefined) {
@@ -123,7 +104,7 @@ const parseCreateCustomerInteractionPayload = (
 const parseUpdateCustomerInteractionPayload = (
   payload: Record<string, unknown>,
 ): UpdateCustomerInteractionInput => {
-  const interactionType = parseInteractionType(payload.interactionType);
+  const interactionType = parseIfSent(payload, "interactionType", parseInteractionType);
   const voiceNote = parseUpdateVoiceNoteInput(payload.voiceNote);
   const clearVoiceNote = parseOptionalBoolean(
     payload.clearVoiceNote,
@@ -139,7 +120,7 @@ const parseUpdateCustomerInteractionPayload = (
 
   return {
     interactionType,
-    occurredAt: parseRequiredDateTime(payload.occurredAt, "occurredAt"),
+    occurredAt: parseIfSent(payload, "occurredAt", parseRequiredDateTime),
     eventBookingIds: parseIfSent(payload, "eventBookingIds", parseIds),
     voiceNote,
     clearVoiceNote,
@@ -159,11 +140,7 @@ const parseCallState = (query: Record<string, unknown>): CallState | null => {
     return null;
   }
 
-  const state = callStates.find((each) => each === query.state);
-
-  if (state === undefined) {
-    throw new HttpError(400, `state must be one of ${callStates.join(", ")}.`);
-  }
+  const state = parseChoice(query.state, "state", callStates);
 
   if (filtersReplacedByState.some((name) => query[name] !== undefined)) {
     throw new HttpError(400, "state cannot be used together with ignored, unlinkedOnly or eventBookingId.");

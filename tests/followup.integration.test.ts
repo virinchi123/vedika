@@ -321,6 +321,25 @@ describe("followup routes", { skip: !followupTableExists }, () => {
     );
   });
 
+  it("needs a type that is known, and ignores spaces around it", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { eventBooking } = await createReferences();
+    const create = (type: unknown) =>
+      api
+        .post("/followups")
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ dueDate: "2026-04-12T10:00:00.000Z", type, eventBookingId: eventBooking.id });
+
+    for (const type of ["OTHER", "", 1, null, undefined]) {
+      const response = await create(type);
+
+      assert.equal(response.status, 400);
+      assert.equal(response.body.error, "type must be one of BOOKING, SERVICE.");
+    }
+
+    assert.equal((await create(" BOOKING ")).status, 201);
+  });
+
   it("rejects a booking followup without an event booking id", async () => {
     const accessToken = await registerAndAuthenticate();
 

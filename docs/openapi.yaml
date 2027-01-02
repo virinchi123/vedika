@@ -4491,7 +4491,7 @@ components:
 
     EventStatus:
       type: object
-      required: [id, name, type, enabled, createdAt, updatedAt, nextTypes]
+      required: [id, name, type, enabled, createdAt, updatedAt, nextTypes, needsNextFollowup]
       properties:
         id:
           type: string
@@ -4513,6 +4513,10 @@ components:
           description: The types to which an event with this status may move. Empty for a CLOSED status.
           items:
             $ref: '#/components/schemas/EventStatusType'
+        needsNextFollowup:
+          type: boolean
+          description: |
+            Whether an event with this status needs a next followup. Is `true` for the types PURSUIT and CONFIRMED.
 
     EventStatusChangesRequest:
       type: object
@@ -5820,7 +5824,7 @@ components:
         The earliest open followup of the event. Without one it is a suggestion that isn't stored: the day after the
         event was created, or two clear days after the last followup that is done, but never a day in the past. Days
         are counted in Asia/Kolkata.
-      required: [id, number, dueDate, ruleDate, isSuggested]
+      required: [id, number, dueDate, ruleDate, ruleDays, isSuggested]
       properties:
         id:
           type: string
@@ -5837,6 +5841,12 @@ components:
           format: date
           description: |
             The day that this rule gives for the followup, also when that is in the past or another day was chosen.
+        ruleDays:
+          type: integer
+          minimum: 1
+          description: |
+            How many days the rule counts to get there: 1 from the day the event was created, or 3 from the last
+            followup that is done.
         isSuggested:
           type: boolean
 

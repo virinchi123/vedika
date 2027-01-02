@@ -1,7 +1,8 @@
 import { HttpError } from "../auth/http-error.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import type { ServicePackageGetPayload, ServicePackageSelect } from "../generated/prisma/models/ServicePackage.js";
-import { buildCreatedAtDescCursorOrderBy } from "../lib/listing.js";
+import { lockFor } from "../lib/advisory-locks.js";
+import { createdAtPaging } from "../lib/listing.js";
 import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { deleteStoredFile } from "../stored-file/stored-file.service.js";
@@ -97,9 +98,6 @@ const readServicePackage = async (
     await transactionClient.servicePackage.findUniqueOrThrow({ where: { id }, select: servicePackageSelect }),
   );
 
-// Any fixed number works, as long as nothing else in this database locks the same one.
-const servicePackageChangesLockKey = 1_920_004;
-
 // Makes saves run one at a time. Two that swap names or grades could otherwise end in a deadlock on the unique indexes.
 // The work returns the id of the saved package.
 const savePackage = async (
@@ -107,8 +105,7 @@ const savePackage = async (
 ): Promise<ServicePackageResponse> => {
   try {
     return await prisma.$transaction(async (transactionClient) => {
-      // $queryRaw can't read this function's void result.
-      await transactionClient.$executeRaw`SELECT pg_advisory_xact_lock(${servicePackageChangesLockKey}::bigint)`;
+      await lockFor(transactionClient, "servicePackageChanges");
 
       return readServicePackage(transactionClient, await work(transactionClient));
     });
@@ -128,7 +125,7 @@ export const listServicePackages = async (): Promise<ServicePackageResponse[]> =
   const servicePackages = await prisma.$transaction(
     (transactionClient) =>
       transactionClient.servicePackage.findMany({
-        orderBy: buildCreatedAtDescCursorOrderBy(),
+        orderBy: createdAtPaging.orderBy,
         select: servicePackageSelect,
       }),
     { isolationLevel: "RepeatableRead" },

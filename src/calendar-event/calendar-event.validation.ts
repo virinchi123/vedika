@@ -1,33 +1,16 @@
-import { HttpError } from "../auth/http-error.js";
 import {
   ensureObject,
   ensureRequiredString,
   parseOptionalBooleanQueryParam,
+  parseTrimmedChoice,
 } from "../lib/crud-validation.js";
 import { parseDayRange } from "../lib/date-validation.js";
 import { decodeCursor, parseCursorDate, parseCursorPageParams } from "../lib/listing.js";
-import type {
-  CalendarEventCursor,
-  CalendarEventType,
-  ListCalendarEventsInput,
+import {
+  calendarEventTypes,
+  type CalendarEventCursor,
+  type ListCalendarEventsInput,
 } from "./calendar-event.service.js";
-
-const parseCalendarEventType = (
-  value: unknown,
-  fieldName: string,
-): CalendarEventType => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be one of event_booking, followup.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (normalizedValue !== "event_booking" && normalizedValue !== "followup") {
-    throw new HttpError(400, `${fieldName} must be one of event_booking, followup.`);
-  }
-
-  return normalizedValue;
-};
 
 const parseCalendarEventCursor = (value: string): CalendarEventCursor => {
   const decodedCursor = decodeCursor<Record<string, unknown>>(value, "cursor");
@@ -35,7 +18,7 @@ const parseCalendarEventCursor = (value: string): CalendarEventCursor => {
 
   return {
     date: parseCursorDate(decodedCursor.date, "cursor"),
-    type: parseCalendarEventType(decodedCursor.type, "cursor.type"),
+    type: parseTrimmedChoice(decodedCursor.type, "cursor.type", calendarEventTypes),
     objectId,
   };
 };

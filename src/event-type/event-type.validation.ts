@@ -4,6 +4,7 @@ import {
   assertNoRepeats,
   ensureBoolean,
   ensureObject,
+  parseChoice,
   parseId,
   parseIfSent,
   parseList,
@@ -27,15 +28,7 @@ const parseBaseTypeId = (value: unknown): string => {
   return eventBaseTypeId;
 };
 
-const parseColor = (value: unknown): EventTypeColor => {
-  const color = eventTypeColors.find((option) => option === value);
-
-  if (color === undefined) {
-    throw new HttpError(400, `color must be one of ${eventTypeColors.join(", ")}.`);
-  }
-
-  return color;
-};
+const parseColor = (value: unknown): EventTypeColor => parseChoice(value, "color", eventTypeColors);
 
 export const parseCreateEventTypeInput = (value: unknown): EventTypePayload => {
   const body = ensureObject(value, "body");

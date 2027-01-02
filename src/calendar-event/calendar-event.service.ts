@@ -14,7 +14,9 @@ import {
 } from "../lib/listing.js";
 import { prisma } from "../lib/prisma.js";
 
-export type CalendarEventType = "event_booking" | "followup";
+export const calendarEventTypes = ["event_booking", "followup"] as const;
+
+type CalendarEventType = (typeof calendarEventTypes)[number];
 
 type CalendarEventRecord = {
   date: Date;

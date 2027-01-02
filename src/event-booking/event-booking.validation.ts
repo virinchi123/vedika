@@ -3,6 +3,7 @@ import { EventBookingMode } from "../generated/prisma/enums.js";
 import {
   ensureObject,
   ensureRequiredString,
+  parseChoice,
   parseId,
   parseIds,
   parseIfSent,
@@ -15,7 +16,7 @@ import {
   parseOptionalDayRange,
   parseRequiredDateTime,
 } from "../lib/date-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams, wholeListMaxLimit } from "../lib/listing.js";
+import { createdAtPaging, parseCursorPageParams, wholeListMaxLimit } from "../lib/listing.js";
 import { bookingStartPaging, type ListBookedServicesInput } from "./booked-services.js";
 import type {
   EventBookingListCursor,
@@ -28,18 +29,11 @@ import type { EventSearchInput } from "./event-search.js";
 import { hasLetterOrDigit } from "./name-match.js";
 
 const parseEventBookingListCursor = (value: string): EventBookingListCursor => {
-  return parseCreatedAtCursor(value);
+  return createdAtPaging.parseCursor(value);
 };
 
-export const parseEventBookingMode = (value: unknown): EventBookingMode => {
-  const mode = ensureRequiredString(value, "mode");
-
-  if (!Object.values(EventBookingMode).includes(mode as EventBookingMode)) {
-    throw new HttpError(400, "mode must be one of PHONE_IN, WALK_IN, PHONE_OUT.");
-  }
-
-  return mode as EventBookingMode;
-};
+export const parseEventBookingMode = (value: unknown): EventBookingMode =>
+  parseChoice(ensureRequiredString(value, "mode"), "mode", Object.values(EventBookingMode));
 
 const parseRequiredServiceProviderIds = (value: unknown): string[] => {
   if (value === undefined) {

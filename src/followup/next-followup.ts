@@ -24,6 +24,8 @@ export type NextFollowup = {
   dueDate: string;
   // What the rule gives for this number, also when that is in the past or another day was chosen.
   ruleDate: string;
+  // How many days the rule counts to get there: from the creation of the event, or from the previous follow-up.
+  ruleDays: number;
   isSuggested: boolean;
 };
 
@@ -32,13 +34,18 @@ const toDay = (dueDate: Date): string => dueDate.toISOString().slice(0, 10);
 
 type RuleInput = { createdAt: Date; previousDueDate: string | null };
 
-/** The day after the event was created, or two clear days after the previous follow-up. */
-const getRuleDate = ({ createdAt, previousDueDate }: RuleInput): string =>
-  previousDueDate === null ? addDays(getDayInIndia(createdAt), 1) : addDays(previousDueDate, 3);
+const daysAfterCreation = 1;
+// Leaves two clear days between them.
+const daysAfterPrevious = 3;
+
+const getRule = ({ createdAt, previousDueDate }: RuleInput): Pick<NextFollowup, "ruleDate" | "ruleDays"> =>
+  previousDueDate === null
+    ? { ruleDate: addDays(getDayInIndia(createdAt), daysAfterCreation), ruleDays: daysAfterCreation }
+    : { ruleDate: addDays(previousDueDate, daysAfterPrevious), ruleDays: daysAfterPrevious };
 
 /** The day of the rule, but never a day in the past. */
 export const suggestDueDate = ({ today, ...input }: RuleInput & { today: string }): string => {
-  const ruleDate = getRuleDate(input);
+  const { ruleDate } = getRule(input);
 
   return ruleDate < today ? today : ruleDate;
 };
@@ -53,15 +60,16 @@ export const getNextFollowup = (
   const number = Math.max(1, ...followups.map((each) => (each.number ?? 1) + (each.completedAt === null ? 0 : 1)));
   const previous = followups.find((each) => each.completedAt !== null && (each.number ?? 1) === number - 1);
   const ruleInput = { createdAt, previousDueDate: previous === undefined ? null : toDay(previous.dueDate) };
-  const ruleDate = getRuleDate(ruleInput);
+  const rule = getRule(ruleInput);
   const open = followups.find(({ completedAt }) => completedAt === null);
 
   return open === undefined
-    ? { id: null, number, dueDate: suggestDueDate({ ...ruleInput, today }), ruleDate, isSuggested: true }
-    : { id: open.id, number, dueDate: toDay(open.dueDate), ruleDate, isSuggested: false };
+    ? { id: null, number, dueDate: suggestDueDate({ ...ruleInput, today }), ...rule, isSuggested: true }
+    : { id: open.id, number, dueDate: toDay(open.dueDate), ...rule, isSuggested: false };
 };
 
-const needsNextFollowup = (statusType: EventStatusType): boolean =>
+/** The only copy of this rule: the app gets it with each status. */
+export const needsNextFollowup = (statusType: EventStatusType): boolean =>
   statusType === "PURSUIT" || statusType === "CONFIRMED";
 
 // The functions below expect that the caller has locked the event, so that its follow-ups don't change meanwhile.

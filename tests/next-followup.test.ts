@@ -56,6 +56,7 @@ describe("getNextFollowup", () => {
       number: 1,
       dueDate: "2026-12-28",
       ruleDate: "2026-12-28",
+      ruleDays: 1,
       isSuggested: true,
     });
   });
@@ -68,6 +69,7 @@ describe("getNextFollowup", () => {
       number: 3,
       dueDate: "2027-01-01",
       ruleDate: "2027-01-01",
+      ruleDays: 3,
       isSuggested: true,
     });
   });
@@ -80,22 +82,23 @@ describe("getNextFollowup", () => {
       number: 1,
       dueDate: "2026-12-01",
       ruleDate: "2026-12-28",
+      ruleDays: 1,
       isSuggested: false,
     });
   });
 
-  it("says which day the rule gives, also when that has passed or another one was chosen", () => {
+  it("says which day the rule gives and how it counts to it, also when that has passed or another one was chosen", () => {
     const done = followup("done", "2026-12-28", 1, true);
     const later = "2027-01-10";
 
-    for (const [followups, dueDate, ruleDate] of [
-      [[], later, "2026-12-28"],
-      [[done], later, "2026-12-31"],
-      [[done, followup("open", "2027-01-05", 2)], "2027-01-05", "2026-12-31"],
+    for (const [followups, dueDate, ruleDate, ruleDays] of [
+      [[], later, "2026-12-28", 1],
+      [[done], later, "2026-12-31", 3],
+      [[done, followup("open", "2027-01-05", 2)], "2027-01-05", "2026-12-31", 3],
     ] as const) {
       const next = getNextFollowup({ createdAt, followups: [...followups] }, later);
 
-      assert.deepEqual([next.dueDate, next.ruleDate], [dueDate, ruleDate]);
+      assert.deepEqual([next.dueDate, next.ruleDate, next.ruleDays], [dueDate, ruleDate, ruleDays]);
     }
   });
 

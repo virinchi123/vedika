@@ -95,6 +95,7 @@ describe("the next follow-up of an event", () => {
       number: 1,
       dueDate,
       ruleDate: dueDate,
+      ruleDays: 1,
       isSuggested: false,
     });
   });
@@ -111,6 +112,7 @@ describe("the next follow-up of an event", () => {
         number: 1,
         dueDate: dayAfter(now, 0),
         ruleDate: dayAfter(now, -29),
+        ruleDays: 1,
         isSuggested: true,
       });
       assert.deepEqual(await readFollowups(id), []);
@@ -131,6 +133,7 @@ describe("the next follow-up of an event", () => {
       number: 1,
       dueDate: "2030-01-05",
       ruleDate: dayAfter(createdAt, 1),
+      ruleDays: 1,
       isSuggested: false,
     });
   });
@@ -239,6 +242,7 @@ describe("marking a follow-up done", () => {
       number: 2,
       dueDate: "2030-01-20",
       ruleDate: "2030-01-08",
+      ruleDays: 3,
       isSuggested: false,
     });
     assert.deepEqual(await readFollowups(eventId), ["1 2030-01-05 done", "2 2030-01-20"]);
@@ -398,6 +402,7 @@ describe("an app that changes a date with a new follow-up and then deletes the o
       number: 1,
       dueDate,
       ruleDate: dueDate,
+      ruleDays: 1,
       isSuggested: true,
     });
   });

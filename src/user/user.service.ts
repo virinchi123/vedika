@@ -3,10 +3,8 @@ import { HttpError } from "../auth/http-error.js";
 import { hashPassword } from "../auth/password.js";
 import { Prisma, type StaffRole } from "../generated/prisma/client.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorPageParams,
   type PageInfo,
@@ -15,23 +13,14 @@ import { findUniqueConstraintMessage } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
 import { withUserAdminLock } from "./user-admin-lock.js";
 import { recordUserAudit } from "./user-audit.js";
+import { toRoles, userRolesSelect } from "./user-roles.js";
 
 export const publicUserSelect = {
   id: true,
   name: true,
   emailAddress: true,
   phoneNumber: true,
-  roles: {
-    select: {
-      role: true,
-    },
-  },
-  vendorAssignments: {
-    select: {
-      id: true,
-    },
-    take: 1,
-  },
+  ...userRolesSelect,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.UserSelect;
@@ -39,18 +28,6 @@ export const publicUserSelect = {
 export type PublicUserRecord = Prisma.UserGetPayload<{
   select: typeof publicUserSelect;
 }>;
-
-const roleOrder: readonly Role[] = ["ADMIN", "MANAGER", "VENDOR", "VIEWER"];
-
-const toRoles = ({ roles, vendorAssignments }: PublicUserRecord): Role[] => {
-  const heldRoles = new Set<Role>(roles.map(({ role }) => role));
-
-  if (vendorAssignments.length > 0) {
-    heldRoles.add("VENDOR");
-  }
-
-  return roleOrder.filter((role) => heldRoles.has(role));
-};
 
 export const toPublicUser = (user: PublicUserRecord): PublicUser => {
   return {
@@ -167,8 +144,8 @@ export const listUsers = async ({
   const [users, total] = await prisma.$transaction(
     [
       prisma.user.findMany({
-        where: { AND: [where, buildCreatedAtDescCursorWhere(cursor) ?? {}] },
-        orderBy: buildCreatedAtDescCursorOrderBy(),
+        where: { AND: [where, createdAtPaging.buildCursorWhere(cursor) ?? {}] },
+        orderBy: createdAtPaging.orderBy,
         take: limit + 1,
         select: publicUserSelect,
       }),
@@ -179,7 +156,7 @@ export const listUsers = async ({
   const { items, pageInfo } = buildCursorPage({
     items: users.map(toPublicUser),
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: createdAtPaging.getCursor,
   });
 
   return { users: items, total, pageInfo };

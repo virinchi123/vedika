@@ -6,31 +6,20 @@ import {
   ensureBoolean,
   ensureObject,
   parseChanges,
+  parseChoice,
   parseId,
 } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
-import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { createdAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import type { EventStatusChanges, ListEventStatusesInput } from "./event-status.service.js";
 
-const eventStatusTypes = Object.values(EventStatusType);
-
 const parseName = (value: unknown): string => parseDisplayName(value, "Event status name");
-
-const parseType = (value: unknown): EventStatusType => {
-  const type = eventStatusTypes.find((option) => option === value);
-
-  if (type === undefined) {
-    throw new HttpError(400, `type must be one of ${eventStatusTypes.join(", ")}.`);
-  }
-
-  return type;
-};
 
 const parseAdd = (value: unknown, itemName: string): EventStatusChanges["add"][number] => {
   const { type, name, enabled } = ensureObject(value, itemName);
 
   return {
-    type: parseType(type),
+    type: parseChoice(type, "type", Object.values(EventStatusType)),
     name: parseName(name),
     ...(enabled === undefined ? {} : { enabled: ensureBoolean(enabled, "enabled") }),
   };
@@ -55,7 +44,7 @@ const parseUpdate = (value: unknown, itemName: string): EventStatusChanges["upda
 };
 
 export const parseListEventStatusesInput = (value: unknown): ListEventStatusesInput =>
-  parseCursorPageParams(value, { parseCursor: parseCreatedAtCursor });
+  parseCursorPageParams(value, { parseCursor: createdAtPaging.parseCursor });
 
 export const parseEventStatusChanges = (value: unknown): EventStatusChanges => {
   const body = ensureObject(value, "body");

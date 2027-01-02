@@ -6,10 +6,8 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { PaymentMode } from "../generated/prisma/enums.js";
 import { HttpError } from "../auth/http-error.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -237,7 +235,7 @@ export const listPayments = async ({
   serviceId,
 }: ListPaymentsInput): Promise<ListPaymentsResponse> => {
   const whereConditions: Prisma.PaymentWhereInput[] = [{ removedAt: null }];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = createdAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -253,7 +251,7 @@ export const listPayments = async ({
     where: {
       AND: whereConditions,
     },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: createdAtPaging.orderBy,
     take: limit + 1,
     select: paymentSelect,
   });
@@ -261,6 +259,6 @@ export const listPayments = async ({
   return buildCursorPage({
     items: payments.map(serializePayment),
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: createdAtPaging.getCursor,
   });
 };

@@ -1,14 +1,14 @@
 import { HttpError } from "../auth/http-error.js";
 import { createCrudValidators, ensureBoolean, ensureObject } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
-import { parseCreatedAtCursor, type CreatedAtCursor } from "../lib/listing.js";
+import { createdAtPaging, type CreatedAtCursor } from "../lib/listing.js";
 import type { ServiceCategoryPayload, ServiceCategoryUpdate } from "./service-category.service.js";
 
 export const parseServiceCategoryName = (value: unknown): string => parseDisplayName(value, "Service category name");
 
 const serviceCategoryValidators = createCrudValidators<ServiceCategoryPayload, CreatedAtCursor>({
   idFieldName: "serviceCategoryId",
-  parseCursor: parseCreatedAtCursor,
+  parseCursor: createdAtPaging.parseCursor,
   parseCreateBody: (body) => ({ name: parseServiceCategoryName(body.name), enabled: true }),
 });
 

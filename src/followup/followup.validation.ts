@@ -7,31 +7,21 @@ import {
   parseOptionalBooleanQueryParam,
   parseOptionalId,
   parseOptionalText,
+  parseTrimmedChoice,
 } from "../lib/crud-validation.js";
 import { parseRequiredDateTime } from "../lib/date-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams, wholeListMaxLimit } from "../lib/listing.js";
+import { createdAtPaging, parseCursorPageParams, wholeListMaxLimit } from "../lib/listing.js";
 import type {
   FollowupListCursor,
   FollowupPayload,
   ListFollowupsInput,
 } from "./followup.service.js";
 
-const parseFollowupType = (value: unknown, fieldName: string): FollowupType => {
-  if (typeof value !== "string") {
-    throw new HttpError(400, `${fieldName} must be one of BOOKING, SERVICE.`);
-  }
-
-  const normalizedValue = value.trim();
-
-  if (!Object.values(FollowupType).includes(normalizedValue as FollowupType)) {
-    throw new HttpError(400, `${fieldName} must be one of BOOKING, SERVICE.`);
-  }
-
-  return normalizedValue as FollowupType;
-};
+const parseFollowupType = (value: unknown): FollowupType =>
+  parseTrimmedChoice(value, "type", Object.values(FollowupType));
 
 const parseFollowupPayload = (payload: Record<string, unknown>): FollowupPayload => {
-  const type = parseFollowupType(payload.type, "type");
+  const type = parseFollowupType(payload.type);
   const eventBookingId = parseOptionalId(payload.eventBookingId, "eventBookingId");
   const serviceProviderId = parseOptionalId(payload.serviceProviderId, "serviceProviderId");
   const customerInteractionId = parseOptionalId(payload.customerInteractionId, "customerInteractionId");
@@ -67,7 +57,7 @@ const parseFollowupPayload = (payload: Record<string, unknown>): FollowupPayload
 };
 
 const parseFollowupListCursor = (value: string): FollowupListCursor => {
-  return parseCreatedAtCursor(value);
+  return createdAtPaging.parseCursor(value);
 };
 
 const followupValidators = createCrudValidators<FollowupPayload, FollowupListCursor>({
@@ -88,7 +78,7 @@ export const parseListFollowupsInput = (value: unknown): ListFollowupsInput => {
     : parseRequiredDateTime(query.dueDate, "dueDate");
   const type = query.type === undefined
     ? null
-    : parseFollowupType(query.type, "type");
+    : parseFollowupType(query.type);
   const eventBookingId = parseOptionalId(query.eventBookingId, "eventBookingId");
   const serviceProviderId = parseOptionalId(query.serviceProviderId, "serviceProviderId");
 

@@ -12,10 +12,8 @@ import {
   type NextFollowup,
 } from "../followup/next-followup.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -133,7 +131,7 @@ export const listEventBookings = async ({
   phoneNumber,
 }: ListEventBookingsInput): Promise<ListEventBookingsResponse> => {
   const whereConditions: Prisma.EventBookingWhereInput[] = [isBetween({ from, before })];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = createdAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -166,7 +164,7 @@ export const listEventBookings = async ({
 
   const eventBookings = await prisma.eventBooking.findMany({
     where: { AND: whereConditions },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: createdAtPaging.orderBy,
     take: limit + 1,
     select: eventBookingSelect,
   });
@@ -174,7 +172,7 @@ export const listEventBookings = async ({
   return buildCursorPage({
     items: eventBookings,
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: createdAtPaging.getCursor,
   });
 };
 

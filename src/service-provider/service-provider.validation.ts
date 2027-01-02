@@ -8,7 +8,7 @@ import {
   parseOptionalText,
   parseRequiredText,
 } from "../lib/crud-validation.js";
-import { parseCreatedAtCursor } from "../lib/listing.js";
+import { createdAtPaging } from "../lib/listing.js";
 import type {
   ListServiceProvidersInput,
   ServiceProviderListCursor,
@@ -60,7 +60,7 @@ const parseOptionalEmail = (value: unknown): string | null => {
 };
 
 const parseServiceProviderListCursor = (value: string): ServiceProviderListCursor => {
-  return parseCreatedAtCursor(value);
+  return createdAtPaging.parseCursor(value);
 };
 
 const serviceProviderValidators = createCrudValidators<ServiceProviderPayload, ServiceProviderListCursor>({

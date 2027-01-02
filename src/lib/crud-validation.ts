@@ -81,6 +81,25 @@ export const ensureRequiredString = (value: unknown, fieldName: string): string 
   return normalizedValue;
 };
 
+/** One of these values. The error names them in the order of the list. */
+export const parseChoice = <TChoice extends string>(
+  value: unknown,
+  fieldName: string,
+  choices: readonly TChoice[],
+): TChoice => {
+  const choice = choices.find((each) => each === value);
+
+  if (choice === undefined) {
+    throw new HttpError(400, `${fieldName} must be one of ${choices.join(", ")}.`);
+  }
+
+  return choice;
+};
+
+/** The same, with spaces around the value ignored. */
+export const parseTrimmedChoice: typeof parseChoice = (value, fieldName, choices) =>
+  parseChoice(typeof value === "string" ? value.trim() : value, fieldName, choices);
+
 export const ensureBoolean = (value: unknown, fieldName: string): boolean => {
   if (typeof value !== "boolean") {
     throw new HttpError(400, `${fieldName} must be a boolean.`);

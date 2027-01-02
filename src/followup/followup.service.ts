@@ -9,10 +9,8 @@ import { lockEventBooking, touchEventBooking } from "../event-booking/event-book
 import { updateLockedEventBooking } from "../event-booking/event-booking-update.js";
 import { getEventBookingById, type EventBookingDetailResponse } from "../event-booking/event-booking.service.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -159,7 +157,7 @@ export const listFollowups = async ({
   includeDone,
 }: ListFollowupsInput): Promise<ListFollowupsResponse> => {
   const whereConditions: Prisma.FollowupWhereInput[] = [];
-  const cursorWhere = buildCreatedAtDescCursorWhere(cursor);
+  const cursorWhere = createdAtPaging.buildCursorWhere(cursor);
 
   if (cursorWhere !== undefined) {
     whereConditions.push(cursorWhere);
@@ -204,7 +202,7 @@ export const listFollowups = async ({
           : {
               AND: whereConditions,
             },
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    orderBy: createdAtPaging.orderBy,
     take: limit + 1,
     select: followupSelect,
   });
@@ -212,7 +210,7 @@ export const listFollowups = async ({
   return buildCursorPage({
     items: followups,
     limit,
-    getCursor: getCreatedAtCursor,
+    getCursor: createdAtPaging.getCursor,
   });
 };
 

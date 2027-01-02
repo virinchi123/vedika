@@ -1001,15 +1001,15 @@ Removes one vendor assignment. Removing someone's last one removes their Vendor 
 
 ### GET /event-statuses
 
-Lists enabled and disabled event statuses using cursor pagination. `nextTypes` holds the types to which an event with that status may move:
+Lists enabled and disabled event statuses using cursor pagination. `nextTypes` holds the types to which an event with that status may move. `needsNextFollowup` says whether an event with that status needs a next followup:
 
-| Type of the event's status | `nextTypes` |
-|---|---|
-| `PURSUIT` | `CONFIRMED`, `CLOSED_LOST` |
-| `CONFIRMED` | `CANCELLED`, `CLOSED` |
-| `CLOSED` | none |
-| `CANCELLED` | `CONFIRMED` |
-| `CLOSED_LOST` | `PURSUIT` |
+| Type of the event's status | `nextTypes` | `needsNextFollowup` |
+|---|---|---|
+| `PURSUIT` | `CONFIRMED`, `CLOSED_LOST` | `true` |
+| `CONFIRMED` | `CANCELLED`, `CLOSED` | `true` |
+| `CLOSED` | none | `false` |
+| `CANCELLED` | `CONFIRMED` | `false` |
+| `CLOSED_LOST` | `PURSUIT` | `false` |
 
 - Auth: bearer access token required
 - Query params:
@@ -1027,7 +1027,8 @@ Lists enabled and disabled event statuses using cursor pagination. `nextTypes` h
       "enabled": true,
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:00:00.000Z",
-      "nextTypes": ["CANCELLED", "CLOSED"]
+      "nextTypes": ["CANCELLED", "CLOSED"],
+      "needsNextFollowup": true
     }
   ],
   "pageInfo": {
@@ -1085,7 +1086,8 @@ Adds, renames, enables and disables event statuses. Every change in the request 
       "enabled": true,
       "createdAt": "2026-04-12T10:05:00.000Z",
       "updatedAt": "2026-04-12T10:05:00.000Z",
-      "nextTypes": ["CONFIRMED", "CLOSED_LOST"]
+      "nextTypes": ["CONFIRMED", "CLOSED_LOST"],
+      "needsNextFollowup": true
     },
     {
       "id": "uuid",
@@ -1094,7 +1096,8 @@ Adds, renames, enables and disables event statuses. Every change in the request 
       "enabled": false,
       "createdAt": "2026-04-12T10:00:00.000Z",
       "updatedAt": "2026-04-12T10:05:00.000Z",
-      "nextTypes": ["CANCELLED", "CLOSED"]
+      "nextTypes": ["CANCELLED", "CLOSED"],
+      "needsNextFollowup": true
     }
   ]
 }
@@ -2548,6 +2551,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
       "number": 2,
       "dueDate": "2026-04-24",
       "ruleDate": "2026-04-23",
+      "ruleDays": 3,
       "isSuggested": false
     }
   }
@@ -2555,7 +2559,7 @@ Returns one event booking by id, including linked `serviceProviderIds`, backing 
 ```
 
 - `mode` is `null` until one is chosen. `servicePackage` is `null` when none is chosen, and always in the mode `ALA_CARTE`.
-- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `ruleDate` is the day that this rule gives for the followup, also when that is in the past or another day was chosen. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
+- `nextFollowup` is the earliest open followup of the event. Without one it is a suggestion that isn't stored, with the `id` `null` and `isSuggested` `true`: the day after the event was created, or two clear days after the last followup that is done, but never a day in the past. `ruleDate` is the day that this rule gives for the followup, also when that is in the past or another day was chosen. `ruleDays` is how many days the rule counts to get there: `1` from the day the event was created, or `3` from the last followup that is done. `number` counts the followups of the event, from 1. Days are counted in Asia/Kolkata.
 - Common errors:
   - `400` with `eventBookingId must not contain control characters.`
   - `401` missing or invalid bearer token

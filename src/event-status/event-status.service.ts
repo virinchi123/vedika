@@ -4,11 +4,11 @@ import type {
   EventStatusGetPayload,
   EventStatusSelect,
 } from "../generated/prisma/models/EventStatus.js";
+import { needsNextFollowup } from "../followup/next-followup.js";
+import { lockFor } from "../lib/advisory-locks.js";
 import {
-  buildCreatedAtDescCursorOrderBy,
-  buildCreatedAtDescCursorWhere,
   buildCursorPage,
-  getCreatedAtCursor,
+  createdAtPaging,
   type CreatedAtCursor,
   type CursorListResult,
   type CursorPageParams,
@@ -31,7 +31,10 @@ type EventStatusRecord = EventStatusGetPayload<{
   select: typeof eventStatusSelect;
 }>;
 
-export type EventStatusResponse = EventStatusRecord & { nextTypes: readonly EventStatusType[] };
+export type EventStatusResponse = EventStatusRecord & {
+  nextTypes: readonly EventStatusType[];
+  needsNextFollowup: boolean;
+};
 
 export type ListEventStatusesInput = CursorPageParams<CreatedAtCursor>;
 export type ListEventStatusesResponse = CursorListResult<EventStatusResponse>;
@@ -46,6 +49,7 @@ type TypeAndName = Pick<EventStatusRecord, "type" | "name">;
 const serializeEventStatus = (status: EventStatusRecord): EventStatusResponse => ({
   ...status,
   nextTypes: nextStatusTypes[status.type],
+  needsNextFollowup: needsNextFollowup(status.type),
 });
 
 export const listEventStatuses = async ({
@@ -53,23 +57,19 @@ export const listEventStatuses = async ({
   cursor,
 }: ListEventStatusesInput): Promise<ListEventStatusesResponse> => {
   const items = await prisma.eventStatus.findMany({
-    where: buildCreatedAtDescCursorWhere(cursor),
-    orderBy: buildCreatedAtDescCursorOrderBy(),
+    where: createdAtPaging.buildCursorWhere(cursor),
+    orderBy: createdAtPaging.orderBy,
     take: limit + 1,
     select: eventStatusSelect,
   });
 
-  return buildCursorPage({ items: items.map(serializeEventStatus), limit, getCursor: getCreatedAtCursor });
+  return buildCursorPage({ items: items.map(serializeEventStatus), limit, getCursor: createdAtPaging.getCursor });
 };
-
-// Any fixed number works, as long as nothing else in this database locks the same one.
-const eventStatusChangesLockKey = 1_920_002;
 
 // Makes saves run one at a time. All rows are locked at once, in the order of their ids, because an event that changes
 // status locks two of them in that order. Locking them one by one as they are written could end in a deadlock.
 const lockEventStatuses = async (transactionClient: Prisma.TransactionClient): Promise<void> => {
-  // $queryRaw can't read this function's void result.
-  await transactionClient.$executeRaw`SELECT pg_advisory_xact_lock(${eventStatusChangesLockKey}::bigint)`;
+  await lockFor(transactionClient, "eventStatusChanges");
   await transactionClient.$queryRaw`SELECT "id" FROM "EventStatus" ORDER BY "id" FOR NO KEY UPDATE`;
 };
 

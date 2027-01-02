@@ -28,6 +28,21 @@ const nextTypes: Record<EventStatusType, EventStatusType[]> = {
   CLOSED_LOST: ["PURSUIT"],
 };
 
+const needsNextFollowup: Record<EventStatusType, boolean> = {
+  PURSUIT: true,
+  CONFIRMED: true,
+  CLOSED: false,
+  CANCELLED: false,
+  CLOSED_LOST: false,
+};
+
+// What the server adds to a stored status.
+const withRules = <TStatus extends { type: EventStatusType }>(status: TStatus) => ({
+  ...status,
+  nextTypes: nextTypes[status.type],
+  needsNextFollowup: needsNextFollowup[status.type],
+});
+
 setupIntegrationTestLifecycle();
 
 describe("GET /event-statuses", () => {
@@ -55,7 +70,7 @@ describe("GET /event-statuses", () => {
     assert.equal(response.body.eventStatuses[0].id, newestEventStatus.id);
   });
 
-  it("lists each status with its type, whether it is enabled, and the types that may follow it", async () => {
+  it("lists each status with its type, whether it is enabled, and the rules of its type", async () => {
     const accessToken = await registerAndAuthenticate();
     const booked = await prisma.eventStatus.create({ data: { name: "Booked", type: "CONFIRMED", enabled: false } });
 
@@ -70,7 +85,8 @@ describe("GET /event-statuses", () => {
         enabled: false,
         createdAt: booked.createdAt.toISOString(),
         updatedAt: booked.updatedAt.toISOString(),
-        nextTypes: nextTypes.CONFIRMED,
+        nextTypes: ["CANCELLED", "CLOSED"],
+        needsNextFollowup: true,
       },
     ]);
   });
@@ -253,10 +269,7 @@ describe("PATCH /event-statuses", () => {
     const stored = await readStatuses();
     const listed = [...response.body.eventStatuses].sort((a, b) => (a.id < b.id ? -1 : 1));
 
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(stored.map((status) => ({ ...status, nextTypes: nextTypes[status.type] })))),
-      listed,
-    );
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.map(withRules))), listed);
 
     for (const { id, type, createdAt } of before) {
       const kept = stored.find((status) => status.id === id);

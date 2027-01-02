@@ -14,6 +14,8 @@ export const totalFields = {
 
 export type PaidTotalKind = keyof typeof totalFields;
 
+export const paidTotalKinds = Object.keys(totalFields) as PaidTotalKind[];
+
 export const assertAmountFits = (amount: Prisma.Decimal): void => {
   if (amount.greaterThan(largestAmount)) {
     throw new HttpError(400, "The amount is too large.");

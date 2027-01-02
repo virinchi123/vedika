@@ -2334,7 +2334,7 @@ paths:
       security:
         - bearerAuth: []
       parameters:
-        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/WholeListLimitParam'
         - $ref: '#/components/parameters/CursorParam'
         - name: name
           in: query
@@ -2463,7 +2463,7 @@ paths:
       security:
         - bearerAuth: []
       parameters:
-        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/WholeListLimitParam'
         - $ref: '#/components/parameters/CursorParam'
       responses:
         '200':
@@ -3348,7 +3348,7 @@ paths:
       security:
         - bearerAuth: []
       parameters:
-        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/WholeListLimitParam'
         - $ref: '#/components/parameters/CursorParam'
         - name: dueDate
           in: query
@@ -3577,6 +3577,15 @@ components:
         type: integer
         minimum: 1
         maximum: 100
+        default: 20
+    WholeListLimitParam:
+      name: limit
+      in: query
+      description: Page size. Defaults to 20 and is capped at 500.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
         default: 20
     CursorParam:
       name: cursor

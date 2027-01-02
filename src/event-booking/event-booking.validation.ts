@@ -15,7 +15,7 @@ import {
   parseOptionalDayRange,
   parseRequiredDateTime,
 } from "../lib/date-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { parseCreatedAtCursor, parseCursorPageParams, wholeListMaxLimit } from "../lib/listing.js";
 import { bookingStartPaging, type ListBookedServicesInput } from "./booked-services.js";
 import type {
   EventBookingListCursor,
@@ -77,6 +77,7 @@ export const parseEventBookingId = (value: unknown): string => {
 export const parseListEventBookingsInput = (value: unknown): ListEventBookingsInput => {
   const query = ensureObject(value, "query");
   const pageParams = parseCursorPageParams(value, {
+    maxLimit: wholeListMaxLimit,
     parseCursor: parseEventBookingListCursor,
   });
 
@@ -89,7 +90,7 @@ export const parseListEventBookingsInput = (value: unknown): ListEventBookingsIn
 };
 
 export const parseListBookedServicesInput = (value: unknown): ListBookedServicesInput =>
-  parseCursorPageParams(value, { parseCursor: bookingStartPaging.parseCursor });
+  parseCursorPageParams(value, { maxLimit: wholeListMaxLimit, parseCursor: bookingStartPaging.parseCursor });
 
 const parseNewEventFields = (payload: Record<string, unknown>): Omit<EventBookingPayload, "mode"> => {
   return {

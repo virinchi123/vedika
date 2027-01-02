@@ -9,7 +9,7 @@ import {
   parseOptionalText,
 } from "../lib/crud-validation.js";
 import { parseRequiredDateTime } from "../lib/date-validation.js";
-import { parseCreatedAtCursor, parseCursorPageParams } from "../lib/listing.js";
+import { parseCreatedAtCursor, parseCursorPageParams, wholeListMaxLimit } from "../lib/listing.js";
 import type {
   FollowupListCursor,
   FollowupPayload,
@@ -79,6 +79,7 @@ const followupValidators = createCrudValidators<FollowupPayload, FollowupListCur
 export const parseListFollowupsInput = (value: unknown): ListFollowupsInput => {
   const query = ensureObject(value, "query");
   const pageParams = parseCursorPageParams(value, {
+    maxLimit: wholeListMaxLimit,
     parseCursor: parseFollowupListCursor,
   });
 

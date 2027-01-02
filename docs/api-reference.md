@@ -46,7 +46,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 - Cursor pagination:
   - Query params: `limit?: integer`, `cursor?: string`
   - Default `limit`: `20`
-  - Max `limit`: `100`
+  - Max `limit`: `100`, and `500` for `GET /event-bookings`, `GET /event-bookings/booked-services` and `GET /followups`. A higher number is cut to the maximum.
   - `cursor` is opaque and should be treated as an unreadable string
 - Date and time formats:
   - Datetimes use ISO-8601 UTC strings such as `2026-04-20T10:00:00.000Z`

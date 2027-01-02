@@ -55,3 +55,31 @@ describe("list cursors", () => {
     });
   }
 });
+
+// The app reads these from the first item to the last.
+const wholeLists = ["/event-bookings", "/followups"];
+
+describe("list limits", () => {
+  // The tests of booked-services count its events, because that list doesn't give its limit.
+  for (const [path, , , , query = {}] of lists.filter(([path]) => path !== "/event-bookings/booked-services")) {
+    const maxLimit = wholeLists.includes(path) ? 500 : 100;
+
+    it(`are 20 by default and at most ${maxLimit} for ${path}`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const getLimit = async (limit?: number) => {
+        const response = await api
+          .get(path)
+          .query({ ...query, limit })
+          .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(response.status, 200, response.text);
+
+        return response.body.pageInfo.limit;
+      };
+
+      assert.equal(await getLimit(), 20);
+      assert.equal(await getLimit(maxLimit), maxLimit);
+      assert.equal(await getLimit(maxLimit + 1), maxLimit);
+    });
+  }
+});

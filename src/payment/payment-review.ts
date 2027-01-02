@@ -4,7 +4,7 @@ import { HttpError } from "../auth/http-error.js";
 import { Prisma } from "../generated/prisma/client.js";
 import type { PaymentKind, PaymentMode } from "../generated/prisma/enums.js";
 import { getDayInIndia } from "../lib/day-in-india.js";
-import { decimalPattern, largestAmount } from "../lib/money.js";
+import { decimalPattern, isSameAmount, largestAmount } from "../lib/money.js";
 import { prisma } from "../lib/prisma.js";
 import {
   lockServicesPaidTotals,
@@ -267,6 +267,24 @@ const checkDecisions = (decisions: PaymentDecisions): void => {
 
 const formatTotal = (total: Prisma.Decimal | null): string => total?.toFixed(2) ?? "empty";
 
+// Removing a payment doesn't change a total, so a person has to decide about the one that it counts in. The comparison
+// of that total with the report also shows whether another payment was removed since.
+const assertTotalIsDecided = (
+  paymentId: string,
+  { serviceId, kind }: { serviceId: string; kind: PaymentKind },
+  totals: ServiceCorrection[],
+): void => {
+  const correction = totals.find((each) => each.serviceId === serviceId);
+  // An UNSORTED payment can count in either total.
+  const names = totalNames.filter((name) => kind === "UNSORTED" || totalKinds[name] === kind);
+
+  if (!names.some((name) => correction?.[name] !== undefined)) {
+    throw invalidDecisionsError(
+      `Payment ${paymentId} is in remove, so totals must have ${names.join(" or ")} for its service.`,
+    );
+  }
+};
+
 // Checks everything before it changes anything. A dry run stops in between.
 export const applyPaymentDecisions = async (
   decisions: PaymentDecisions,
@@ -311,6 +329,10 @@ export const applyPaymentDecisions = async (
           throw new HttpError(409, `Payment ${id} is sorted already.`);
         }
 
+        if (!isSorting) {
+          assertTotalIsDecided(id, payment, decisions.totals);
+        }
+
         return `Payment ${id} of service ${payment.serviceId}, ${payment.amount.toFixed(2)}: ${change}`;
       };
 
@@ -340,8 +362,7 @@ export const applyPaymentDecisions = async (
           const was = correction.was === null ? null : new Prisma.Decimal(correction.was);
           const correct = new Prisma.Decimal(correction.correct);
 
-          // An empty total and a total of 0 aren't the same.
-          if (total === null || was === null ? total !== was : !total.equals(was)) {
+          if (!isSameAmount(total, was)) {
             throw new HttpError(
               409,
               `Service ${serviceId}: ${name} is ${formatTotal(total)} now, not ${formatTotal(was)}. Run the report again.`,

@@ -15,7 +15,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `SERVICE_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -2279,6 +2279,14 @@ Updates one or more editable financial fields on a service. Only `contractedAmou
 and `deduction` are accepted; omitted fields are left unchanged. `customerPaidAmount` and `commissionPaidAmount`
 can't be sent: the server changes them when a payment is saved or removed.
 
+`was` is optional. It has, for each amount that is being updated, the value that was loaded before, or `null` when it was
+empty. An empty amount and an amount of 0 aren't the same. When the stored amount is neither this value nor the new one,
+someone else has changed it since, and nothing is saved. So the same request can be sent again when its answer was lost.
+Leave out `was`, or an amount in it, when the loaded value isn't known: that amount is then replaced without a comparison.
+Payments never cause this refusal.
+
+When an amount changes, the event's `updatedAt` changes too.
+
 - Auth: bearer access token required
 - Path params:
   - `id: string`
@@ -2287,7 +2295,11 @@ can't be sent: the server changes them when a payment is saved or removed.
 ```json
 {
   "contractedAmount": "14000.00",
-  "grossCommission": "1000.50"
+  "grossCommission": "1000.50",
+  "was": {
+    "contractedAmount": "12000.00",
+    "grossCommission": null
+  }
 }
 ```
 
@@ -2315,10 +2327,12 @@ can't be sent: the server changes them when a payment is saved or removed.
   - `400` with `At least one of contractedAmount, grossCommission, or deduction must be provided.`
   - `400` invalid decimal strings or negative amounts
   - `400` with a message such as `contractedAmount must be at most 99999999.99.`
+  - `400` with `was can only have amounts that are also being updated.`
   - `400` with `serviceId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` service not found
+  - `409` with the code `SERVICE_CHANGED` and `Someone else has changed these amounts. Check them and save again.`
 
 ## Event Bookings
 
@@ -2770,6 +2784,8 @@ Saves all changes of an event at once: either all of them or none. What is left 
 ### PATCH /event-bookings/{id}/status
 
 Changes only the event status. The event's other fields, linked providers, `Service` rows and payments stay as they are. The status rules are those of [PUT /event-bookings/{id}](#put-event-bookingsid).
+
+When no followup is open, an event whose status then has the type `PURSUIT` or `CONFIRMED` gets the followup that `GET /event-bookings/{id}` suggests. `PUT /event-bookings/{id}` creates none.
 
 - Auth: bearer access token required
 - Path params:

@@ -5,6 +5,7 @@ import type { Response } from "supertest";
 
 import { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
+import { assertAnswer } from "./event-test-utils.js";
 import {
   api,
   registerAndAuthenticate,
@@ -110,6 +111,19 @@ const assertServiceAmounts = (
 
 const onlyEditableAmountsMessage =
   "Only contractedAmount, grossCommission, and deduction can be updated. The server works out what was paid.";
+
+const lockEvent = 'SELECT "eventStatusId", "eventTypeId" FROM "EventBooking"';
+const lockService = 'SELECT "customerPaidAmount", "commissionPaidAmount" FROM "Service"';
+const serviceChanged = {
+  error: "Someone else has changed these amounts. Check them and save again.",
+  code: "SERVICE_CHANGED",
+};
+
+const patchService = async (accessToken: string, id: string, body: object): Promise<Response> =>
+  api.patch(`/services/${id}`).set("Authorization", `Bearer ${accessToken}`).send(body);
+
+const readServiceAndEvent = (id: string) =>
+  prisma.service.findUniqueOrThrow({ where: { id }, include: { eventBooking: true } });
 
 setupIntegrationTestLifecycle();
 
@@ -333,7 +347,7 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
         .set("Authorization", `Bearer ${accessToken}`)
         .send({ contractedAmount: "13000.00" })
         .then((response) => response);
-      await waitForBlockedStatement('UPDATE "public"."Service"');
+      await waitForBlockedStatement(lockService);
     });
     const response = await pendingUpdate!;
 
@@ -484,5 +498,177 @@ describe("service api routes", { skip: !serviceTableExists }, () => {
 
     assert.equal(response.status, 401);
     assert.equal(response.body.error, "Invalid or missing access token.");
+  });
+});
+
+describe("service amounts that are sent with the ones that were loaded", { skip: !serviceTableExists }, () => {
+  for (const fieldName of ["contractedAmount", "grossCommission", "deduction"] as const) {
+    it(`keeps the ${fieldName} of the first of two people who save at the same moment`, async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { service } = await createServiceRecord({ [fieldName]: null });
+      const amounts = ["100000.00", "250000.00"];
+      let pending: Array<Promise<Response>> = [];
+
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "EventBooking" WHERE "id" = ${service.eventBookingId} FOR UPDATE`;
+        pending = amounts.map((amount) =>
+          patchService(accessToken, service.id, { [fieldName]: amount, was: { [fieldName]: null } }),
+        );
+        await waitForBlockedStatement(lockEvent, amounts.length);
+      });
+      const responses = await Promise.all(pending);
+
+      const saved = responses.findIndex(({ status }) => status === 200);
+      assertAnswer(responses[saved]!, 200);
+      assertAnswer(responses[1 - saved]!, 409, serviceChanged);
+      assert.equal((await readServiceAndEvent(service.id))[fieldName]?.toFixed(2), amounts[saved]);
+    });
+  }
+
+  it("saves when the stored amounts are still the ones that were loaded", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ deduction: null });
+
+    const response = await patchService(accessToken, service.id, {
+      contractedAmount: null,
+      grossCommission: "0",
+      deduction: "10",
+      was: { contractedAmount: "12000", grossCommission: "1200.0", deduction: null },
+    });
+
+    assertAnswer(response, 200);
+    assertServiceAmounts(response.body.service, {
+      contractedAmount: null,
+      customerPaidAmount: "11800.00",
+      grossCommission: "0.00",
+      deduction: "10.00",
+      commissionPaidAmount: "1150.00",
+    });
+  });
+
+  it("keeps an empty amount and an amount of 0 apart, and saves nothing when one amount is refused", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    for (const [stored, was] of [
+      [null, "0.00"],
+      ["0.00", null],
+    ] as const) {
+      const { service } = await createServiceRecord({ deduction: stored === null ? null : new Prisma.Decimal(stored) });
+      const before = await readServiceAndEvent(service.id);
+
+      assertAnswer(
+        await patchService(accessToken, service.id, {
+          contractedAmount: "13000.00",
+          deduction: "75.00",
+          was: { contractedAmount: "12000.00", deduction: was },
+        }),
+        409,
+        serviceChanged,
+      );
+      assert.deepEqual(await readServiceAndEvent(service.id), before);
+    }
+  });
+
+  it("accepts the same request again, also when another amount has changed since", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ contractedAmount: null });
+    const change = { contractedAmount: "100000.00", was: { contractedAmount: null } };
+    assertAnswer(await patchService(accessToken, service.id, change), 200);
+    assertAnswer(await patchService(accessToken, service.id, { deduction: "75.00" }), 200);
+
+    const repeated = await patchService(accessToken, service.id, change);
+
+    assertAnswer(repeated, 200);
+    assertServiceAmounts(repeated.body.service, {
+      contractedAmount: "100000.00",
+      customerPaidAmount: "11800.00",
+      grossCommission: "1200.00",
+      deduction: "75.00",
+      commissionPaidAmount: "1150.00",
+    });
+  });
+
+  it("isn't refused because of a payment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    await prisma.service.update({ where: { id: service.id }, data: { customerPaidAmount: "11900.00" } });
+
+    const response = await patchService(accessToken, service.id, {
+      contractedAmount: "13000.00",
+      was: { contractedAmount: "12000.00" },
+    });
+
+    assertAnswer(response, 200);
+    assert.equal(response.body.service.customerPaidAmount, "11900.00");
+  });
+
+  it("replaces an amount that is sent without the one that was loaded", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+
+    for (const body of [
+      { contractedAmount: "13000.00" },
+      { contractedAmount: "14000.00", was: {} },
+      { contractedAmount: "15000.00", deduction: "60.00", was: { deduction: "50.00" } },
+    ]) {
+      const response = await patchService(accessToken, service.id, body);
+
+      assertAnswer(response, 200);
+      assert.equal(response.body.service.contractedAmount, body.contractedAmount);
+    }
+  });
+
+  it("rejects loaded amounts that are malformed or don't belong to a change", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    const notChanged = "was can only have amounts that are also being updated.";
+
+    for (const [body, error] of [
+      [{ deduction: "1.00", was: null }, "was must be an object."],
+      [{ deduction: "1.00", was: { deduction: 50 } },
+        "was.deduction must be a decimal string with up to 2 decimal places or null."],
+      [{ deduction: "1.00", was: { contractedAmount: "12000.00" } }, notChanged],
+      [{ deduction: "1.00", was: { customerPaidAmount: "11800.00" } }, notChanged],
+      [{ was: { deduction: "50.00" } },
+        "At least one of contractedAmount, grossCommission, or deduction must be provided."],
+    ] as const) {
+      assertAnswer(await patchService(accessToken, service.id, body), 400, { error });
+    }
+  });
+});
+
+describe("the event of a service whose amounts are saved", { skip: !serviceTableExists }, () => {
+  it("counts as changed only when an amount changes", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ deduction: null });
+    const readUpdatedAt = async () => (await readServiceAndEvent(service.id)).eventBooking.updatedAt.getTime();
+    const loaded = await readUpdatedAt();
+
+    assertAnswer(
+      await patchService(accessToken, service.id, {
+        contractedAmount: "12000",
+        grossCommission: "1200.00",
+        deduction: null,
+      }),
+      200,
+    );
+    assert.equal(await readUpdatedAt(), loaded);
+
+    assertAnswer(await patchService(accessToken, service.id, { deduction: "0.00" }), 200);
+    assert.ok((await readUpdatedAt()) > loaded);
+  });
+
+  it("takes the service with it when it is deleted at the same moment", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord();
+    let pending: Promise<Response> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.eventBooking.delete({ where: { id: service.eventBookingId } });
+      pending = patchService(accessToken, service.id, { contractedAmount: "13000.00" });
+      await waitForBlockedStatement(lockEvent);
+    });
+
+    assertAnswer(await pending!, 404, { error: "Service not found." });
   });
 });

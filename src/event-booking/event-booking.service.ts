@@ -6,6 +6,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import type { EventBookingMode } from "../generated/prisma/enums.js";
 import {
   createSuggestedFollowup,
+  ensureNextFollowup,
   getNextFollowup,
   nextFollowupSelect,
   type NextFollowup,
@@ -225,6 +226,7 @@ export const changeEventBookingStatus = (id: string, eventStatusId: string): Pro
   prisma.$transaction(async (tx) => {
     const current = await lockEventBooking(tx, id);
     await updateLockedEventBooking(tx, id, current, { details: { eventStatusId } });
+    await ensureNextFollowup(tx, id);
 
     return readEventBooking(tx, id);
   });
@@ -237,6 +239,7 @@ export const updateEventBooking = (
   saveWithServiceProviders(serviceProviderIds, async (tx) => {
     const current = await lockEventBookingForSave(tx, id);
     assertTimesAllowed(current, details, mayChangeTimes);
+    // Without ensureNextFollowup: only an older app uses this, and it then creates the next follow-up itself.
     await updateLockedEventBooking(tx, id, current, { details, serviceProviderIds });
 
     return readEventBooking(tx, id);

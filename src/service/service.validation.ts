@@ -1,15 +1,11 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { HttpError } from "../auth/http-error.js";
-import { ensureObject, parseId } from "../lib/crud-validation.js";
+import { ensureObject, parseId, parseIfSent } from "../lib/crud-validation.js";
 import { decimalPattern, largestAmount } from "../lib/money.js";
+import { serviceAmountKeys, type ServiceAmountChanges } from "./service-amounts.js";
 import type { ServiceUpdatePayload } from "./service.service.js";
 
-const editableFields = [
-  "contractedAmount",
-  "grossCommission",
-  "deduction",
-] as const;
-const editableFieldSet = new Set<string>(editableFields);
+const acceptedFields = new Set<string>([...serviceAmountKeys, "was"]);
 
 const parseOptionalDecimalField = (
   value: unknown,
@@ -54,9 +50,20 @@ export const parseServiceId = (value: unknown): string => {
   return parseId(value, "serviceId");
 };
 
+const parseLoadedAmounts = (value: unknown, payload: Record<string, unknown>): ServiceAmountChanges => {
+  const was = ensureObject(value, "was");
+  const changedKeys = serviceAmountKeys.filter((key) => payload[key] !== undefined);
+
+  if (Object.keys(was).some((field) => !changedKeys.some((key) => key === field))) {
+    throw new HttpError(400, "was can only have amounts that are also being updated.");
+  }
+
+  return Object.fromEntries(changedKeys.map((key) => [key, parseOptionalDecimalField(was[key], `was.${key}`)]));
+};
+
 export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload => {
   const payload = ensureObject(value, "body");
-  const extraFields = Object.keys(payload).filter((field) => !editableFieldSet.has(field));
+  const extraFields = Object.keys(payload).filter((field) => !acceptedFields.has(field));
 
   if (extraFields.length > 0) {
     throw new HttpError(
@@ -93,5 +100,6 @@ export const parseUpdateServiceInput = (value: unknown): ServiceUpdatePayload =>
     contractedAmount,
     grossCommission,
     deduction,
+    was: parseIfSent(payload, "was", (was) => parseLoadedAmounts(was, payload)),
   };
 };

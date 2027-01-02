@@ -2290,6 +2290,12 @@ paths:
         Only `contractedAmount`, `grossCommission`, and `deduction` are accepted. Omitted fields are left unchanged.
         `customerPaidAmount` and `commissionPaidAmount` can't be sent: the server changes them when a payment is saved
         or removed.
+
+        With `was`, an amount is only replaced while the stored one is still the one that was loaded. Otherwise the
+        answer is 409 and nothing is saved, unless the stored amount is already the new one, so that the same request
+        can be sent again when its answer was lost. Payments never cause this refusal.
+
+        When an amount changes, the event's `updatedAt` changes too.
       security:
         - bearerAuth: []
       parameters:
@@ -2315,6 +2321,15 @@ paths:
           $ref: '#/components/responses/ForbiddenResponse'
         '404':
           $ref: '#/components/responses/NotFoundResponse'
+        '409':
+          description: Someone else has changed an amount since it was loaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Someone else has changed these amounts. Check them and save again.
+                code: SERVICE_CHANGED
         '413':
           $ref: '#/components/responses/PayloadTooLargeResponse'
         '415':
@@ -2752,6 +2767,9 @@ paths:
       description: |
         Changes only the event status. The event's other fields, linked providers, `Service` rows and payments stay as
         they are.
+
+        When no followup is open, an event whose status then has the type `PURSUIT` or `CONFIRMED` gets the followup
+        that `GET /event-bookings/{id}` suggests. `PUT /event-bookings/{id}` creates none.
 
         An event can change only to an enabled event status whose type is in the `nextTypes` of its current one.
         Sending the status that the event already has isn't a change, and is always accepted.
@@ -3729,6 +3747,7 @@ components:
           enum:
             - SERVICES_INCOMPLETE
             - EVENT_CHANGED
+            - SERVICE_CHANGED
             - DOCUMENT_REMOVED
             - DOCUMENT_NOT_UPLOADED
             - PAYMENT_PROOF
@@ -5333,6 +5352,25 @@ components:
           nullable: true
           pattern: '^\d+(\.\d{1,2})?$'
           description: Non-negative decimal string with up to 2 fractional digits, at most 99999999.99, or null.
+        was:
+          type: object
+          additionalProperties: false
+          description: |
+            For each amount that is being updated, the value that was loaded before, or null when it was empty. An
+            amount that is left out is replaced without a comparison. Amounts that aren't being updated are refused.
+          properties:
+            contractedAmount:
+              type: string
+              nullable: true
+              pattern: '^\d+(\.\d{1,2})?$'
+            grossCommission:
+              type: string
+              nullable: true
+              pattern: '^\d+(\.\d{1,2})?$'
+            deduction:
+              type: string
+              nullable: true
+              pattern: '^\d+(\.\d{1,2})?$'
 
     Service:
       type: object

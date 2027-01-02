@@ -948,7 +948,9 @@ Fill in `decisions.json`. Leave a list empty if there is nothing to put in it:
 - For every payment in `remove`, put the total it belongs to in `totals`, even if
   that total is right: then `was` and `correct` are the same. If someone removes
   the other copy of a doubled payment in the meantime, `apply` then refuses
-  instead of removing the last one.
+  instead of removing the last one. Without that total, `apply` refuses the whole
+  file, also in the first run that only shows the changes. For an `UNSORTED`
+  payment, either total of its service is enough.
 - `was` is the total in the report, or `null` where the report shows none.
   `correct` is what it should be. Write both in quotes without separators, such as
   `"1200.00"`. Leave out `customerPaid` or `commissionPaid` if that total is right

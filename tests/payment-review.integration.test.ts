@@ -347,13 +347,22 @@ describe("applyPaymentDecisions", () => {
       ],
     });
     const removedIds = paymentIds.slice(0, 3);
+    const totals = [
+      {
+        serviceId,
+        customerPaid: { was: "1800.00", correct: "1800.00" },
+        commissionPaid: { was: "100.00", correct: "100.00" },
+      },
+    ];
 
-    const changes = await applyPaymentDecisions(decide({ remove: removedIds }), { dryRun: false });
+    const changes = await applyPaymentDecisions(decide({ remove: removedIds, totals }), { dryRun: false });
 
     assert.deepEqual(changes, [
       `Payment ${paymentIds[0]} of service ${serviceId}, 900.00: removed`,
       `Payment ${paymentIds[1]} of service ${serviceId}, 100.00: removed`,
       `Payment ${paymentIds[2]} of service ${serviceId}, 50.00: removed`,
+      `Service ${serviceId}: customerPaid from 1800.00 to 1800.00`,
+      `Service ${serviceId}: commissionPaid from 100.00 to 100.00`,
     ]);
     const payments = await prisma.payment.findMany();
     assert.deepEqual(
@@ -362,6 +371,45 @@ describe("applyPaymentDecisions", () => {
     );
     assert.equal(payments.find(({ id }) => id === paymentIds[2])?.kind, "UNSORTED");
     assert.deepEqual(await readTotals(serviceId), ["1800.00", "100.00"]);
+  });
+
+  for (const [kind, total, otherTotal] of [
+    ["CUSTOMER", "customerPaid", "commissionPaid"],
+    ["COMMISSION", "commissionPaid", "customerPaid"],
+  ] as const) {
+    it(`takes a ${kind} payment out only together with a decision about its total`, async () => {
+      const paid = { customerPaid: "900.00", commissionPaid: "900.00" };
+      const { serviceId, paymentIds } = await createService({ ...paid, payments: [{ amount: "900.00", kind }] });
+      const other = await createService({ ...paid, bookingStart: "2026-04-21T10:00:00.000Z" });
+      const correction = { was: "900.00", correct: "0.00" };
+      const message = `Payment ${paymentIds[0]} is in remove, so totals must have ${total} for its service.`;
+
+      await assertRefused(decide({ remove: paymentIds }), message);
+      await assertRefused(
+        decide({ remove: paymentIds, totals: [{ serviceId, [otherTotal]: correction }] }),
+        message,
+      );
+      await assertRefused(
+        decide({ remove: paymentIds, totals: [{ serviceId: other.serviceId, [total]: correction }] }),
+        message,
+      );
+
+      const totals = [{ serviceId, [total]: correction }];
+      assert.equal((await applyPaymentDecisions(decide({ remove: paymentIds, totals }), { dryRun: false })).length, 2);
+    });
+  }
+
+  it("takes an UNSORTED payment out only together with a decision about a total of its service", async () => {
+    for (const total of ["customerPaid", "commissionPaid"]) {
+      const { serviceId, paymentIds } = await createService({ payments: [{ amount: "50.00", kind: "UNSORTED" }] });
+      const totals = [{ serviceId, [total]: { was: null, correct: "0.00" } }];
+
+      await assertRefused(
+        decide({ remove: paymentIds }),
+        `Payment ${paymentIds[0]} is in remove, so totals must have customerPaid or commissionPaid for its service.`,
+      );
+      assert.equal((await applyPaymentDecisions(decide({ remove: paymentIds, totals }), { dryRun: false })).length, 2);
+    }
   });
 
   it("refuses decisions that contradict each other or aren't filled in properly", async () => {

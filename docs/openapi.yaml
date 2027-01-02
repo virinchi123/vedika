@@ -129,7 +129,11 @@ paths:
       tags: [Auth]
       operationId: refreshAuthSession
       summary: Refresh tokens
-      description: Rotates the refresh token for an active session and returns a fresh access token.
+      description: |
+        Rotates the refresh token for an active session and returns a fresh access token.
+
+        A refresh can be repeated when its answer was lost: the same refresh token gives the same new refresh token,
+        also when two requests run at once. This ends once the new refresh token is used, or the session ends.
       requestBody:
         required: true
         content:
@@ -159,7 +163,9 @@ paths:
       tags: [Auth]
       operationId: logoutUser
       summary: Log out
-      description: Revokes the session identified by the supplied refresh token. The route is idempotent.
+      description: |
+        Revokes the session identified by the supplied refresh token, or by the one that it replaced. The route is
+        idempotent.
       requestBody:
         required: true
         content:

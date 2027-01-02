@@ -1140,7 +1140,8 @@ For database credential rotation:
 Disabling a Secret Manager version does not invalidate a database password.
 
 JWT rotation invalidates existing access tokens signed by the old secret.
-Coordinate the user impact and refresh-token behavior before promotion.
+Refresh tokens keep working, but a refresh can't be repeated across the change.
+Coordinate the user impact before promotion.
 
 ## Eventarc call-record ingestion
 

@@ -203,6 +203,8 @@ The phone number may include spaces, `+91` or a leading `0`. Any other text, suc
 
 Rotates a refresh token in place and returns a new access token plus a new refresh token for the same session. The response includes epoch-millisecond expiry timestamps for both tokens.
 
+A refresh can be repeated when its answer was lost: the same refresh token gives the same new refresh token, also when two requests run at once. This ends once the new refresh token is used, or the session ends.
+
 - Auth: none
 - Request body:
 
@@ -236,12 +238,12 @@ Rotates a refresh token in place and returns a new access token plus a new refre
 - Common errors:
   - `400` missing or invalid `refreshToken` type
   - `400` with `deviceName must not contain control characters.`
-  - `401` invalid refresh token
+  - `401` invalid refresh token, or one whose refresh can no longer be repeated
   - `429` too many authentication attempts
 
 ### POST /auth/logout
 
-Revokes the session identified by the supplied refresh token. This route is idempotent and returns `204` even if the token does not match an active session.
+Revokes the session identified by the supplied refresh token, or by the one that it replaced. This route is idempotent and returns `204` even if the token does not match an active session.
 
 - Auth: none
 - Request body:

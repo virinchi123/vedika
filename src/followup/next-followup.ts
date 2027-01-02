@@ -3,7 +3,7 @@ import type { EventBookingGetPayload, EventBookingSelect } from "../generated/pr
 import { addDays, getDayInIndia } from "../lib/day-in-india.js";
 
 // Only follow-ups of an event have a number and a suggested day, never those of a service provider.
-const eventFollowups = { type: "BOOKING" } satisfies Prisma.FollowupWhereInput;
+export const eventFollowups = { type: "BOOKING" } satisfies Prisma.FollowupWhereInput;
 
 export const nextFollowupSelect = {
   createdAt: true,

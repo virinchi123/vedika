@@ -1,5 +1,5 @@
 import { HttpError } from "../auth/http-error.js";
-import { fileBucketName } from "../config/storage.js";
+import { getFileBucketName } from "../config/storage.js";
 import { ensureObject } from "../lib/crud-validation.js";
 import { getDurationMsLabel, getRecordedAtLabel, type CallRecordingObject } from "./call-record-storage.js";
 
@@ -30,7 +30,7 @@ export const parseStorageFinalizedEvent = (
   const bucket = ensureEventString(payload.bucket, "bucket");
   const path = ensureEventString(payload.name, "name");
 
-  if (bucket !== fileBucketName || !callRecordingPathPrefix.test(path)) {
+  if (bucket !== getFileBucketName() || !callRecordingPathPrefix.test(path)) {
     return null;
   }
 

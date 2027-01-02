@@ -33,11 +33,13 @@ This specification is intentionally limited to first-party call recording import
 
 ### Bucket and server access
 
-The importer targets the hard-coded Firebase Storage bucket:
+The importer targets the Firebase Storage bucket that `FILE_BUCKET_NAME` names. In production the setting is optional, and the default is:
 
 ```text
 vedika-494214.firebasestorage.app
 ```
+
+Outside production there is no default, except a made-up name in tests.
 
 Use the official `@google-cloud/storage` Node client with the backend runtime's Google service-account/workload identity. The runtime identity needs read/list access sufficient to list objects and obtain their metadata (at minimum, `storage.objects.list` and `storage.objects.get`) in this one bucket.
 
@@ -262,7 +264,7 @@ Stop the scan and return an error. Use `502` or `503` for Firebase/Cloud Storage
 
 Suggested modules:
 
-- `src/call-record/call-record-storage.ts`: narrow storage gateway interface plus the `@google-cloud/storage` production implementation. Own the paginated prefix listing. The bucket name is in `src/config/storage.ts`.
+- `src/call-record/call-record-storage.ts`: narrow storage gateway interface plus the `@google-cloud/storage` production implementation. Own the paginated prefix listing. The bucket name comes from `src/config/storage.ts`.
 - `src/call-record/call-recording-path.ts`: reads a call from the path and the times of its recording.
 - `src/call-record/call-record-import.ts`: classification and transactional import of one recording.
 - `src/call-record/call-record-sync.ts`: date traversal, counters, and error mapping.

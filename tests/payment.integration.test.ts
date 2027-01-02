@@ -323,6 +323,60 @@ describe("payment routes", { skip: !paymentTableExists }, () => {
     );
   });
 
+  it("filters payments by eventBookingId, over more than one page", async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service: firstService, eventBooking } = await createServiceRecord();
+    const { service: otherService, eventBooking: otherEvent } = await createServiceRecord();
+    const secondService = await prisma.service.create({
+      data: { serviceProviderId: otherService.serviceProviderId, eventBookingId: eventBooking.id },
+    });
+    const createOn = (serviceId: string, day: string) =>
+      createPaymentRecord({ serviceId, createdAt: `2026-04-${day}T10:00:00.000Z` });
+    const oldest = await createOn(firstService.id, "10");
+    const middle = await createOn(secondService.id, "11");
+    const other = await createOn(otherService.id, "12");
+    const newest = await createOn(firstService.id, "13");
+    const list = async (query: object) => {
+      const response = await api.get("/payments").query(query).set("Authorization", `Bearer ${accessToken}`);
+      assert.equal(response.status, 200, response.text);
+
+      return {
+        ids: response.body.payments.map(({ id }: { id: string }) => id),
+        nextCursor: response.body.pageInfo.nextCursor,
+      };
+    };
+    const eventBookingId = eventBooking.id;
+
+    const firstPage = await list({ eventBookingId, limit: 2 });
+    assert.deepEqual(firstPage.ids, [newest.id, middle.id]);
+    assert.deepEqual(await list({ eventBookingId, limit: 2, cursor: firstPage.nextCursor }), {
+      ids: [oldest.id],
+      nextCursor: null,
+    });
+
+    for (const [query, expected] of [
+      [{ eventBookingId: otherEvent.id }, [other]],
+      [{ eventBookingId, serviceId: secondService.id }, [middle]],
+      [{ eventBookingId, serviceId: otherService.id }, []],
+      [{ eventBookingId: crypto.randomUUID() }, []],
+    ] as const) {
+      assert.deepEqual((await list(query)).ids, expected.map(({ id }) => id), JSON.stringify(query));
+    }
+  });
+
+  it("refuses more than one id in a filter", async () => {
+    const accessToken = await registerAndAuthenticate();
+
+    for (const fieldName of ["serviceId", "eventBookingId"]) {
+      const response = await api
+        .get(`/payments?${fieldName}=one&${fieldName}=two`)
+        .set("Authorization", `Bearer ${accessToken}`);
+
+      assert.equal(response.status, 400, response.text);
+      assert.deepEqual(response.body, { error: `${fieldName} must be a string.` });
+    }
+  });
+
   it("updates a payment including its proof file", async () => {
     const accessToken = await registerAndAuthenticate();
     const { service } = await createServiceRecord({ customerPaidAmount: "1200.00" });
@@ -1249,7 +1303,7 @@ describe("removing a payment", { skip: !paymentTableExists }, () => {
 
   it("hides a removed payment", async () => {
     const accessToken = await registerAndAuthenticate();
-    const { service } = await createServiceRecord({ customerPaidAmount: "2400.00" });
+    const { service, eventBooking } = await createServiceRecord({ customerPaidAmount: "2400.00" });
     const kept = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
     const { id } = await createPaymentRecord({
       serviceId: service.id,
@@ -1259,7 +1313,7 @@ describe("removing a payment", { skip: !paymentTableExists }, () => {
     assert.equal((await removePayment(accessToken, id)).status, 204);
     const before = await readRecords();
 
-    for (const query of [{}, { serviceId: service.id }]) {
+    for (const query of [{}, { serviceId: service.id }, { eventBookingId: eventBooking.id }]) {
       const list = await api
         .get("/payments")
         .query({ limit: "1", ...query })

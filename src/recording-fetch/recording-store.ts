@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises";
 import { ApiError, IdempotencyStrategy, Storage, type File } from "@google-cloud/storage";
 
 import { durationMsLabel, recordedAtLabel } from "../call-record/call-record-storage.js";
-import { fileBucketName } from "../config/storage.js";
+import { getFileBucketName } from "../config/storage.js";
 
 export interface RecordingStore {
   /**
@@ -46,7 +46,7 @@ export class GoogleRecordingStore implements RecordingStore {
       // For deleting a file that arrived damaged. The library never repeats an upload in one request.
       retryOptions: { idempotencyStrategy: IdempotencyStrategy.RetryAlways },
     });
-    return this.storage.bucket(fileBucketName);
+    return this.storage.bucket(getFileBucketName());
   }
 
   async save({

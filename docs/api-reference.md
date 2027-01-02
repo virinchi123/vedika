@@ -2088,6 +2088,7 @@ Lists payments using cursor pagination. Removed payments are left out.
   - `limit?: integer`
   - `cursor?: string`
   - `serviceId?: string`
+  - `eventBookingId?: string`, for the payments of all services of that event. With `serviceId` too, both must hold.
 - `kind` says whether the customer paid (`CUSTOMER`) or a commission was paid (`COMMISSION`). It is `UNSORTED` for an older payment that nobody has marked as either yet.
 - `paymentProofFile` is the path and name of the proof file, or `null` when the payment has no proof. `originalName` is `null` when the file was stored without a name. Every answer that contains a payment has this field.
 - Success `200`:
@@ -3388,7 +3389,15 @@ Lists followups using cursor pagination. Filters support exact-match values only
       "serviceProviderId": null,
       "customerInteractionId": null,
       "number": 1,
-      "completedAt": null
+      "completedAt": null,
+      "eventBooking": {
+        "id": "uuid",
+        "customerName": "Priya Sharma",
+        "bookingStart": "2026-05-20T10:00:00.000Z",
+        "phoneNumber1": "9876543210",
+        "eventStatusId": "uuid"
+      },
+      "lastCompletedAt": null
     }
   ],
   "pageInfo": {
@@ -3399,6 +3408,8 @@ Lists followups using cursor pagination. Filters support exact-match values only
 }
 ```
 
+- Only this list has `eventBooking` and `lastCompletedAt`. Both are `null` for a followup without an event.
+- `lastCompletedAt` is when the event was last followed up: the latest `completedAt` of its `BOOKING` followups. It is `null` when none of them is done or has that time.
 - Common errors:
   - `400` invalid `limit`, `cursor`, `dueDate`, `type`, or `includeDone`
   - `401` missing or invalid bearer token

@@ -4,7 +4,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import { isHttpError } from "../src/auth/http-error.js";
 import { databaseConfig } from "../src/config/database.js";
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
@@ -17,6 +17,8 @@ import { createEventBooking } from "./event-test-utils.js";
 import { startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 import { setupIntegrationTestLifecycle, waitForBlockedStatement } from "./integration-test-utils.js";
 import { MemoryStorage } from "./memory-storage.js";
+
+const fileBucketName = getFileBucketName();
 
 setupIntegrationTestLifecycle();
 
@@ -324,6 +326,7 @@ describe("the remove-unused-files command", () => {
             NODE_ENV: "production",
             DATABASE_URL: databaseConfig.connectionUrl,
             JWT_SECRET: "unused-jwt-secret",
+            FILE_BUCKET_NAME: fileBucketName,
             STORAGE_EMULATOR_HOST: google.url,
             // Nothing listens there, so no request can leave this computer.
             HTTP_PROXY: "http://127.0.0.1:9",
@@ -387,6 +390,16 @@ describe("the remove-unused-files command", () => {
     assert.equal(status, 1);
     assert.equal(stdout, "");
     assert.match(stderr, /\nFile storage could not be reached\.\n$/);
+    assert.equal(readPaths().length, 4);
+  });
+
+  it("deletes nothing outside production without the name of the storage", async () => {
+    const { status, stdout, stderr } = await runCommand(["--confirm"], { NODE_ENV: "development", FILE_BUCKET_NAME: "" });
+
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /"errorCode":"ERR_FILE_BUCKET_NAME_NOT_SET"/);
+    assert.deepEqual(google.apiRequests, []);
     assert.equal(readPaths().length, 4);
   });
 

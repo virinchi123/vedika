@@ -7,7 +7,7 @@ import { format } from "node:util";
 
 import { HttpError } from "../src/auth/http-error.js";
 import { databaseConfig } from "../src/config/database.js";
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import { prisma } from "../src/lib/prisma.js";
 import { RecordingSourceError, type SourceRecording } from "../src/recording-fetch/recording-source.js";
 import { reviewRecordings } from "../src/recording-fetch/review-recordings.js";
@@ -15,6 +15,8 @@ import { startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-st
 import { startFakePlivo, type FakePlivo, type FakePlivoData, type FakePlivoRecording } from "./fake-plivo.js";
 import { createRecording, customer, MemorySource, own } from "./fake-recordings.js";
 import { setupIntegrationTestLifecycle } from "./integration-test-utils.js";
+
+const fileBucketName = getFileBucketName();
 
 setupIntegrationTestLifecycle();
 
@@ -234,6 +236,7 @@ describe("the command", () => {
             NODE_ENV: "production",
             DATABASE_URL: databaseConfig.connectionUrl,
             JWT_SECRET: "unused-jwt-secret",
+            FILE_BUCKET_NAME: fileBucketName,
             STORAGE_EMULATOR_HOST: google.url,
             // Nothing listens there, so no request can leave this computer.
             HTTP_PROXY: "http://127.0.0.1:9",

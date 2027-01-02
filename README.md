@@ -62,6 +62,23 @@ yarn build
 yarn start
 ```
 
+`yarn dev` and `yarn start` read their settings from the environment of the shell, never from a file. The defaults are enough for everything except stored files, fetching calls from Plivo ([settings](docs/recording-fetch.md#settings)) and the routes that Google calls.
+
+To work with stored files, set [`FILE_BUCKET_NAME`](#prisma-workflow), for example:
+
+```bash
+FILE_BUCKET_NAME="<bucket for development>" yarn start
+```
+
+To test the route for new recordings (`POST /call-records/events/storage-finalized`) locally, which is rarely needed, set its two Eventarc values too. The bucket is the one that the event names:
+
+```bash
+CALL_RECORD_EVENTARC_AUDIENCE=http://localhost:3000/call-records/events/storage-finalized \
+CALL_RECORD_EVENTARC_SERVICE_ACCOUNT_EMAIL=eventarc-call-records@vedika-494214.iam.gserviceaccount.com \
+FILE_BUCKET_NAME="<bucket of the event>" \
+  yarn start
+```
+
 Health check:
 
 ```bash
@@ -129,6 +146,8 @@ When `NODE_ENV=test`, the app intentionally switches to a separate test database
 - the integration test suite refuses to run destructive cleanup unless the connected database or schema name contains `test`
 
 In production, both `DATABASE_URL` and `JWT_SECRET` are required.
+
+`FILE_BUCKET_NAME` is the Cloud Storage bucket with the documents, images and recordings. In production it is optional and defaults to the production bucket. Tests have a name of their own. Elsewhere there is no default: the server starts without it, and whatever needs the storage fails with an error that names this setting. Set it to a bucket for development that your Google credentials can use.
 
 `TRUST_PROXY_HOPS` is the number of proxies in front of the server. It decides which `X-Forwarded-For` entry counts as the caller's address for the sign-in limits. The default is `1` in production, which expects Cloud Run to add the caller's address as the last entry, and `0` elsewhere, which ignores the header. Raise it only when another proxy, such as a load balancer, is added: if it is too high, callers can invent their address. The server doesn't start unless it is a non-negative integer. After deploying, confirm the setting with the check under "Current Cloud Run shape" in the [production handoff](docs/production-maintenance-handoff.md).
 

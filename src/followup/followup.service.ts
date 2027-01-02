@@ -17,7 +17,7 @@ import {
 } from "../lib/listing.js";
 import { isForeignKeyError } from "../lib/prisma-errors.js";
 import { prisma } from "../lib/prisma.js";
-import { ensureNextFollowup, getNextFollowupNumber, markFollowupDone } from "./next-followup.js";
+import { ensureNextFollowup, eventFollowups, getNextFollowupNumber, markFollowupDone } from "./next-followup.js";
 
 const followupSelect = {
   id: true,
@@ -37,6 +37,17 @@ type FollowupRecord = FollowupGetPayload<{
   select: typeof followupSelect;
 }>;
 
+const listedFollowupSelect = {
+  ...followupSelect,
+  eventBooking: {
+    select: { id: true, customerName: true, bookingStart: true, phoneNumber1: true, eventStatusId: true },
+  },
+} satisfies FollowupSelect;
+
+type ListedFollowupRecord = FollowupGetPayload<{
+  select: typeof listedFollowupSelect;
+}>;
+
 export type FollowupPayload = {
   dueDate: Date;
   type: FollowupType;
@@ -47,6 +58,10 @@ export type FollowupPayload = {
 };
 
 export type FollowupResponse = FollowupRecord;
+export type ListedFollowupResponse = ListedFollowupRecord & {
+  // When the event was last followed up. Null if it never was, and without an event.
+  lastCompletedAt: Date | null;
+};
 export type FollowupListCursor = CreatedAtCursor;
 export type ListFollowupsInput = CursorPageParams<FollowupListCursor> & {
   dueDate: Date | null;
@@ -55,7 +70,7 @@ export type ListFollowupsInput = CursorPageParams<FollowupListCursor> & {
   serviceProviderId: string | null;
   includeDone: boolean;
 };
-export type ListFollowupsResponse = CursorListResult<FollowupResponse>;
+export type ListFollowupsResponse = CursorListResult<ListedFollowupResponse>;
 
 const followupNotFoundError = () => new HttpError(404, "Followup not found.");
 const serviceProviderNotFoundError = () => new HttpError(404, "Service provider not found.");
@@ -147,6 +162,25 @@ export const getFollowupById = async (id: string): Promise<FollowupResponse> => 
   return followup;
 };
 
+/** Gives each follow-up of an event the time at which that event was last followed up, with one query for all of them. */
+const addLastCompletedAt = async (followups: ListedFollowupRecord[]): Promise<ListedFollowupResponse[]> => {
+  const eventBookingIds = new Set(followups.flatMap(({ eventBookingId }) => eventBookingId ?? []));
+  const lastFollowups =
+    eventBookingIds.size === 0
+      ? []
+      : await prisma.followup.groupBy({
+          by: ["eventBookingId"],
+          where: { ...eventFollowups, eventBookingId: { in: [...eventBookingIds] } },
+          _max: { completedAt: true },
+        });
+  const lastCompletedAt = new Map(lastFollowups.map(({ eventBookingId, _max }) => [eventBookingId, _max.completedAt]));
+
+  return followups.map((followup) => ({
+    ...followup,
+    lastCompletedAt: lastCompletedAt.get(followup.eventBookingId) ?? null,
+  }));
+};
+
 export const listFollowups = async ({
   limit,
   cursor,
@@ -204,14 +238,15 @@ export const listFollowups = async ({
             },
     orderBy: createdAtPaging.orderBy,
     take: limit + 1,
-    select: followupSelect,
+    select: listedFollowupSelect,
   });
-
-  return buildCursorPage({
+  const page = buildCursorPage({
     items: followups,
     limit,
     getCursor: createdAtPaging.getCursor,
   });
+
+  return { ...page, items: await addLastCompletedAt(page.items) };
 };
 
 /** Marks a follow-up of an event done, changes the event's status when one is given, and creates the next follow-up. */

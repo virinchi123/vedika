@@ -4,7 +4,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import type { Response } from "supertest";
 
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import type { StaffRole } from "../src/generated/prisma/client.js";
 import { prisma } from "../src/lib/prisma.js";
 import { packLabels } from "../src/stored-file/stored-file.labels.js";
@@ -22,6 +22,7 @@ import {
 } from "./integration-test-utils.js";
 import { MemoryStorage } from "./memory-storage.js";
 
+const fileBucketName = getFileBucketName();
 const gcsPath = "documents/event-1/pdfs/menu.pdf";
 const voiceNotePath = "walk-ins/event-1/note-1.m4a";
 const voiceNoteLabels = { eventBookingId: "event-1", documentKind: "voice-note", operationId: "note-1" };

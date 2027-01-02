@@ -612,6 +612,7 @@ describe("business routes", () => {
       ["GET /followups", "eventBookingId"],
       ["GET /followups", "serviceProviderId"],
       ["GET /payments", "serviceId"],
+      ["GET /payments", "eventBookingId"],
     ] as const) {
       await assertRejected(route, { query: `?${fieldName}=%00` }, fieldName);
     }

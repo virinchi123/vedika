@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import { packLabels } from "../src/stored-file/stored-file.labels.js";
 import { GoogleStoredFileStorage } from "../src/stored-file/stored-file.storage.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 
+const fileBucketName = getFileBucketName();
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const gcsPath = "documents/event-1/pdfs/file-1.pdf";
 const minutesFromNow = (minutes: number): Date => new Date(Date.now() + minutes * 60_000);

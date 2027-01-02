@@ -30,8 +30,11 @@ export type ServiceProviderPayload = {
   phoneNumber: string | null;
   email: string | null;
   commissionRate: number;
-  serviceCategoryIds?: string[]; // Left out: a new provider has none, and a saved one keeps its own.
+  serviceCategoryIds?: string[]; // Left out: the provider has none.
 };
+
+// A field that is left out keeps its value.
+export type ServiceProviderUpdate = Partial<ServiceProviderPayload>;
 
 export type ServiceProviderListCursor = CreatedAtCursor;
 
@@ -55,7 +58,8 @@ const createServiceProviderCrud = (delegate: Prisma.TransactionClient["servicePr
   createCreatedAtCrudService<
     Omit<ServiceProviderPayload, "serviceCategoryIds">,
     typeof serviceProviderSelect,
-    ServiceProviderRecord
+    ServiceProviderRecord,
+    Prisma.ServiceProviderUpdateInput
   >({
     delegate,
     select: serviceProviderSelect,
@@ -114,10 +118,14 @@ export const listServiceProviders = async (input: ListServiceProvidersInput): Pr
 
 export const updateServiceProvider = (
   id: string,
-  { serviceCategoryIds, ...data }: ServiceProviderPayload,
+  { serviceCategoryIds, ...data }: ServiceProviderUpdate,
 ): Promise<ServiceProviderResponse> =>
   prisma.$transaction(async (tx) => {
-    const serviceProvider = await createServiceProviderCrud(tx.serviceProvider).update(id, data);
+    // Prisma writes nothing when every field is left out. The time makes it write, and so lock the provider.
+    const serviceProvider = await createServiceProviderCrud(tx.serviceProvider).update(id, {
+      ...data,
+      updatedAt: new Date(),
+    });
 
     return serializeServiceProvider(
       serviceCategoryIds === undefined

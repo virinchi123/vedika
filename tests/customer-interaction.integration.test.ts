@@ -1205,6 +1205,123 @@ describe("customer interaction routes", { skip: !customerInteractionTableExists 
     assert.deepEqual(response.body.customerInteraction.eventBookingIds, [eventBooking.id]);
   });
 
+  describe("updating only some fields", () => {
+    const update = (accessToken: string, id: string, body: object) =>
+      api
+        .put(`/customer-interactions/${id}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send(body)
+        .then((response) => response);
+    const read = async (id: string) => {
+      const { interactionType, occurredAt, voiceNote, eventBookings } = await prisma.customerInteraction.findUniqueOrThrow({
+        where: { id },
+        include: { voiceNote: true, eventBookings: { select: { id: true } } },
+      });
+
+      return {
+        interactionType,
+        occurredAt: occurredAt.toISOString(),
+        hasVoiceNote: voiceNote !== null,
+        eventBookingIds: eventBookings.map((eventBooking) => eventBooking.id),
+      };
+    };
+    const tenOClock = "2026-04-19T10:00:00.000Z";
+    const threeOClock = "2026-04-19T15:00:00.000Z";
+
+    it("keeps the type, the time and the events that are left out", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
+      const { id } = await createCustomerInteractionRecord({ occurredAt: tenOClock, eventBookingIds: [eventBooking.id] });
+      let expected: object = await read(id);
+
+      for (const changes of [
+        {},
+        { interactionType: "PHONE_OUT" },
+        { occurredAt: threeOClock },
+        { eventBookingIds: [] },
+      ]) {
+        const response = await update(accessToken, id, changes);
+        expected = { ...expected, ...changes };
+
+        assert.equal(response.status, 200, response.text);
+        assert.deepEqual(await read(id), expected);
+      }
+    });
+
+    it("refuses null for the type and the time", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { id } = await createCustomerInteractionRecord({ occurredAt: tenOClock });
+      const before = await read(id);
+
+      for (const [changes, error] of [
+        [
+          { interactionType: null, occurredAt: threeOClock },
+          "interactionType must be one of WALK_IN, PHONE_IN, PHONE_OUT, MISSED_CALL.",
+        ],
+        [{ interactionType: "PHONE_OUT", occurredAt: null }, "occurredAt must be a string."],
+      ] as const) {
+        const response = await update(accessToken, id, changes);
+
+        assert.deepEqual([response.status, response.body], [400, { error }]);
+        assert.deepEqual(await read(id), before);
+      }
+    });
+
+    it("applies the rule for voice notes to the type that stays", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const walkIn = await createCustomerInteractionRecord({ interactionType: "WALK_IN", voiceNote: {} });
+      const phoneIn = await createCustomerInteractionRecord({ interactionType: "PHONE_IN", voiceNote: {} });
+
+      assert.equal((await update(accessToken, walkIn.id, { occurredAt: threeOClock })).status, 200);
+      assert.deepEqual(await read(walkIn.id), {
+        interactionType: "WALK_IN",
+        occurredAt: threeOClock,
+        hasVoiceNote: true,
+        eventBookingIds: [],
+      });
+
+      assert.equal((await update(accessToken, phoneIn.id, { occurredAt: threeOClock })).status, 400);
+      assert.equal((await update(accessToken, phoneIn.id, { clearVoiceNote: true })).status, 200);
+      assert.equal((await read(phoneIn.id)).hasVoiceNote, false);
+    });
+
+    it("refuses an event for a missed call that stays one", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const eventBooking = await createEventBookingRecord(await createEventBookingReferences());
+      const { id } = await createCustomerInteractionRecord({ interactionType: "MISSED_CALL" });
+
+      const response = await update(accessToken, id, { eventBookingIds: [eventBooking.id] });
+
+      assert.deepEqual(
+        [response.status, response.body],
+        [409, { error: "A missed call can't be tagged.", code: "CALL_MISSED" }],
+      );
+    });
+
+    it("keeps both changes when two people change different fields at the same time", async () => {
+      const accessToken = await registerAndAuthenticate();
+      const { id } = await createCustomerInteractionRecord({ occurredAt: tenOClock });
+      const pending: Array<ReturnType<typeof update>> = [];
+
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "CustomerInteraction" WHERE "id" = ${id} FOR UPDATE`;
+
+        for (const changes of [{ occurredAt: threeOClock }, { interactionType: "PHONE_OUT" }]) {
+          pending.push(update(accessToken, id, changes));
+          await waitForBlockedStatement('SELECT "id" FROM "CustomerInteraction"', pending.length);
+        }
+      });
+
+      assert.deepEqual((await Promise.all(pending)).map(({ status }) => status), [200, 200]);
+      assert.deepEqual(await read(id), {
+        interactionType: "PHONE_OUT",
+        occurredAt: threeOClock,
+        hasVoiceNote: false,
+        eventBookingIds: [],
+      });
+    });
+  });
+
   it("adds a voice note on update when none exists", async () => {
     const accessToken = await registerAndAuthenticate();
     const existingCustomerInteraction = await createCustomerInteractionRecord({

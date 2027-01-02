@@ -169,9 +169,5 @@ export const createCrudValidators = <TPayload, TCursor>({
     parseCreateInput: (value: unknown): TPayload => {
       return parseCreateBody(ensureObject(value, "body"));
     },
-
-    parseUpdateInput: (value: unknown): TPayload => {
-      return parseCreateBody(ensureObject(value, "body"));
-    },
   };
 };

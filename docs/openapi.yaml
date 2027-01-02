@@ -7,12 +7,10 @@ info:
 
     The implementation uses JSON request and response bodies, bearer-token authentication for protected routes,
     opaque cursor pagination for list endpoints, and full-replacement semantics for PUT operations, except those
-    that say they keep omitted fields: `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`,
-    `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted and the linked events when
-    `eventBookingIds` is, `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted,
-    `PUT /event-types/{id}` keeps the colour when `color` is omitted, `PUT /payments/{id}` keeps an omitted `amount`,
-    `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list, and `PUT /service-providers/{id}`
-    keeps the categories when `serviceCategoryIds` is omitted.
+    that say they keep omitted fields: `PUT /service-categories/{id}`, `PUT /customer-interactions/{id}`,
+    `PUT /event-types/{id}`, `PUT /service-packages/{id}` and `PUT /service-providers/{id}` keep every omitted field,
+    `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted, and `PUT /payments/{id}` keeps an
+    omitted `amount`.
 
     Business routes also check the user's roles. Admins and Managers can read and change records. Viewers can only
     read them, except for the event suggestions of a call and the search for event bookings. Everyone else gets 403.
@@ -641,10 +639,11 @@ paths:
     put:
       tags: [Service Packages]
       operationId: updateServicePackage
-      summary: Replace service package
+      summary: Update service package
       description: |
-        Replaces a package's details, and adds and removes files. Everything is saved together or not at all. The switch
-        and the files that aren't listed stay as they are.
+        Changes a package's details, and adds and removes files. Everything is saved together or not at all. A field that
+        is left out keeps its value, so two requests that change different fields both take effect. The switch and the
+        files that aren't listed stay as they are.
 
         The same request can be sent again: a path that the package already has is not added a second time, and an id in
         `removeFileIds` that no longer exists is ignored. Only the record of a file is removed, not the stored file.
@@ -1268,13 +1267,14 @@ paths:
     put:
       tags: [Event Types]
       operationId: updateEventType
-      summary: Replace event type
+      summary: Update event type
       description: |
-        Replaces the name and the base type of an event type. Both are always required. Its place in the list, and
-        whether it is enabled, stay the same.
+        Changes the name, the base type and the colour of an event type. A field that is left out keeps its value, so two
+        requests that change different fields both take effect. Its place in the list, and whether it is enabled, stay
+        the same.
 
-        Without a `color` it keeps its colour. Only an Admin can change it. Anyone who can change event types can send
-        the colour that the event type already has.
+        Only an Admin can change the colour. Anyone who can change event types can send the colour that the event type
+        already has.
       security:
         - bearerAuth: []
       parameters:
@@ -1284,7 +1284,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/EventTypeRequest'
+              $ref: '#/components/schemas/EventTypeUpdateRequest'
       responses:
         '200':
           description: Event type updated
@@ -1442,11 +1442,12 @@ paths:
     put:
       tags: [Service Providers]
       operationId: updateServiceProvider
-      summary: Replace service provider
+      summary: Update service provider
       description: |
-        Replaces a service provider. `name` is required and blank optional strings become null.
+        Changes a service provider. A field that is left out keeps its value, so two requests that change different fields
+        both take effect. `phoneNumber` and `email` are cleared with null or a blank string.
 
-        Omitting `serviceCategoryIds` keeps the provider's categories. The provider can keep a category that has been
+        `serviceCategoryIds` replaces all categories of the provider. The provider can keep a category that has been
         disabled, but can't be given one: that gets 409 with a message that names it. An unknown one gets 404.
       security:
         - bearerAuth: []
@@ -1457,7 +1458,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ServiceProviderRequest'
+              $ref: '#/components/schemas/ServiceProviderUpdateRequest'
       responses:
         '200':
           description: Service provider updated
@@ -3005,14 +3006,15 @@ paths:
     put:
       tags: [Customer Interactions]
       operationId: updateCustomerInteraction
-      summary: Replace customer interaction
+      summary: Update customer interaction
       description: |
-        Replaces a customer interaction.
+        Changes a customer interaction. A field that is left out keeps its value, so two requests that change different
+        fields both take effect.
 
-        This route replaces the full `eventBookingIds` set instead of appending to it. Omitting it keeps the set.
+        This route replaces the full `eventBookingIds` set instead of appending to it.
         An interaction belongs to one event booking at most. One from before this rule can keep the several that it
         has, but gets no new one. Whether it is a missed call counts as this request leaves it.
-        `voiceNote` is allowed only when `interactionType` is `WALK_IN`.
+        `voiceNote` is allowed only when `interactionType` is `WALK_IN`, or is left out and the interaction is a walk-in.
         Omitting `voiceNote` preserves the existing voice note, `voiceNote: null` also preserves it,
         and `clearVoiceNote: true` removes the existing voice note.
       security:
@@ -4231,7 +4233,7 @@ components:
 
     ServicePackageUpdateRequest:
       type: object
-      required: [name, serviceCategoryId, serviceGradeId, vendorPrice, customerPrice]
+      description: A field that is left out keeps its value. Only `comments` can be null.
       properties:
         name:
           type: string
@@ -4715,6 +4717,24 @@ components:
             - $ref: '#/components/schemas/EventTypeColor'
           description: Only an Admin can choose it. Can be left out, but not `null`.
 
+    EventTypeUpdateRequest:
+      type: object
+      description: A field that is left out keeps its value. None can be null.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed, without zero-width spaces, and stored as Unicode NFC. Control characters return 400. Unique across all base types, ignoring capitals.
+        eventBaseTypeId:
+          type: string
+          minLength: 1
+          description: An enabled base type. An event type can keep a base type that was disabled later.
+        color:
+          allOf:
+            - $ref: '#/components/schemas/EventTypeColor'
+          description: Only an Admin can change it.
+
     EventTypeChangesRequest:
       type: object
       description: Needs at least one item in `order` or `update`. Either list can be left out.
@@ -4801,8 +4821,35 @@ components:
         serviceCategoryIds:
           type: array
           description: |
-            The service categories that the provider works in; duplicates are ignored. Omitted becomes an empty array when
-            the provider is created, and keeps the present ones when it is replaced.
+            The service categories that the provider works in; duplicates are ignored. Omitted becomes an empty array.
+          items:
+            type: string
+            minLength: 1
+
+    ServiceProviderUpdateRequest:
+      type: object
+      description: A field that is left out keeps its value. Only `phoneNumber` and `email` can be null.
+      properties:
+        name:
+          type: string
+          minLength: 1
+        phoneNumber:
+          type: string
+          nullable: true
+        email:
+          type: string
+          format: email
+          nullable: true
+        commissionRate:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 100
+          description: Percentage commission rate from 0 to 100 inclusive. Decimal values are allowed.
+        serviceCategoryIds:
+          type: array
+          description: |
+            The service categories that the provider works in; duplicates are ignored. An empty array removes them all.
           items:
             type: string
             minLength: 1
@@ -5927,7 +5974,7 @@ components:
 
     CustomerInteractionUpdateRequest:
       type: object
-      required: [interactionType, occurredAt]
+      description: A field that is left out keeps its value. Only `voiceNote` can be null.
       properties:
         interactionType:
           $ref: '#/components/schemas/CustomerInteractionType'

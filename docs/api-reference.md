@@ -54,13 +54,9 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
   - `defaultStartTime` responses use `HH:mm:ss`
   - `defaultStartTime` requests accept `HH:mm` or `HH:mm:ss`
 - `PUT` endpoints are full replacements, except those that say they keep omitted fields:
-  - `PUT /service-categories/{id}` keeps an omitted `name` or `enabled`
-  - `PUT /customer-interactions/{id}` keeps the voice note when `voiceNote` is omitted, and the linked events when `eventBookingIds` is
+  - `PUT /service-categories/{id}`, `PUT /customer-interactions/{id}`, `PUT /event-types/{id}`, `PUT /service-packages/{id}` and `PUT /service-providers/{id}` keep every omitted field
   - `PUT /event-bookings/{id}` keeps the event status when `eventStatusId` is omitted
-  - `PUT /event-types/{id}` keeps the colour when `color` is omitted
   - `PUT /payments/{id}` keeps an omitted `amount`
-  - `PUT /service-packages/{id}` keeps the files that `removeFileIds` doesn't list
-  - `PUT /service-providers/{id}` keeps the categories when `serviceCategoryIds` is omitted
 - Blank optional strings are usually normalized to `null`.
 - Omitted relationship arrays behave as empty arrays for:
   - `serviceProviderIds` on event-booking create, with or without a call
@@ -776,17 +772,18 @@ Creates a service package, which is enabled. The package and its files are saved
 
 ### PUT /service-packages/{id}
 
-Replaces a package's details, and adds and removes files. Everything is saved together or not at all. The switch stays as it is.
+Changes a package's details, and adds and removes files. Everything is saved together or not at all. A field that is left out keeps its value, so two requests that change different fields both take effect. The switch stays as it is.
 
 - Auth: bearer access token required
 - Path params:
   - `id: string`
-- Request body: the same as for `POST /service-packages`, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
+- Request body: the fields of `POST /service-packages`, all optional, and `removeFileIds`, an optional list of the ids of files to remove. Files that aren't listed stay as they are.
 - The same request can be sent again: a path that the package already has is not added a second time, and an id in `removeFileIds` that no longer exists is ignored.
 - Only the record of a file is removed. Delete the stored file with `POST /stored-files/deletions`.
 - A package keeps a category or grade that has been disabled, until it moves to another. It can't move while an event uses it.
 - Success `200`: `servicePackage`, in the same shape as an item of `GET /service-packages`. Added files follow the ones that are there.
-- Common errors: the same as for `POST /service-packages`, apart from these:
+- A name, category or grade that is sent is checked together with the ones that stay.
+- Common errors: the same as for `POST /service-packages`, but none for a field that is left out, and apart from these:
   - `400` with `servicePackageId must not contain control characters.`
   - `400` with a message such as `removeFileIds must be an array.` or `removeFileIds[0] is required.`
   - `404` with `Service package not found.`
@@ -1354,9 +1351,9 @@ Puts event types in a new order, and enables or disables them. Every change in t
 
 ### PUT /event-types/{id}
 
-Replaces the name and the base type of an event type. Both are always required. Its place in the list, and whether it is enabled, stay the same.
+Changes the name, the base type and the colour of an event type. A field that is left out keeps its value, so two requests that change different fields both take effect. Its place in the list, and whether it is enabled, stay the same.
 
-An event type keeps its colour when `color` is left out. Only an Admin can change it. Anyone who can change event types can send the colour that the event type already has.
+Only an Admin can change the colour. Anyone who can change event types can send the colour that the event type already has.
 
 - Auth: bearer access token required
 - Path params:
@@ -1536,7 +1533,7 @@ Creates a service provider. Email addresses are normalized to lowercase, blank o
 
 ### PUT /service-providers/{id}
 
-Replaces a service provider record. `name` and `commissionRate` are required; blank optional strings become `null`. `serviceCategoryIds` replaces all categories of the provider, and omitting it keeps them.
+Changes a service provider. A field that is left out keeps its value, so two requests that change different fields both take effect. `phoneNumber` and `email` are cleared with `null` or a blank string. `serviceCategoryIds` replaces all categories of the provider.
 
 - Auth: bearer access token required
 - Path params:
@@ -1571,7 +1568,7 @@ Replaces a service provider record. `name` and `commissionRate` are required; bl
 ```
 
 - Common errors:
-  - `400` invalid or missing `name`, invalid optional fields, or invalid/missing `commissionRate`
+  - `400` invalid `name`, `phoneNumber`, `email`, or `commissionRate`. `name` and `commissionRate` can't be `null`.
   - `400` with `serviceCategoryIds must be an array.`, or with a message naming `serviceCategoryIds[0]`, for example, when that id is invalid
   - `400` with `serviceProviderId must not contain control characters.`
   - `401` missing or invalid bearer token
@@ -3072,7 +3069,7 @@ Creates a customer interaction, with at most one event booking. Omitted `eventBo
 
 ### PUT /customer-interactions/{id}
 
-Replaces a customer interaction. This route replaces the full `eventBookingIds` set instead of appending to it, and omitting `eventBookingIds` keeps the set. Whether the interaction is a missed call counts as this request leaves it. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
+Changes a customer interaction. A field that is left out keeps its value, so two requests that change different fields both take effect. This route replaces the full `eventBookingIds` set instead of appending to it. Whether the interaction is a missed call, or a walk-in, counts as this request leaves it. `voiceNote` is only allowed for `WALK_IN`, omitting or sending `null` preserves the existing voice note, and `clearVoiceNote: true` removes it.
 
 - Auth: bearer access token required
 - Path params:

@@ -555,7 +555,7 @@ describe("a package that an event uses", () => {
       pending = savePackage(accessToken, { ...gold, serviceCategoryId: "sound", serviceGradeId: "b" });
       // supertest sends a request only when something waits for it.
       void pending.then(() => undefined);
-      await waitForBlockedStatement('SELECT "serviceCategoryId", "serviceGradeId" FROM "ServicePackage"');
+      await waitForBlockedStatement('SELECT "serviceCategoryId", "serviceGradeId", "name" FROM "ServicePackage"');
     });
 
     const response = await pending!;

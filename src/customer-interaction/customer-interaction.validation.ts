@@ -123,7 +123,7 @@ const parseCreateCustomerInteractionPayload = (
 const parseUpdateCustomerInteractionPayload = (
   payload: Record<string, unknown>,
 ): UpdateCustomerInteractionInput => {
-  const interactionType = parseInteractionType(payload.interactionType);
+  const interactionType = parseIfSent(payload, "interactionType", parseInteractionType);
   const voiceNote = parseUpdateVoiceNoteInput(payload.voiceNote);
   const clearVoiceNote = parseOptionalBoolean(
     payload.clearVoiceNote,
@@ -139,7 +139,7 @@ const parseUpdateCustomerInteractionPayload = (
 
   return {
     interactionType,
-    occurredAt: parseRequiredDateTime(payload.occurredAt, "occurredAt"),
+    occurredAt: parseIfSent(payload, "occurredAt", parseRequiredDateTime),
     eventBookingIds: parseIfSent(payload, "eventBookingIds", parseIds),
     voiceNote,
     clearVoiceNote,

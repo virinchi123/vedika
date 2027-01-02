@@ -11,9 +11,21 @@ import {
 } from "../lib/crud-validation.js";
 import { parseDisplayName } from "../lib/display-name.js";
 import { eventTypeColors } from "./event-type.colors.js";
-import type { EventTypeChanges, EventTypePayload } from "./event-type.service.js";
+import type { EventTypeChanges, EventTypePayload, EventTypeUpdate } from "./event-type.service.js";
 
 export const parseEventTypeId = (value: unknown): string => parseId(value, "eventTypeId");
+
+const parseName = (value: unknown): string => parseDisplayName(value, "Event type name");
+
+const parseBaseTypeId = (value: unknown): string => {
+  const eventBaseTypeId = parseOptionalId(value, "eventBaseTypeId");
+
+  if (eventBaseTypeId === null) {
+    throw new HttpError(400, "eventBaseTypeId is required.");
+  }
+
+  return eventBaseTypeId;
+};
 
 const parseColor = (value: unknown): EventTypeColor => {
   const color = eventTypeColors.find((option) => option === value);
@@ -25,16 +37,24 @@ const parseColor = (value: unknown): EventTypeColor => {
   return color;
 };
 
-export const parseEventTypeInput = (value: unknown): EventTypePayload => {
+export const parseCreateEventTypeInput = (value: unknown): EventTypePayload => {
   const body = ensureObject(value, "body");
-  const name = parseDisplayName(body.name, "Event type name");
-  const eventBaseTypeId = parseOptionalId(body.eventBaseTypeId, "eventBaseTypeId");
 
-  if (eventBaseTypeId === null) {
-    throw new HttpError(400, "eventBaseTypeId is required.");
-  }
+  return {
+    name: parseName(body.name),
+    eventBaseTypeId: parseBaseTypeId(body.eventBaseTypeId),
+    color: parseIfSent(body, "color", parseColor),
+  };
+};
 
-  return { name, eventBaseTypeId, color: parseIfSent(body, "color", parseColor) };
+export const parseUpdateEventTypeInput = (value: unknown): EventTypeUpdate => {
+  const body = ensureObject(value, "body");
+
+  return {
+    name: parseIfSent(body, "name", parseName),
+    eventBaseTypeId: parseIfSent(body, "eventBaseTypeId", parseBaseTypeId),
+    color: parseIfSent(body, "color", parseColor),
+  };
 };
 
 const parseUpdate = (value: unknown, itemName: string): EventTypeChanges["update"][number] => {

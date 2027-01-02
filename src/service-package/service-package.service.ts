@@ -67,6 +67,9 @@ export type ServicePackagePayload = PackageCombination & {
   comments: string | null;
 };
 
+// A field that is left out keeps its value.
+export type ServicePackageUpdate = Partial<ServicePackagePayload>;
+
 const servicePackageNotFound = (): HttpError => new HttpError(404, "Service package not found.");
 
 const serializeServicePackage = ({
@@ -149,21 +152,28 @@ export const createServicePackage = ({
 
 export const updateServicePackage = (
   id: string,
-  { addFiles, removeFileIds, ...data }: ServicePackagePayload & PackageFileChanges,
+  { addFiles, removeFileIds, ...data }: ServicePackageUpdate & PackageFileChanges,
 ): Promise<ServicePackageResponse> =>
   savePackage(async (transactionClient) => {
-    const [current] = await transactionClient.$queryRaw<PackageCombination[]>`
-      SELECT "serviceCategoryId", "serviceGradeId" FROM "ServicePackage" WHERE "id" = ${id} FOR NO KEY UPDATE
+    const [current] = await transactionClient.$queryRaw<Array<PackageCombination & { name: string }>>`
+      SELECT "serviceCategoryId", "serviceGradeId", "name" FROM "ServicePackage" WHERE "id" = ${id} FOR NO KEY UPDATE
     `;
 
     if (current === undefined) {
       throw servicePackageNotFound();
     }
 
-    await assertCanMove(transactionClient, id, data, current);
-    await assertCombinationAllowed(transactionClient, data, current);
-    await assertNotTaken(transactionClient, data, id);
-    await transactionClient.servicePackage.update({ where: { id }, data, select: { id: true } });
+    // The rules compare these three with other packages, so they need the ones that stay too.
+    const next = {
+      name: data.name ?? current.name,
+      serviceCategoryId: data.serviceCategoryId ?? current.serviceCategoryId,
+      serviceGradeId: data.serviceGradeId ?? current.serviceGradeId,
+    };
+
+    await assertCanMove(transactionClient, id, next, current);
+    await assertCombinationAllowed(transactionClient, next, current);
+    await assertNotTaken(transactionClient, next, id);
+    await transactionClient.servicePackage.update({ where: { id }, data: { ...data, ...next }, select: { id: true } });
     await savePackageFiles(transactionClient, id, { addFiles, removeFileIds });
 
     return id;

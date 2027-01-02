@@ -37,6 +37,9 @@ export type EventTypePayload = {
   color: EventTypeColor | undefined; // Undefined when it is left out.
 };
 
+// A field that is left out keeps its value.
+export type EventTypeUpdate = Partial<EventTypePayload>;
+
 type SaveOptions = { mayChooseColor: boolean };
 
 export type EventTypeChanges = {
@@ -177,14 +180,14 @@ export const createEventType = (
 
 export const updateEventType = (
   id: string,
-  data: EventTypePayload,
+  data: EventTypeUpdate,
   { mayChooseColor }: SaveOptions,
 ): Promise<EventTypeResponse> =>
   prisma.$transaction(async (transactionClient) => {
     const current = await lockEventTypes(transactionClient);
     const { eventBaseType, color } = findEventType(current, id);
     assertColorAllowed(color, data.color, mayChooseColor);
-    const nextBaseType = await lockEventBaseType(transactionClient, data.eventBaseTypeId);
+    const nextBaseType = await lockEventBaseType(transactionClient, data.eventBaseTypeId ?? eventBaseType.id);
 
     if (!nextBaseType.enabled && nextBaseType.id !== eventBaseType.id) {
       throw baseTypeDisabledError(409);

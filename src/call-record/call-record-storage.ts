@@ -1,6 +1,6 @@
 import { Storage } from "@google-cloud/storage";
 
-import { fileBucketName } from "../config/storage.js";
+import { getFileBucketName } from "../config/storage.js";
 
 /** The label with the time of the call, written on the file by whoever stores it later than the call. */
 export const recordedAtLabel = "recordedAt";
@@ -72,7 +72,7 @@ export class GoogleCloudCallRecordStorage implements CallRecordStorage {
   constructor(private readonly storage?: Storage) {}
 
   async *listObjects(prefix: string): AsyncIterable<CallRecordingObject> {
-    const bucket = (this.storage ?? new Storage()).bucket(fileBucketName);
+    const bucket = (this.storage ?? new Storage()).bucket(getFileBucketName());
     let pageToken: string | undefined;
 
     do {

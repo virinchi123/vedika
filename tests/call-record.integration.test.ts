@@ -4,7 +4,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { generateKeyPair, SignJWT, jwtVerify } from "jose";
 
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import { prisma } from "../src/lib/prisma.js";
 import {
   resetGoogleIdentityForTesting,
@@ -29,6 +29,8 @@ import {
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
 } from "./integration-test-utils.js";
+
+const fileBucketName = getFileBucketName();
 
 class FakeCallRecordStorage implements CallRecordStorage {
   constructor(private readonly objectsByPrefix: Map<string, CallRecordingObject[]>) {}

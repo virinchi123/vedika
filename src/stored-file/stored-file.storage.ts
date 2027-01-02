@@ -1,6 +1,6 @@
 import { ApiError, IdempotencyStrategy, Storage, type File } from "@google-cloud/storage";
 
-import { fileBucketName } from "../config/storage.js";
+import { getFileBucketName } from "../config/storage.js";
 import { downloadTokenLabelName, packedLabelName, packLabels, unpackLabels } from "./stored-file.labels.js";
 
 export type StoredFile = {
@@ -72,7 +72,7 @@ export class GoogleStoredFileStorage implements StoredFileStorage {
     // With its default strategy the library turns retries off for the whole client during some changes, and overlapping
     // changes can leave them off. Every request here is safe to repeat.
     this.storage ??= new Storage({ retryOptions: { idempotencyStrategy: IdempotencyStrategy.RetryAlways } });
-    return this.storage.bucket(fileBucketName);
+    return this.storage.bucket(getFileBucketName());
   }
 
   async list(prefix: string): Promise<StoredObject[]> {

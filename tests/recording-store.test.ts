@@ -10,10 +10,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { CRC32C } from "@google-cloud/storage";
 
 import { GoogleCloudCallRecordStorage } from "../src/call-record/call-record-storage.js";
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import { GoogleRecordingStore } from "../src/recording-fetch/recording-store.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 
+const fileBucketName = getFileBucketName();
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const path = "call-recordings/incoming/2026/12/29/call-1__9876500001__9876500002.mp3";
 const recordedAt = new Date("2026-12-29T08:15:15.852Z");

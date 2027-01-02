@@ -157,11 +157,7 @@ The production container comes from:
 
 The Docker build installs the pinned Yarn dependencies, builds TypeScript, and
 copies `dist`, `prisma`, and the runtime Prisma configuration into the runtime
-image. Production starts with `node dist/server.js`.
-
-Do not use `yarn start` as the production container entrypoint. It currently
-sets localhost Eventarc values for local testing. The Dockerfile intentionally
-bypasses that script.
+image. Production starts with `node dist/server.js`, without Yarn.
 
 `gcloud run deploy --source` uploads the operator's local filesystem according
 to `.gcloudignore`; it does not mean "deploy the current remote Git commit."

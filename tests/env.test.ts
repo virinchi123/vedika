@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 
-const args = [
-  "--import",
-  "tsx",
-  "--input-type=module",
-  "--eval",
+const argsFor = (code: string): string[] => ["--import", "tsx", "--input-type=module", "--eval", code];
+
+const args = argsFor(
   'const { appConfig } = await import("./src/config/app.ts"); console.log(JSON.stringify(appConfig));',
-];
+);
 
 const optionsFor = (environment: Record<string, string>) => ({
   cwd: new URL("..", import.meta.url),
@@ -106,6 +104,56 @@ describe("the settings for fetching recordings", () => {
         { ...plivo, PLIVO_FETCH_FROM: day },
         "PLIVO_FETCH_FROM must be a day that exists, written as YYYY-MM-DD.",
       );
+    }
+  });
+});
+
+describe("FILE_BUCKET_NAME", () => {
+  const productionName = "vedika-494214.firebasestorage.app";
+  const notSet: Record<string, string>[] = [{}, { FILE_BUCKET_NAME: "" }, { FILE_BUCKET_NAME: " " }];
+  const readNameArgs = argsFor(
+    'const { getFileBucketName } = await import("./src/config/storage.ts"); console.log(getFileBucketName());',
+  );
+  const readName = (environment: Record<string, string>): string =>
+    execFileSync(process.execPath, readNameArgs, optionsFor(environment)).trimEnd();
+
+  it("is used when it is set", () => {
+    for (const nodeEnv of ["development", "production", "test"]) {
+      assert.equal(readName({ NODE_ENV: nodeEnv, FILE_BUCKET_NAME: "made-up-files" }), "made-up-files", nodeEnv);
+    }
+  });
+
+  it("has a default in production, and another one in tests", () => {
+    for (const environment of notSet) {
+      assert.equal(readName({ ...environment, NODE_ENV: "production" }), productionName);
+      assert.equal(readName({ ...environment, NODE_ENV: "test" }), "vedika-test-files");
+    }
+  });
+
+  it("isn't needed to start elsewhere, only to use the storage", () => {
+    const useStorageArgs = argsFor(`
+      await import("./src/app.ts");
+      const { GoogleStoredFileStorage } = await import("./src/stored-file/stored-file.storage.ts");
+      const { GoogleRecordingStore } = await import("./src/recording-fetch/recording-store.ts");
+      const { GoogleCloudCallRecordStorage } = await import("./src/call-record/call-record-storage.ts");
+      const { parseStorageFinalizedEvent } = await import("./src/call-record/call-record-event.validation.ts");
+      const event = { bucket: "made-up-files", name: "call-recordings/incoming/a.mp3" };
+      const uses = [
+        async () => new GoogleStoredFileStorage().find("a.pdf"),
+        async () => new GoogleRecordingStore().save({ path: "a.mp3", recordedAt: new Date(), durationMs: null }),
+        async () => new GoogleCloudCallRecordStorage().listObjects("").next(),
+        async () => parseStorageFinalizedEvent("google.cloud.storage.object.v1.finalized", event),
+      ];
+      const results = await Promise.allSettled(uses.map((use) => use()));
+      console.log(JSON.stringify(results.map(({ status, reason }) => reason?.message ?? status)));
+    `);
+
+    for (const environment of [...notSet, { NODE_ENV: "development" }]) {
+      // Nothing listens there, so no request can leave this computer.
+      const options = optionsFor({ ...environment, STORAGE_EMULATOR_HOST: "http://127.0.0.1:9" });
+      const messages: unknown = JSON.parse(execFileSync(process.execPath, useStorageArgs, options));
+
+      assert.deepEqual(messages, Array(4).fill("FILE_BUCKET_NAME must be set to use the file storage."));
     }
   });
 });

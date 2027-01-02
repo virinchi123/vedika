@@ -3,11 +3,12 @@ import { execFile } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import { fileBucketName } from "../src/config/storage.js";
+import { getFileBucketName } from "../src/config/storage.js";
 import { removeDownloadTokens } from "../src/stored-file/remove-download-tokens.js";
 import { GoogleStoredFileStorage } from "../src/stored-file/stored-file.storage.js";
 import { connectToFakeGoogleStorage, startFakeGoogleStorage, type FakeGoogleStorage } from "./fake-google-storage.js";
 
+const fileBucketName = getFileBucketName();
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const withoutToken = "documents/event-1/pdfs/file-1.pdf";
 const withToken = ["call-recordings/incoming/call-1.m4a", "documents/event-1/pdfs/file-2.pdf", "other/a.pdf"];
@@ -93,7 +94,7 @@ describe("removeDownloadTokens", () => {
 
 describe("the remove-download-tokens command", () => {
   // Runs as in production, without the server's settings. The fake is in this process, so the command can't block it.
-  const runCommand = (args: string[]) =>
+  const runCommand = (args: string[], environment: Record<string, string> = {}) =>
     new Promise<{ status: unknown; stdout: string; stderr: string }>((resolve) => {
       execFile(
         process.execPath,
@@ -101,7 +102,13 @@ describe("the remove-download-tokens command", () => {
         {
           cwd: new URL("..", import.meta.url),
           timeout: 20_000,
-          env: { PATH: process.env.PATH, NODE_ENV: "production", STORAGE_EMULATOR_HOST: google.url },
+          env: {
+            PATH: process.env.PATH,
+            NODE_ENV: "production",
+            FILE_BUCKET_NAME: fileBucketName,
+            STORAGE_EMULATOR_HOST: google.url,
+            ...environment,
+          },
         },
         (error, stdout, stderr) => resolve({ status: error === null ? 0 : error.code, stdout, stderr }),
       );
@@ -154,5 +161,14 @@ describe("the remove-download-tokens command", () => {
       stdout: "",
       stderr: "File storage could not be reached. Error code: 403.\n",
     });
+  });
+
+  it("names the setting that is missing outside production", async () => {
+    assert.deepEqual(await runCommand(["--confirm"], { NODE_ENV: "development", FILE_BUCKET_NAME: "" }), {
+      status: 1,
+      stdout: "",
+      stderr: "File storage could not be reached. Error code: ERR_FILE_BUCKET_NAME_NOT_SET.\n",
+    });
+    assert.deepEqual(google.apiRequests, []);
   });
 });

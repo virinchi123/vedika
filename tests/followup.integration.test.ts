@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import pg from "pg";
+
 import { FollowupType } from "../src/generated/prisma/enums.js";
 import { prisma } from "../src/lib/prisma.js";
+import { assertAnswer, createEventBooking, createFollowup } from "./event-test-utils.js";
 import {
   api,
+  authenticateAs,
   registerAndAuthenticate,
   setupIntegrationTestLifecycle,
 } from "./integration-test-utils.js";
@@ -504,5 +508,155 @@ describe("followup routes", { skip: !followupTableExists }, () => {
 
     assert.equal(response.status, 404);
     assert.equal(response.body.error, "Followup not found.");
+  });
+});
+
+describe("the event of a listed follow-up", { skip: !followupTableExists }, () => {
+  type ListedFollowup = { id: string; eventBooking: object | null; lastCompletedAt: string | null };
+
+  const list = async (accessToken: string, query: object = {}): Promise<ListedFollowup[]> => {
+    const response = await api.get("/followups").query(query).set("Authorization", `Bearer ${accessToken}`);
+    assertAnswer(response, 200);
+
+    return response.body.followups;
+  };
+  const markDone = async (accessToken: string, id: string): Promise<string> => {
+    assertAnswer(await api.post(`/followups/${id}/done`).set("Authorization", `Bearer ${accessToken}`), 200);
+    const { completedAt } = await prisma.followup.findUniqueOrThrow({ where: { id } });
+
+    return completedAt!.toISOString();
+  };
+  const createServiceFollowup = async (details: { eventBookingId?: string; completedAt?: Date } = {}) => {
+    const { id: serviceProviderId } = await prisma.serviceProvider.create({
+      data: { name: `Vendor ${crypto.randomUUID()}`, commissionRate: 10 },
+    });
+
+    return prisma.followup.create({
+      data: { type: "SERVICE", dueDate: new Date("2030-01-05"), serviceProviderId, ...details },
+    });
+  };
+
+  it("comes with the follow-up, and only in the list", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventBookingId = await createEventBooking("PURSUIT", { phoneNumber2: "9876543211" });
+    const { eventStatusId } = await prisma.eventBooking.findUniqueOrThrow({ where: { id: eventBookingId } });
+    const id = await createFollowup(eventBookingId, "2030-01-05");
+
+    const [followup] = await list(accessToken);
+    const { eventBooking, lastCompletedAt, ...rest } = followup!;
+
+    assert.deepEqual(eventBooking, {
+      id: eventBookingId,
+      customerName: "Priya Sharma",
+      bookingStart: "2027-04-20T10:00:00.000Z",
+      phoneNumber1: "9876543210",
+      eventStatusId,
+    });
+    assert.equal(lastCompletedAt, null);
+    assertAnswer(await api.get(`/followups/${id}`).set("Authorization", `Bearer ${accessToken}`), 200, {
+      followup: rest,
+    });
+
+    const created = await api
+      .post("/followups")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ dueDate: "2030-01-08T00:00:00.000Z", type: "BOOKING", eventBookingId });
+    assertAnswer(created, 201);
+    assert.deepEqual(Object.keys(created.body.followup).sort(), Object.keys(rest).sort());
+  });
+
+  it("tells when it was last followed up, also after the next date is moved", async () => {
+    const accessToken = await authenticateAs("MANAGER");
+    const eventBookingId = await createEventBooking("PURSUIT");
+    const neverFollowedUp = await createFollowup(await createEventBooking("PURSUIT"), "2030-01-05");
+    const readLast = async () =>
+      Object.fromEntries((await list(accessToken)).map(({ id, lastCompletedAt }) => [id, lastCompletedAt]));
+    const readOpenId = async () =>
+      (await prisma.followup.findFirstOrThrow({ where: { eventBookingId, completedAt: null } })).id;
+    const firstId = await createFollowup(eventBookingId, "2030-01-05");
+
+    assert.deepEqual(await readLast(), { [firstId]: null, [neverFollowedUp]: null });
+
+    const firstDone = await markDone(accessToken, firstId);
+    const secondId = await readOpenId();
+    assert.deepEqual(await readLast(), { [secondId]: firstDone, [neverFollowedUp]: null });
+
+    const { updatedAt } = await prisma.eventBooking.findUniqueOrThrow({ where: { id: eventBookingId } });
+    assertAnswer(
+      await api
+        .patch(`/event-bookings/${eventBookingId}`)
+        .set("Authorization", `Bearer ${accessToken}`)
+        .send({ baseUpdatedAt: updatedAt, nextFollowupDate: "2030-02-01" }),
+      200,
+    );
+    const moved = await prisma.followup.findUniqueOrThrow({ where: { id: secondId } });
+    assert.equal(moved.dueDate.toISOString(), "2030-02-01T00:00:00.000Z");
+    assert.deepEqual(await readLast(), { [secondId]: firstDone, [neverFollowedUp]: null });
+
+    const secondDone = await markDone(accessToken, secondId);
+    assert.ok(secondDone > firstDone);
+    assert.deepEqual(await readLast(), { [await readOpenId()]: secondDone, [neverFollowedUp]: null });
+  });
+
+  it("isn't last followed up by a done follow-up of a service provider", async () => {
+    const accessToken = await authenticateAs("VIEWER");
+    const eventBookingId = await createEventBooking("PURSUIT");
+    const id = await createFollowup(eventBookingId, "2030-01-05", { number: 2 });
+    await createServiceFollowup({ eventBookingId, completedAt: new Date("2029-12-02T10:00:00.000Z") });
+
+    assert.deepEqual((await list(accessToken)).map((each) => [each.id, each.lastCompletedAt]), [[id, null]]);
+
+    await createFollowup(eventBookingId, "2029-12-01", {
+      number: 1,
+      completedAt: new Date("2029-12-01T10:00:00.000Z"),
+    });
+
+    assert.deepEqual(
+      (await list(accessToken)).map((each) => [each.id, each.lastCompletedAt]),
+      [[id, "2029-12-01T10:00:00.000Z"]],
+    );
+  });
+
+  it("is null without an event, and so is the time", async () => {
+    const accessToken = await authenticateAs("VIEWER");
+    const { id } = await createServiceFollowup();
+
+    assert.deepEqual(
+      (await list(accessToken)).map((each) => [each.id, each.eventBooking, each.lastCompletedAt]),
+      [[id, null, null]],
+    );
+  });
+
+  it("takes as many reads for many events as for one, and none for the times of a page without events", async (context) => {
+    const accessToken = await authenticateAs("VIEWER");
+    const { query } = pg.Pool.prototype;
+    const spy = context.mock.method(pg.Pool.prototype, "query", function (this: pg.Pool, ...args: unknown[]) {
+      return Reflect.apply(query, this, args) as unknown;
+    });
+    const countReads = async (type: FollowupType, expectedFollowups: number) => {
+      spy.mock.resetCalls();
+      assert.equal((await list(accessToken, { type })).length, expectedFollowups);
+      const statements = spy.mock.calls.map(({ arguments: [statement] }) => JSON.stringify(statement));
+
+      return {
+        all: statements.length,
+        followups: statements.filter((statement) => statement.includes('\\"Followup\\"')).length,
+      };
+    };
+    const addEvent = async () => {
+      const eventBookingId = await createEventBooking("PURSUIT");
+      await createFollowup(eventBookingId, "2030-01-05", { number: 1, completedAt: new Date() });
+      await createFollowup(eventBookingId, "2030-01-08", { number: 2 });
+    };
+    await createServiceFollowup();
+    await addEvent();
+    const forOne = await countReads("BOOKING", 1);
+
+    await addEvent();
+    await addEvent();
+
+    assert.equal(forOne.followups, 2);
+    assert.deepEqual(await countReads("BOOKING", 3), forOne);
+    assert.equal((await countReads("SERVICE", 1)).followups, 1);
   });
 });

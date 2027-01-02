@@ -2044,7 +2044,7 @@ paths:
       tags: [Payments]
       operationId: listPayments
       summary: List payments
-      description: Returns payments in descending created-at order using cursor pagination. Removed payments are left out. When `serviceId` is supplied, it filters to payments for that exact service.
+      description: Returns payments in descending created-at order using cursor pagination. Removed payments are left out. `serviceId` and `eventBookingId` filter to the payments of that exact service or of all services of that exact event. With both, both must hold.
       security:
         - bearerAuth: []
       parameters:
@@ -2056,6 +2056,12 @@ paths:
           schema:
             type: string
           description: Exact service-id filter.
+        - name: eventBookingId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Exact event-booking-id filter, for the payments of all services of the event.
       responses:
         '200':
           description: Paginated payments
@@ -6453,6 +6459,37 @@ components:
           nullable: true
           description: When the followup was marked done. Is `null` while it is open.
 
+    ListedFollowup:
+      allOf:
+        - $ref: '#/components/schemas/Followup'
+        - type: object
+          required: [eventBooking, lastCompletedAt]
+          properties:
+            eventBooking:
+              type: object
+              nullable: true
+              description: The event that the followup belongs to, or `null` without one.
+              required: [id, customerName, bookingStart, phoneNumber1, eventStatusId]
+              properties:
+                id:
+                  type: string
+                customerName:
+                  type: string
+                bookingStart:
+                  type: string
+                  format: date-time
+                phoneNumber1:
+                  type: string
+                eventStatusId:
+                  type: string
+            lastCompletedAt:
+              type: string
+              format: date-time
+              nullable: true
+              description: |
+                When the event was last followed up: the latest `completedAt` of its `BOOKING` followups. Is `null` when
+                none of them is done or has that time, and without an event.
+
     FollowupCompletionRequest:
       type: object
       properties:
@@ -6475,6 +6512,6 @@ components:
         followups:
           type: array
           items:
-            $ref: '#/components/schemas/Followup'
+            $ref: '#/components/schemas/ListedFollowup'
         pageInfo:
           $ref: '#/components/schemas/PageInfo'

@@ -61,6 +61,7 @@ export type PaymentResponse = Omit<PaymentRecord, "amount" | "date"> & {
 export type PaymentListCursor = CreatedAtCursor;
 export type ListPaymentsInput = CursorPageParams<PaymentListCursor> & {
   serviceId: string | null;
+  eventBookingId: string | null;
 };
 export type ListPaymentsResponse = CursorListResult<PaymentResponse>;
 
@@ -239,6 +240,7 @@ export const listPayments = async ({
   limit,
   cursor,
   serviceId,
+  eventBookingId,
 }: ListPaymentsInput): Promise<ListPaymentsResponse> => {
   const whereConditions: Prisma.PaymentWhereInput[] = [{ removedAt: null }];
   const cursorWhere = createdAtPaging.buildCursorWhere(cursor);
@@ -250,6 +252,12 @@ export const listPayments = async ({
   if (serviceId !== null) {
     whereConditions.push({
       serviceId,
+    });
+  }
+
+  if (eventBookingId !== null) {
+    whereConditions.push({
+      service: { eventBookingId },
     });
   }
 

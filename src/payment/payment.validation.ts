@@ -101,5 +101,6 @@ export const parseListPaymentsInput = (value: unknown): ListPaymentsInput => {
   return {
     ...pageParams,
     serviceId: parseOptionalId(query.serviceId, "serviceId"),
+    eventBookingId: parseOptionalId(query.eventBookingId, "eventBookingId"),
   };
 };

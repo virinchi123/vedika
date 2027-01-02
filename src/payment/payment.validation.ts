@@ -6,9 +6,10 @@ import {
   ensureRequiredString,
   parseChoice,
   parseId,
+  parseIfSent,
   parseOptionalId,
 } from "../lib/crud-validation.js";
-import { parseDateOnly } from "../lib/date-validation.js";
+import { parseDateOnly, parseRequiredDateTime } from "../lib/date-validation.js";
 import { createdAtPaging, parseCursorPageParams } from "../lib/listing.js";
 import { decimalPattern } from "../lib/money.js";
 import { assertAmountFits, paidTotalKinds } from "./paid-totals.js";
@@ -87,6 +88,7 @@ export const parseUpdatePaymentInput = (value: unknown): PaymentUpdatePayload =>
   return {
     ...parsePaymentDetails(payload),
     amount: payload.amount === undefined ? undefined : parseAmount(payload.amount),
+    baseUpdatedAt: parseIfSent(payload, "baseUpdatedAt", parseRequiredDateTime),
   };
 };
 

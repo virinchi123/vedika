@@ -518,6 +518,7 @@ type PaymentChange = {
   paymentProofFileId?: string | null;
   kind?: unknown;
   requestId?: unknown;
+  baseUpdatedAt?: unknown;
 };
 
 const recordPayment = (accessToken: string, body: PaymentChange) =>
@@ -1091,6 +1092,123 @@ describe("changing a payment", { skip: !paymentTableExists }, () => {
       404,
       "File not found.",
     );
+    assert.deepEqual(await readRecords(), before);
+  });
+});
+
+const readPayment = async (accessToken: string, id: string) => {
+  const response = await api.get(`/payments/${id}`).set("Authorization", `Bearer ${accessToken}`);
+  assert.equal(response.status, 200, response.text);
+
+  return response.body.payment;
+};
+
+const assertPaymentChanged = (response: Response) => {
+  assert.equal(response.status, 409, response.text);
+  assert.deepEqual(response.body, {
+    error: "Someone else has changed this payment. Check it and save again.",
+    code: "PAYMENT_CHANGED",
+  });
+};
+
+describe("changing a payment that was read before", { skip: !paymentTableExists }, () => {
+  const createReadPayment = async () => {
+    const accessToken = await registerAndAuthenticate();
+    const { service } = await createServiceRecord({ customerPaidAmount: "1200.00" });
+    const { id } = await createPaymentRecord({ serviceId: service.id, kind: "CUSTOMER" });
+
+    return { accessToken, serviceId: service.id, id, payment: await readPayment(accessToken, id) };
+  };
+
+  it("saves while the payment is unchanged, and again with the updatedAt of the answer", async () => {
+    const { accessToken, serviceId, id, payment } = await createReadPayment();
+
+    const first = await changePayment(accessToken, id, {
+      serviceId,
+      amount: "1000.00",
+      baseUpdatedAt: payment.updatedAt,
+    });
+    assert.equal(first.status, 200, first.text);
+
+    const second = await changePayment(accessToken, id, {
+      serviceId,
+      amount: "1100.00",
+      baseUpdatedAt: first.body.payment.updatedAt,
+    });
+    assert.equal(second.status, 200, second.text);
+    assert.equal(second.body.payment.amount, "1100.00");
+    assert.deepEqual(await readTotals(serviceId), { customer: "1100.00", commission: null });
+  });
+
+  it("answers with an updatedAt that tells two milliseconds apart", async () => {
+    const { accessToken, serviceId, id } = await createReadPayment();
+    const updatedAt = "2026-04-12T10:00:00.123Z";
+    await prisma.payment.update({ where: { id }, data: { updatedAt } });
+
+    const list = await api
+      .get("/payments")
+      .query({ serviceId })
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    assert.equal(list.body.payments[0].updatedAt, updatedAt);
+    assert.equal((await readPayment(accessToken, id)).updatedAt, updatedAt);
+    assertPaymentChanged(
+      await changePayment(accessToken, id, {
+        serviceId,
+        amount: "1000.00",
+        baseUpdatedAt: "2026-04-12T10:00:00.122Z",
+      }),
+    );
+    assert.equal(
+      (await changePayment(accessToken, id, { serviceId, amount: "1000.00", baseUpdatedAt: updatedAt })).status,
+      200,
+    );
+  });
+
+  it("saves nothing when the payment has changed since", async () => {
+    const { accessToken, serviceId, id, payment } = await createReadPayment();
+    assert.equal((await changePayment(accessToken, id, { serviceId, amount: "1500.00" })).status, 200);
+    const before = await readRecords();
+
+    for (const change of [{ amount: "1100.00" }, { mode: "CASH", date: "2026-04-15" }]) {
+      assertPaymentChanged(
+        await changePayment(accessToken, id, { serviceId, baseUpdatedAt: payment.updatedAt, ...change }),
+      );
+    }
+
+    assert.deepEqual(await readRecords(), before);
+    assert.deepEqual(await readTotals(serviceId), { customer: "1500.00", commission: null });
+  });
+
+  it("saves one of two changes that arrive together", async () => {
+    const { accessToken, serviceId, id, payment } = await createReadPayment();
+
+    const responses = await Promise.all(
+      ["1000.00", "1100.00"].map((amount) =>
+        changePayment(accessToken, id, { serviceId, amount, baseUpdatedAt: payment.updatedAt }),
+      ),
+    );
+
+    const saved = responses.find(({ status }) => status === 200);
+    const refused = responses.find(({ status }) => status !== 200);
+    assert.ok(saved !== undefined && refused !== undefined, responses.map(({ text }) => text).join("\n"));
+    assertPaymentChanged(refused);
+    const { amount } = saved.body.payment;
+    assert.equal((await readPayment(accessToken, id)).amount, amount);
+    assert.deepEqual(await readTotals(serviceId), { customer: amount, commission: null });
+  });
+
+  it("refuses a baseUpdatedAt that isn't a datetime", async () => {
+    const { accessToken, serviceId, id } = await createReadPayment();
+    const before = await readRecords();
+
+    for (const [baseUpdatedAt, error] of [
+      ["yesterday", "baseUpdatedAt must be a valid ISO-8601 datetime string."],
+      [null, "baseUpdatedAt must be a string."],
+    ] as const) {
+      assertRefused(await changePayment(accessToken, id, { serviceId, amount: "1000.00", baseUpdatedAt }), 400, error);
+    }
+
     assert.deepEqual(await readRecords(), before);
   });
 });

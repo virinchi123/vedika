@@ -15,7 +15,7 @@ Vedika exposes `86` JSON endpoints: `1` health check, `5` auth routes, `3` user 
 }
 ```
 
-- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `SERVICE_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
+- A refusal that the app has to tell apart from others also has a `code`, next to `error`. It is `SERVICES_INCOMPLETE`, `EVENT_CHANGED`, `SERVICE_CHANGED`, `PAYMENT_CHANGED`, `DOCUMENT_REMOVED`, `DOCUMENT_NOT_UPLOADED`, `PAYMENT_PROOF`, `PACKAGE_NOT_IN_CATEGORY`, `CALL_ALREADY_TAGGED`, `CALL_MISSED`, `CALL_TAGGED` or `REQUEST_ID_USED`.
 
 - Protected endpoints require `Authorization: Bearer <accessToken>`.
 - Missing or malformed bearer tokens return `401` with `Invalid or missing access token.`.
@@ -2202,10 +2202,12 @@ Replaces a payment's details. A new amount changes the matching total on its ser
 - `amount` may be left out, and then stays as it is.
 - `serviceId` must be the service that the payment already belongs to. The kind can't change either: `kind` and `requestId` are ignored.
 - The date, mode and proof of an `UNSORTED` payment can change, but not its amount.
+- `baseUpdatedAt` is optional. It is the payment's `updatedAt` when it was read. When the payment has changed since, nothing is saved. Every save changes `updatedAt`.
 - Request body:
 
 ```json
 {
+  "baseUpdatedAt": "2026-04-12T10:00:00.000Z",
   "mode": "CASH",
   "amount": "950.25",
   "date": "2026-04-15",
@@ -2215,13 +2217,14 @@ Replaces a payment's details. A new amount changes the matching total on its ser
 ```
 
 - Common errors:
-  - `400` invalid mode, amount, date, or payload shape
+  - `400` invalid mode, amount, date, `baseUpdatedAt`, or payload shape
   - `400` with `A payment can't move to another service.`
   - `400` with `The amount is too large.` when the amount or the new total would be over `99999999.99`
   - `400` with `paymentId must not contain control characters.`
   - `401` missing or invalid bearer token
   - `403` the user's roles don't allow this action
   - `404` payment, service, or file not found, the file belongs to a service package or was removed, or the payment was removed
+  - `409` with the code `PAYMENT_CHANGED` and `Someone else has changed this payment. Check it and save again.`
   - `409` with `This older payment isn't marked as customer or commission yet, so its amount can't change.`
   - `409` with `This change would make the paid total less than 0. The total has to be corrected by whoever maintains the server.`
 

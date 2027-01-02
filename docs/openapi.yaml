@@ -2171,6 +2171,8 @@ paths:
 
         Without an `amount`, the stored one stays. The service and the kind can't change. The date, mode and proof of an
         `UNSORTED` payment can change, but not its amount. A removed payment isn't found.
+
+        With a `baseUpdatedAt`, nothing is saved when the payment has changed since.
       security:
         - bearerAuth: []
       parameters:
@@ -2208,12 +2210,18 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundResponse'
         '409':
-          description: The amount can't change like this
+          description: |
+            The payment has changed since `baseUpdatedAt` (with the code `PAYMENT_CHANGED`), or the amount can't change
+            like this
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
+                paymentChanged:
+                  value:
+                    error: Someone else has changed this payment. Check it and save again.
+                    code: PAYMENT_CHANGED
                 unsorted:
                   value:
                     error: This older payment isn't marked as customer or commission yet, so its amount can't change.
@@ -3757,6 +3765,7 @@ components:
             - SERVICES_INCOMPLETE
             - EVENT_CHANGED
             - SERVICE_CHANGED
+            - PAYMENT_CHANGED
             - DOCUMENT_REMOVED
             - DOCUMENT_NOT_UPLOADED
             - PAYMENT_PROOF
@@ -5315,6 +5324,10 @@ components:
       additionalProperties: false
       required: [mode, date, serviceId]
       properties:
+        baseUpdatedAt:
+          type: string
+          format: date-time
+          description: The payment's `updatedAt` when it was read. Nothing is saved when the payment has changed since.
         mode:
           $ref: '#/components/schemas/PaymentMode'
         amount:
